@@ -72,44 +72,38 @@
 <line x1="642" y1="303" x2="664" y2="303" stroke="#94a3b8" stroke-width="1.3" stroke-dasharray="3 3"/>
 <line x1="336" y1="370" x2="336" y2="400" stroke="#2563eb" stroke-width="1.5"/>
 <line x1="872" y1="370" x2="872" y2="400" stroke="#94a3b8" stroke-width="1.3" stroke-dasharray="4 4"/>
-<line x1="117" y1="400" x2="1001" y2="400" stroke="#dce3ec" stroke-width="1.5"/>
-<line x1="117.0" y1="400" x2="117.0" y2="436" stroke="#94a3b8" stroke-width="1.3" marker-end="url(#arrow-muted)"/>
-<rect x="36" y="436" width="162" height="80" rx="10" fill="#f8fafc" stroke="#dce3ec" stroke-width="1.2"/>
-<circle cx="53" cy="459" r="4.5" fill="#d97757"/>
-<text x="65" y="463" class="sans" font-size="13" font-weight="600" fill="#0f172a">Claude Code</text>
-<text x="50" y="484" class="mono" font-size="11" fill="#475569">~/.claude</text>
-<text x="50" y="502" class="sans" font-size="10.5" fill="#64748b">stream-json · --bg</text>
-<line x1="294.0" y1="400" x2="294.0" y2="436" stroke="#94a3b8" stroke-width="1.3" marker-end="url(#arrow-muted)"/>
-<rect x="213" y="436" width="162" height="80" rx="10" fill="#f8fafc" stroke="#dce3ec" stroke-width="1.2"/>
-<circle cx="230" cy="459" r="4.5" fill="#0f172a"/>
-<text x="242" y="463" class="sans" font-size="13" font-weight="600" fill="#0f172a">Codex</text>
-<text x="227" y="484" class="mono" font-size="11" fill="#475569">~/.codex</text>
-<text x="227" y="502" class="sans" font-size="10.5" fill="#64748b">app-server · Tab queue</text>
-<line x1="471.0" y1="400" x2="471.0" y2="436" stroke="#94a3b8" stroke-width="1.3" marker-end="url(#arrow-muted)"/>
-<rect x="390" y="436" width="162" height="80" rx="10" fill="#f8fafc" stroke="#dce3ec" stroke-width="1.2"/>
-<circle cx="407" cy="459" r="4.5" fill="#577fe2"/>
-<text x="419" y="463" class="sans" font-size="13" font-weight="600" fill="#0f172a">Antigravity</text>
-<text x="404" y="484" class="mono" font-size="11" fill="#475569">agy acp</text>
-<text x="404" y="502" class="sans" font-size="10.5" fill="#64748b">/rewind · workflows</text>
-<line x1="648.0" y1="400" x2="648.0" y2="436" stroke="#94a3b8" stroke-width="1.3" marker-end="url(#arrow-muted)"/>
-<rect x="567" y="436" width="162" height="80" rx="10" fill="#f8fafc" stroke="#dce3ec" stroke-width="1.2"/>
-<circle cx="584" cy="459" r="4.5" fill="#4d6bfe"/>
-<text x="596" y="463" class="sans" font-size="13" font-weight="600" fill="#0f172a">DeepSeek</text>
-<text x="581" y="484" class="mono" font-size="11" fill="#475569">~/.dsh</text>
-<text x="581" y="502" class="sans" font-size="10.5" fill="#64748b">Cordis IPC · zstd</text>
-<line x1="825.0" y1="400" x2="825.0" y2="436" stroke="#94a3b8" stroke-width="1.3" marker-end="url(#arrow-muted)"/>
-<rect x="744" y="436" width="162" height="80" rx="10" fill="#f8fafc" stroke="#dce3ec" stroke-width="1.2"/>
-<circle cx="761" cy="459" r="4.5" fill="#f09082"/>
-<text x="773" y="463" class="sans" font-size="13" font-weight="600" fill="#0f172a">pi</text>
-<text x="758" y="484" class="mono" font-size="11" fill="#475569">~/.pi/agent</text>
-<text x="758" y="502" class="sans" font-size="10.5" fill="#64748b">/tree · json mode</text>
-<line x1="1002.0" y1="400" x2="1002.0" y2="436" stroke="#94a3b8" stroke-width="1.3" marker-end="url(#arrow-muted)"/>
-<rect x="921" y="436" width="162" height="80" rx="10" fill="#f8fafc" stroke="#dce3ec" stroke-width="1.2"/>
-<circle cx="938" cy="459" r="4.5" fill="#38bdf8"/>
-<text x="950" y="463" class="sans" font-size="13" font-weight="600" fill="#0f172a">Teyvat</text>
-<text x="935" y="484" class="mono" font-size="11" fill="#475569">~/.teyvat</text>
-<text x="935" y="502" class="sans" font-size="10.5" fill="#64748b">FIFO · bg agents</text>
+<line x1="135" y1="400" x2="983" y2="400" stroke="#dce3ec" stroke-width="1.5"/>
+<line x1="135.0" y1="400" x2="135.0" y2="436" stroke="#94a3b8" stroke-width="1.3" marker-end="url(#arrow-muted)"/>
+<rect x="36" y="436" width="198" height="82" rx="10" fill="#f8fafc" stroke="#dce3ec" stroke-width="1.2"/>
+<circle cx="53" cy="460" r="4.5" fill="#d97757"/>
+<text x="65" y="464" class="sans" font-size="13" font-weight="600" fill="#0f172a">Claude Code</text>
+<text x="51" y="485" class="mono" font-size="11" fill="#475569">~/.claude</text>
+<text x="51" y="504" class="sans" font-size="10.8" fill="#64748b">stream-json · --bg daemon</text>
+<line x1="347.0" y1="400" x2="347.0" y2="436" stroke="#94a3b8" stroke-width="1.3" marker-end="url(#arrow-muted)"/>
+<rect x="248" y="436" width="198" height="82" rx="10" fill="#f8fafc" stroke="#dce3ec" stroke-width="1.2"/>
+<circle cx="265" cy="460" r="4.5" fill="#0f172a"/>
+<text x="277" y="464" class="sans" font-size="13" font-weight="600" fill="#0f172a">Codex</text>
+<text x="263" y="485" class="mono" font-size="11" fill="#475569">~/.codex</text>
+<text x="263" y="504" class="sans" font-size="10.8" fill="#64748b">app-server · Tab queue</text>
+<line x1="559.0" y1="400" x2="559.0" y2="436" stroke="#94a3b8" stroke-width="1.3" marker-end="url(#arrow-muted)"/>
+<rect x="460" y="436" width="198" height="82" rx="10" fill="#f8fafc" stroke="#dce3ec" stroke-width="1.2"/>
+<circle cx="477" cy="460" r="4.5" fill="#4285f4"/>
+<text x="489" y="464" class="sans" font-size="13" font-weight="600" fill="#0f172a">Google Antigravity</text>
+<text x="475" y="485" class="mono" font-size="11" fill="#475569">agy acp</text>
+<text x="475" y="504" class="sans" font-size="10.8" fill="#64748b">/rewind · workflow trees</text>
+<line x1="771.0" y1="400" x2="771.0" y2="436" stroke="#94a3b8" stroke-width="1.3" marker-end="url(#arrow-muted)"/>
+<rect x="672" y="436" width="198" height="82" rx="10" fill="#f8fafc" stroke="#dce3ec" stroke-width="1.2"/>
+<circle cx="689" cy="460" r="4.5" fill="#4d6bfe"/>
+<text x="701" y="464" class="sans" font-size="13" font-weight="600" fill="#0f172a">DeepSeek Harness</text>
+<text x="687" y="485" class="mono" font-size="11" fill="#475569">~/.dsh</text>
+<text x="687" y="504" class="sans" font-size="10.8" fill="#64748b">Cordis IPC · zstd v4</text>
+<line x1="983.0" y1="400" x2="983.0" y2="436" stroke="#94a3b8" stroke-width="1.3" marker-end="url(#arrow-muted)"/>
+<rect x="884" y="436" width="198" height="82" rx="10" fill="#f8fafc" stroke="#dce3ec" stroke-width="1.2"/>
+<circle cx="901" cy="460" r="4.5" fill="#e07a6b"/>
+<text x="913" y="464" class="sans" font-size="13" font-weight="600" fill="#0f172a">pi</text>
+<text x="899" y="485" class="mono" font-size="11" fill="#475569">~/.pi/agent</text>
+<text x="899" y="504" class="sans" font-size="10.8" fill="#64748b">/tree branches · json mode</text>
 <rect x="412" y="389" width="296" height="22" rx="11" fill="#ffffff" stroke="#dce3ec" stroke-width="1"/>
 <text x="560" y="403.5" text-anchor="middle" class="sans" font-size="10.5" fill="#475569">Direct on-disk transcripts &amp; native CLI daemons</text>
-<text x="560.0" y="540" text-anchor="middle" class="sans" font-size="11.5" fill="#64748b">Zero lock-in: Vibing Studio never migrates or hijacks your agent configs — every prompt routes straight through each tool's own CLI &amp; account.</text>
+<text x="560.0" y="542" text-anchor="middle" class="sans" font-size="11.5" fill="#64748b">Zero lock-in: Vibing Studio never migrates or hijacks your agent configs — every prompt routes straight through each tool's own CLI &amp; account.</text>
 </svg>

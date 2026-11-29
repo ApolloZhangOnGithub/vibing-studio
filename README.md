@@ -18,17 +18,13 @@
   <a href="https://github.com/ApolloZhangOnGithub/vibing-studio/releases/latest"><strong>Download Latest</strong></a> &nbsp;&middot;&nbsp; <a href="#supported-harnesses">Connectors</a> &nbsp;&middot;&nbsp; <a href="#features">Features</a> &nbsp;&middot;&nbsp; <a href="#architecture">Architecture</a> &nbsp;&middot;&nbsp; <a href="#installation">Install</a> &nbsp;&middot;&nbsp; <a href="#building-from-source">Build</a> &nbsp;&middot;&nbsp; <a href="README.zh-CN.md"><strong>简体中文</strong></a>
 </p>
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.png" />
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/hero-light.png" />
-  <img src="docs/assets/hero-dark.png" alt="Vibing Studio split-pane workbench running Claude Code and Codex side by side" width="100%" />
-</picture>
+<img src="docs/assets/hero.png" alt="Vibing Studio split-pane workbench running Claude Code and Codex side by side" width="100%" />
 
 </div>
 
 <br />
 
-Running **Claude Code**, **Codex**, **Google Antigravity**, **DeepSeek Harness**, **pi**, and **Teyvat** across scattered terminal windows makes it hard to track parallel tasks, inspect diffs, or resume yesterday's work. **Vibing Studio** brings all of your local and remote coding-agent sessions into one fast desktop workbench — reading each tool's native on-disk history with zero lock-in, rendering any harness in faithful **TUI** or structured **GUI**, and pairing conversations with live process telemetry, file editors, persistent terminals, and built-in remote desktop.
+Running **Claude Code**, **Codex**, **Google Antigravity**, **DeepSeek Harness**, and **pi** across scattered terminal windows makes it hard to track parallel tasks, inspect diffs, or resume yesterday's work. **Vibing Studio** brings all of your local and remote coding-agent sessions into one fast desktop workbench — reading each tool's native on-disk history with zero lock-in, rendering any harness in faithful **TUI** or structured **GUI**, and pairing conversations with live process telemetry, file editors, persistent terminals, and built-in remote desktop.
 
 On macOS, Vibing Studio is built with pure **Swift 5, AppKit, and WKWebView** — no Electron overhead.
 
@@ -38,14 +34,14 @@ On macOS, Vibing Studio is built with pure **Swift 5, AppKit, and WKWebView** �
 
 - **Decoupled Harness, View, and Chrome** — Connect any supported CLI harness, view its transcript in authentic terminal style (**TUI**) or structured card layout (**GUI**), and switch the entire workspace between **VS Code style** (`⌃⌘1`) and **Claude Desktop style** (`⌃⌘2`).
 - **Native Multi-Tasking** — Drag tabs into arbitrary horizontal/vertical split panes, split a *single* conversation into filtered views, pin active sessions as compact status icons, hover any background tab for a live preview, or open Mission Control-style **Tab Overview** (`⇧⌘\`).
-- **Zero Lock-In, Local-First** — Directly reads each agent's own files (`~/.claude`, `~/.codex`, `~/.dsh`, `~/.pi/agent`, `~/.teyvat`) and communicates through each tool's native CLI or local daemon. Your transcripts, configs, hooks, and API credentials stay on your machine.
+- **Zero Lock-In, Local-First** — Directly reads each agent's own files (`~/.claude`, `~/.codex`, `~/.dsh`, `~/.pi/agent`) and communicates through each tool's native CLI or local daemon. Your transcripts, configs, hooks, and API credentials stay on your machine.
 - **Built for Full Engineering Loops** — Jump from any file path in an agent reply straight to the exact line in CodeMirror 6, monitor child processes and CPU/GPU/memory load per session, run persistent WebGL terminals, preview web apps and native media, or connect to remote Linux/Mac hosts from desktop and iOS.
 
 ---
 
 ## Supported Harnesses
 
-Vibing Studio automatically detects installed agent CLIs (`claude`, `codex`, `agy`, `dsh`, `pi`, `genshin`) and keeps their session trees live in the sidebar.
+Vibing Studio automatically detects installed agent CLIs (`claude`, `codex`, `agy`, `dsh`, `pi`) and keeps their session trees live in the sidebar.
 
 | Harness | Local Data & Protocol | Live Control & Session Features | Native Ecosystem & Extras |
 | :--- | :--- | :--- | :--- |
@@ -54,7 +50,6 @@ Vibing Studio automatically detects installed agent CLIs (`claude`, `codex`, `ag
 | **Google Antigravity** (`agy`) | Local JSONL transcripts, SQLite step store, persistent headless `agy acp` socket, Terminal/iTerm2 TTY bridge | New, resume, image attachments, live thinking stream, native **`/rewind`** (chat-only or chat + files), **`/rename`**, `/model`, `/effort`, `/goal` | Subagent workflow trees (`workflow → task → sub-sessions`), background tasks & scheduled cron tracking, quota & context views |
 | **DeepSeek Harness** (`dsh`) | `~/.dsh` zstd v4 transcripts + bundled `@vibing-studio/dsh-connector` Cordis IPC plugin | New & continue sessions with auto-headless fallback, computed unified edit diffs, model & reasoning-effort switching | TTFT / TPS & cache-hit metrics, context breakdown, wallet balance display |
 | **pi** | `~/.pi/agent/sessions` tree-structured JSONL, `pi -p --mode json` | New & continue sessions, automatic active-branch tracking across `/tree` forks, image attachments, `/name`, `/model`, thinking effort | Packages, extensions, skills, and prompt templates inspector |
-| **Teyvat** | `~/.teyvat` multi-restart stitched logs & background FIFO channel | Auto-starts offline background agents (`genshin bg`), live steering & abort, renders native `Execute` / `Wait` / `Hibernate` / `Social` events | Foreground/background mode awareness, intentions & hibernation status |
 
 > An optional **Studio Assistant** can also operate across open agents and workbench layout (`AgentActivity`, `ReadAgent`, `CreateAgent`, `InterruptAgent`, `OpenTab`, `SetLayout`), and remains disabled unless explicitly enabled.
 
@@ -111,7 +106,7 @@ Clicking any relative path in an agent's reply resolves it against the session's
 Right-click any prompt or reply to **bookmark** it or drop an orange **flag** marker inside long threads. **Favorites** indexes saved items across all connectors with full provenance (harness, session title, working directory, timestamp), lets you add inline notes, copy attributed Markdown quotes, or jump straight back to the original turn even in multi-megabyte histories.
 
 <p align="center">
-  <img src="docs/assets/favorites.png" alt="Vibing Studio 3-column Favorites view across Claude Code, Codex, Antigravity, and DeepSeek Harness" width="100%" />
+  <img src="docs/assets/favorites.png" alt="Vibing Studio Favorites view across Claude Code, Codex, Antigravity, and DeepSeek Harness" width="100%" />
 </p>
 
 ### Multi-Device Continuity & Built-In Remote Desktop
@@ -127,11 +122,7 @@ Right-click any prompt or reply to **bookmark** it or drop an orange **flag** ma
 ## Architecture
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/architecture-light.svg" />
-    <img src="docs/assets/architecture-dark.svg" alt="Vibing Studio layered architecture diagram" width="100%" />
-  </picture>
+  <img src="docs/assets/architecture.svg" alt="Vibing Studio layered architecture diagram" width="100%" />
 </p>
 
 ### Repository Layout
@@ -139,7 +130,7 @@ Right-click any prompt or reply to **bookmark** it or drop an orange **flag** ma
 | Directory | Responsibility |
 | :--- | :--- |
 | `app/` | Native macOS app (**Swift 5 + AppKit + WKWebView**): local bridge (`Local.swift`, `ClaudeCode.swift`), native browser & AVKit panes (`WebPanes.swift`), statically linked FreeRDP helper (`RdpPanes.swift`, `Helpers/vs-rdp.c`), Mac-to-Mac H.265 Screen Sharing (`ScreenShare.swift`), Touch ID (`AuthKey.swift`), in-place updater (`AppUpdate.swift`). |
-| `ui/` | Shared workbench UI (`terminal.html`): TUI engine (`live.js`), GUI wrapper (`studio/gui.js`), workspace chrome (`studio/studio.js`, `claudeapp.js`), connectors (`claude.js`, `codex.js`, `ext.js`, `dsh.js`, `pi.js`, `teyvat.js`), Activity Monitor (`trace.js`), Finder (`dash.js`), Favorites (`clips.js`), Remote Desktop (`rdp.js`, `macdesk.js`), and vendored CodeMirror 6 / xterm.js / Mermaid. |
+| `ui/` | Shared workbench UI (`terminal.html`): TUI engine (`live.js`), GUI wrapper (`studio/gui.js`), workspace chrome (`studio/studio.js`, `claudeapp.js`), connectors (`claude.js`, `codex.js`, `ext.js`, `dsh.js`, `pi.js`), Activity Monitor (`trace.js`), Finder (`dash.js`), Favorites (`clips.js`), Remote Desktop (`rdp.js`, `macdesk.js`), and vendored CodeMirror 6 / xterm.js / Mermaid. |
 | `linux/` | Linux desktop app (Electron + `@lydell/node-pty`) implementing the identical `window.nadosNative` v1 bridge, packaging `AppImage` and `.deb` for `x64` and `arm64`. |
 | `ios/` | Universal iPhone & iPad native app (**SwiftUI + WKWebView** + `Widget/VSIslandWidget.swift` Dynamic Island Live Activity). |
 | `server/` | Headless Linux server daemon (`vibing-studio-server`) and self-verifying one-line installer (`install.sh`). |
@@ -201,7 +192,7 @@ To connect a remote Linux machine (`x86_64` or `arm64`, `glibc >= 2.28`, no desk
 
 ## Privacy, Local-First & Self-Hosting
 
-- **Strictly Local by Default**: All coding-agent transcripts (`~/.claude`, `~/.codex`, `~/.dsh`, `~/.pi`, `~/.teyvat`, AGY logs), CLI credentials, hooks, MCP configs, local shells, file edits, Activity Monitor telemetry, and RDP credentials (stored in macOS Keychain) remain strictly on your device. Every prompt is executed directly by the underlying CLI using your own tool configuration.
+- **Strictly Local by Default**: All coding-agent transcripts (`~/.claude`, `~/.codex`, `~/.dsh`, `~/.pi`, AGY logs), CLI credentials, hooks, MCP configs, local shells, file edits, Activity Monitor telemetry, and RDP credentials (stored in macOS Keychain) remain strictly on your device. Every prompt is executed directly by the underlying CLI using your own tool configuration.
 - **Offline Ready**: After initial sign-in, both macOS and Linux desktop apps cache their session state and boot offline from bundled local UI assets.
 - **Self-Hostable Optional Backend (`web/`)**: Cross-device relay, Favorites sync, device registry, and opt-in translation run on a lightweight Cloudflare Worker (`web/`, D1 + Durable Objects) protected by TLS, P-256 non-extractable device-key verification, and per-host approval policies (`Ask Every Time`, `Ask First Time`, `Verification Code`, or `Allow`). Point the desktop apps at your own self-hosted Worker or a local dev server at any time:
   ```bash
