@@ -973,7 +973,11 @@
         ta.addEventListener("keydown", function (e) {
           if (e.key === "Enter" && !e.shiftKey && !e.altKey && !(window.TSU_IME ? TSU_IME(e) : e.isComposing)) { e.preventDefault(); e.stopPropagation(); sendDraft(P); }
         });
-        ta.addEventListener("paste", function (e) { var fs = e.clipboardData && e.clipboardData.files; if (fs && fs.length) { e.preventDefault(); Array.prototype.forEach.call(fs, function (f) { addDraftImage(f, host); }); } });
+        ta.addEventListener("contextmenu", e => TSU_CHAT_PASTE.menu(ta, e));
+        ta.addEventListener("paste", function (e) {
+          const text = TSU_CHAT_PASTE.text(e);
+          if (text) { e.preventDefault(); TSU_CHAT_PASTE.insert(ta, text); return; }
+          var fs = e.clipboardData && e.clipboardData.files; if (fs && fs.length) { e.preventDefault(); Array.prototype.forEach.call(fs, function (f) { addDraftImage(f, host); }); } });
         file.addEventListener("change", function () { Array.prototype.forEach.call(file.files || [], function (f) { addDraftImage(f, host); }); file.value = ""; });
         host.addEventListener("click", async function (e) {
           var b = e.target.closest("[data-c]"), x = e.target.closest(".ca-new-att button[data-i]");

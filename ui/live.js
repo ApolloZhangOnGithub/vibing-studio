@@ -5,6 +5,82 @@
 (function () {
   "use strict";
   var A = window.TSU_AGENTS, F = A.fmt, cfg = A.cfg;
+  // Chat drafts are plain strings. Preserve common document formatting using Markdown.
+  function clipboardHtml(html, formatted) {
+    if (!html) return "";
+    const template = document.createElement("template");
+    template.innerHTML = html;
+    function render(node) {
+      if (node.nodeType === 3) return node.nodeValue;
+      if (node.nodeType !== 1 && node.nodeType !== 11) return "";
+      const tag = node.nodeName;
+      if (["SCRIPT", "STYLE", "HEAD", "TITLE", "IMG", "NOSCRIPT"].includes(tag)) return "";
+      if (tag === "BR") return "\n";
+      let text = Array.from(node.childNodes, render).join("");
+      if (!text.trim()) return text;
+      if (formatted) {
+        if (tag === "PRE") return "\n```\n" + node.textContent + "\n```\n";
+        if (tag === "CODE") return "`" + node.textContent + "`";
+        if (/^(B|STRONG)$/.test(tag) || /^(bold|[6-9]00)$/.test(node.style?.fontWeight)) text = "**" + text + "**";
+        if (/^(I|EM)$/.test(tag) || node.style?.fontStyle === "italic") text = "*" + text + "*";
+        if (tag === "A" && node.getAttribute("href")) text = "[" + text + "](" + node.getAttribute("href") + ")";
+        if (/^H[1-6]$/.test(tag)) text = "#".repeat(Number(tag[1])) + " " + text;
+        if (tag === "LI") text = (node.parentElement?.tagName === "OL" ? (Number(node.parentElement.getAttribute("start") || 1) + Array.from(node.parentElement.children).indexOf(node)) + ". " : "- ") + text;
+      }
+      if (tag === "TD" || tag === "TH") return text + (node.nextElementSibling ? "\t" : "");
+      return /^(P|DIV|LI|TR|H[1-6]|BLOCKQUOTE)$/.test(tag) ? text + "\n" : text;
+    }
+    return render(template.content).trim();
+  }
+  function insertClipboardText(ta, text) {
+    if (!text) return;
+    if (!document.execCommand("insertText", false, text)) {
+      ta.setRangeText(text, ta.selectionStart, ta.selectionEnd, "end");
+      ta.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+  }
+  function clipboardMenu(ta, event, consume) {
+    if (!window.STUDIO?.menu) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    const lang = (zh, en) => enLang() ? en : zh;
+    const edit = command => { ta.focus(); document.execCommand(command); };
+    async function paste(formatted) {
+      try {
+        let plain = "", html = "";
+        const native = window.__nadosLocal || (!window.nadosNative?.remote && window.nadosNative);
+        if (native?.local) {
+          const value = await native.call("clipboard.read", { formatted });
+          plain = value.text; html = value.html;
+        }
+        if ((!native?.local || (formatted && html === undefined)) && navigator.clipboard?.read) {
+          for (const item of await navigator.clipboard.read()) {
+            if (!plain && item.types.includes("text/plain")) plain = await (await item.getType("text/plain")).text();
+            if (!html && (formatted || !plain) && item.types.includes("text/html")) html = await (await item.getType("text/html")).text();
+          }
+        } else if (!native?.local) plain = await navigator.clipboard.readText();
+        const text = formatted ? clipboardHtml(html, true) || plain : plain || clipboardHtml(html, false);
+        if (!text || !ta.isConnected) return;
+        ta.focus();
+        if (!consume?.(text)) insertClipboardText(ta, text);
+      } catch (err) { STUDIO.toast?.(String(err.message || err)); }
+    }
+    STUDIO.menu([
+      { label: lang("剪切", "Cut"), disabled: ta.selectionStart === ta.selectionEnd, run: () => edit("cut") },
+      { label: lang("复制", "Copy"), disabled: ta.selectionStart === ta.selectionEnd, run: () => edit("copy") },
+      { label: lang("粘贴为纯文本", "Paste as Plain Text"), run: () => paste(false) },
+      { label: lang("带格式粘贴", "Paste with Formatting"), run: () => paste(true) },
+      { sep: true }, { label: lang("全选", "Select All"), run: () => { ta.focus(); ta.select(); } }
+    ], { x: event.clientX, y: event.clientY });
+  }
+  window.TSU_CHAT_PASTE = {
+    menu: clipboardMenu,
+    text(event) {
+      const data = event.clipboardData;
+      return data && (data.getData("text/plain") || clipboardHtml(data.getData("text/html"), false));
+    },
+    insert: insertClipboardText
+  };
   // Claude Code 的支持是扩展（ext.js）：默认不装；没装时树里没有它那一区、不读 ~/.claude、它的标签页不恢复
   var ccOn = function () { return !!(window.TSU_EXT && TSU_EXT.on("claude-code")); };
   var ccSpec = function (sp) { return !!sp && (/^cc:/.test(sp.agent || "") || sp.page === "claude"); };
@@ -1095,6 +1171,10 @@
       }
       if (P.program) P.program.key(e);
     });
+    el.addEventListener("contextmenu", function (event) {
+      const pr = P.program;
+      if (pr?.pasteText && (event.target === ta || (foot.contains(event.target) && pr.inDraftRow(event)))) clipboardMenu(ta, event, pr.pasteText);
+    }, true);
     ta.addEventListener("paste", function (e) { if (P.program && P.program.paste) P.program.paste(e); });
     el.addEventListener("click", function (e) { var ref = e.target.closest(".st-imgref"); if (ref && window.STUDIO && STUDIO.preview) { e.preventDefault(); STUDIO.preview(P.win, { src: TSU_IMG.srcOf(ref), title: ref.dataset.name }); } });
     // 拖进来：访达的文件 → 插入路径（同 macOS 的终端）；这台电脑的文件 → 图片给 agent 当附件，别的先放进 ~/上传 再插入路径
@@ -5952,7 +6032,13 @@
         return im ? '<span class="st-imgref draft-imgref" data-img="' + TSU_IMG.key(im) + '" data-name="Image #' + number + '">' + tag + '</span>' : tag;
       });
     }
-    var draftBody, draftWidth, draftLines;
+    var draftBody, draftWidth, draftLines, draftRowStart = 0, draftRowEnd = 0;
+    V.inDraftRow = function (event) {
+      if (panel && !ABOVE[panel.kind]) return false;
+      const top = P.foot.getBoundingClientRect().top + (parseFloat(getComputedStyle(P.foot).paddingTop) || 0);
+      const row = Math.floor((event.clientY - top) / P.rowH);
+      return row >= draftRowStart && row < draftRowEnd;
+    };
     function renderInput(typing) {
       if (P.off) { inputStale = true; return; }
       var fW = P.foot.clientWidth, fcols = Math.max(24, Math.floor(fW / P.chPx) || P.cols), indent = " ".repeat(Math.round(P.padL / P.chPx)), me = A.me(), D = P.DIM;
@@ -6129,6 +6215,7 @@
       var nBase = rows.length, fhMin = nBase * P.rowH + vpad, fhMax = Math.max(fhMin, Math.round((P.el.clientHeight || 600) * 0.7));
       var fh = fh0 > 0 ? Math.round(Math.max(fhMin, Math.min(fhMax, fh0))) : 0, spare = fh && !panel ? Math.floor((fh - vpad) / P.rowH) - nBase : 0;
       if (spare > 0) rows.splice.apply(rows, [above.length + inputLen - 1, 0].concat(new Array(spare).fill(""))); // 空行加在输入框里（下面那条线上面）
+      draftRowStart = above.length + 1; draftRowEnd = above.length + inputLen - 1 + Math.max(spare, 0);
       if (fsash) { P.foot.style.height = fh ? fh + "px" : ""; P.el.classList.toggle("fh-set", !!fh); }
       // 别的会话在等你（问你问题、等你确认）：在跑的那一行最右边写「● 1 awaiting input · 名字」（蓝的，同 Claude Code 的说法），点一下过去；这个会话自己的问答就在眼前，不算。
       //   放进那一行的字里、靠右对齐；那一行先截短留出位置——两段字不会叠在一起
@@ -7389,19 +7476,27 @@
       draftSet(agentId, ta.value, pastes);
       renderInput();
     }
-    V.paste = function (e) {
-      var text = e.clipboardData && e.clipboardData.getData("text/plain"), ta = P.ta;
-      if (panel && panel.kind === "cc" && ccT) { e.preventDefault(); if (text) ccT.tui.send(ccT.paste ? "\x1b[200~" + text + "\x1b[201~" : text); return; }
+    V.pasteText = function (text) {
+      var ta = P.ta;
+      if (panel && panel.kind === "cc" && ccT) { if (text) ccT.tui.send(ccT.paste ? "\x1b[200~" + text + "\x1b[201~" : text); return true; }
       // 同 Claude Code 2.1.281：粘贴的超过 800 个字、或者超过 2 行（窗口很矮时更少）就收成「[Pasted text #N +M lines]」，原文另存；短的照原样放进去
       var nlP = text ? (text.match(/\r\n|\r|\n/g) || []).length : 0;
       if (text && (text.length > 800 || nlP > Math.max(0, Math.min((P.rows || 40) - 10, 2)))) {
-        e.preventDefault();
         text = text.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "").replace(/\r\n|\r/g, "\n").replace(/\t/g, "    ");
         var nl = (text.match(/\r\n|\r|\n/g) || []).length, pn = takeNo(), tag = "[Pasted text #" + pn + (nl ? " +" + nl + " lines]" : "]"); // 同 Claude Code：和图共用一个号
         pastes.push({ tag: tag, text: text, no: pn });
         ta.setRangeText(tag, ta.selectionStart, ta.selectionEnd, "end");
         draftSet(agentId, ta.value, pastes);
         renderInput();
+        return true;
+      }
+      return false;
+    };
+    V.paste = function (e) {
+      const text = TSU_CHAT_PASTE.text(e);
+      if (text || (panel && panel.kind === "cc" && ccT)) {
+        e.preventDefault();
+        if (!V.pasteText(text)) insertClipboardText(P.ta, text);
         return;
       }
       Array.prototype.forEach.call((e.clipboardData && e.clipboardData.items) || [], function (it) { if (it.kind === "file" && /^image\//.test(it.type)) { e.preventDefault(); addImage(it.getAsFile()); } });

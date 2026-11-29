@@ -74,7 +74,22 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
     case "notify":
       return try await notify(a)
     case "clipboard.read":
-      return ["text": NSPasteboard.general.string(forType: .string) ?? ""]
+      let board = NSPasteboard.general
+      var value = ["text": board.string(forType: .string) ?? ""]
+      if a["formatted"] as? Bool == true { value["html"] = "" }
+      if a["formatted"] as? Bool == true || value["text"] == "" {
+        if let html = board.string(forType: .html) {
+          value["html"] = html
+        } else if let data = board.data(forType: .rtf),
+                  let rich = NSAttributedString(rtf: data, documentAttributes: nil) {
+          if value["text"] == "" { value["text"] = rich.string }
+          if a["formatted"] as? Bool == true,
+             let html = try? rich.data(from: NSRange(location: 0, length: rich.length), documentAttributes: [.documentType: NSAttributedString.DocumentType.html, .excludedElements: ["style"]]) {
+            value["html"] = String(data: html, encoding: .utf8)
+          }
+        }
+      }
+      return value
     case "clipboard.write":
       guard let t = a["text"] as? String else { throw BridgeError.args("clipboard.write { text }") }
       NSPasteboard.general.clearContents()

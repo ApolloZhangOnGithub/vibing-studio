@@ -2,6 +2,11 @@
 
 公开版说明见 [changelog.js](../ui/studio/changelog.js)。以下按实际交付版本记录实现与验证。
 
+## 0.2.5.5 · 2026-11-29
+
+- TUI、GUI 与 Claude 风格的新会话输入框优先处理文本剪贴板表示。右键可按纯文本或 Markdown 插入，Mac 从本机剪贴板读取 HTML 或 RTF，远程网页从浏览器读取。
+- 在浏览器中实际粘贴同时提供 PNG、HTML 与纯文本的选区，检查正文与附件数量，另验证单独 PNG 附件及 TUI 多行粘贴折叠。
+
 ## 0.2.5.4 · 2026-11-29
 
 - TUI 与 GUI 将 AGY 的 /rename 交给 UpdateConversationAnnotations，合并更新标题，并刷新会话列表和标签。在已有验证会话中实际提交带空格的中文标题，检查原生注释文件，并恢复原名。
