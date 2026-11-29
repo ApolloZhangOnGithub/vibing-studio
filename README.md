@@ -1,79 +1,287 @@
-<h1 align="center">Vibing Studio</h1>
+<div align="center">
 
-<p align="center"><strong>在桌面上用 TUI 跟进编程 Agent：读命令、看 diff、接着上一轮说。</strong></p>
+<img src="ui/img/app-icon-512.png" width="88" height="88" alt="Vibing Studio" />
 
-<p align="center">
-  <a href="https://github.com/ApolloZhangOnGithub/vibing-studio/releases/latest"><strong>下载桌面版 ↗</strong></a>
-  &nbsp; · &nbsp; <a href="#开始使用">开始使用</a>
-  &nbsp; · &nbsp; <a href="#终端视图里的细节">界面预览</a>
-  &nbsp; · &nbsp; <a href="https://github.com/ApolloZhangOnGithub/vibing-studio/issues">反馈问题</a>
+<h1>Vibing Studio</h1>
+
+<p><strong>One native workbench for every coding agent — authentic TUI fidelity inside a modern multi-pane desktop app.</strong></p>
+
+<p>
+  <a href="https://github.com/ApolloZhangOnGithub/vibing-studio/releases/latest"><img src="https://img.shields.io/github/v/release/ApolloZhangOnGithub/vibing-studio?style=flat-square&label=release&color=2563eb" alt="Latest Release" /></a>
+  <img src="https://img.shields.io/badge/macOS-14%2B%20Swift%20Native-18181b?style=flat-square" alt="macOS 14+ Swift Native" />
+  <img src="https://img.shields.io/badge/Linux-AppImage%20%7C%20.deb-18181b?style=flat-square" alt="Linux AppImage and deb" />
+  <img src="https://img.shields.io/badge/iOS-17%2B%20Dynamic%20Island-18181b?style=flat-square" alt="iOS 17+ Dynamic Island" />
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-18181b?style=flat-square" alt="MIT License" /></a>
 </p>
 
-![Vibing Studio 工作台与终端视图中的代码改动](docs/readme-cover.png)
+<p>
+  <a href="https://github.com/ApolloZhangOnGithub/vibing-studio/releases/latest"><strong>Download Latest</strong></a> &nbsp;&middot;&nbsp; <a href="#supported-harnesses">Connectors</a> &nbsp;&middot;&nbsp; <a href="#features">Features</a> &nbsp;&middot;&nbsp; <a href="#architecture">Architecture</a> &nbsp;&middot;&nbsp; <a href="#installation">Install</a> &nbsp;&middot;&nbsp; <a href="#building-from-source">Build</a> &nbsp;&middot;&nbsp; <a href="README.zh-CN.md"><strong>简体中文</strong></a>
+</p>
 
-昨天在 Codex 里追的 bug，今天在 Claude Code 里改的代码，都能从左侧会话列表找到。打开原来的对话，查看它刚跑的命令，点开回复里提到的文件；需要同时盯两个任务时，就把标签拖到旁边分屏。
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/hero-light.png" />
+  <img src="docs/assets/hero-dark.png" alt="Vibing Studio split-pane workbench running Claude Code and Codex side by side" width="100%" />
+</picture>
 
-## 开始使用
+</div>
 
-1. **下载适合你电脑的安装包。** [打开最新版本](https://github.com/ApolloZhangOnGithub/vibing-studio/releases/latest)，在 **Assets** 中按下表选择。
-2. **连接你平时用的工具。** 打开 Vibing Studio，进入「设置 → 连接器」。先启用一个已经在本机安装并登录的工具，例如 Codex 或 Claude Code。
-3. **打开第一条会话。** 展开左侧对应的连接器和工作目录，选择一条已有对话。如果列表为空，先在原工具里完成一轮对话，再回来刷新列表。
+<br />
 
-| 你的电脑 | 选择的文件 |
-| --- | --- |
-| Mac，Apple 芯片（M 系列） | `macOS-AppleSilicon.zip`，解压后将 App 拖入「应用程序」 |
-| Mac，Intel 处理器 | `macOS-Intel.zip`，安装方式相同 |
-| Linux，Intel / AMD 64 位 | Debian / Ubuntu 选 `amd64.deb`，也可选 `x86_64.AppImage` |
-| Linux，ARM 64 位 | 选 `arm64.deb` 或 `arm64.AppImage` |
+Running **Claude Code**, **Codex**, **Google Antigravity**, **DeepSeek Harness**, **pi**, and **Teyvat** across scattered terminal windows makes it hard to track parallel tasks, inspect diffs, or resume yesterday's work. **Vibing Studio** brings all of your local and remote coding-agent sessions into one fast desktop workbench — reading each tool's native on-disk history with zero lock-in, rendering any harness in faithful **TUI** or structured **GUI**, and pairing conversations with live process telemetry, file editors, persistent terminals, and built-in remote desktop.
 
-macOS 版要求 macOS 14 或更高版本。在苹果菜单的「关于本机」中可以看到芯片和系统版本。
+On macOS, Vibing Studio is built with pure **Swift 5, AppKit, and WKWebView** — no Electron overhead.
 
-## 为什么把这些会话放进同一个工作台？
+---
 
-**从终端开始的工作，可以在桌面接着做。** 假设你昨天在终端里让 Codex 排查一个失败的构建。今天打开 Studio，在对应工作目录下点进那条线程，就能沿着原来的提问、命令和输出往下读。连接器读取各工具自己的会话存档，保留原会话 ID。对 Codex，发送时还会查询线程是否已载入、有无正在运行的回合，再选择继续当前回复、排队或恢复会话。这个区别决定了补充一句“只查解析器”会送到哪里。
+## Why Vibing Studio
 
-**一条命令就是一个可展开的现场。** 连接器把工具请求和返回结果配对，TUI 把命令、退出状态、输出预览放在一起。比如 Codex 连续搜索、读文件时，先看到一组 `Explored`；运行脚本失败时，直接看到退出码和几行输出。点开这一组就能查细节，收起后继续读下一步。改文件时，增删行在 diff 中区分着色，方便顺着 Agent 的操作核对改动。
+- **Decoupled Harness, View, and Chrome** — Connect any supported CLI harness, view its transcript in authentic terminal style (**TUI**) or structured card layout (**GUI**), and switch the entire workspace between **VS Code style** (`⌃⌘1`) and **Claude Desktop style** (`⌃⌘2`).
+- **Native Multi-Tasking** — Drag tabs into arbitrary horizontal/vertical split panes, split a *single* conversation into filtered views, pin active sessions as compact status icons, hover any background tab for a live preview, or open Mission Control-style **Tab Overview** (`⇧⌘\`).
+- **Zero Lock-In, Local-First** — Directly reads each agent's own files (`~/.claude`, `~/.codex`, `~/.dsh`, `~/.pi/agent`, `~/.teyvat`) and communicates through each tool's native CLI or local daemon. Your transcripts, configs, hooks, and API credentials stay on your machine.
+- **Built for Full Engineering Loops** — Jump from any file path in an agent reply straight to the exact line in CodeMirror 6, monitor child processes and CPU/GPU/memory load per session, run persistent WebGL terminals, preview web apps and native media, or connect to remote Linux/Mac hosts from desktop and iOS.
 
-**多个任务并排时，你可以决定哪些信息值得占一行。** 例如，左侧分屏盯着 Codex 跑命令，右侧分屏阅读另一个 Agent 的结论。点分屏工具栏的三横线，可在完整过程、正文和最终回复之间切换。运行中的标签显示黄点，后台收到新回复显示蓝点。这样既能留意另一项工作何时结束，也能把当前窗口留给正在读的内容。
+---
 
-**从回复里的文件名直接回到项目。** Agent 写下的相对路径，需要结合它当时的工作目录才能定位。Studio 用会话目录解析文件引用，将可打开的文件放进新标签；文件上方的面包屑保留目录层级。两个项目都有同名脚本时，可以先核对路径，再对照原回复读代码。
+## Supported Harnesses
 
-## 终端视图里的细节
+Vibing Studio automatically detects installed agent CLIs (`claude`, `codex`, `agy`, `dsh`, `pi`, `genshin`) and keeps their session trees live in the sidebar.
 
-![TUI 中的文件编辑、命令输出与逐行 diff](docs/screenshot-tui.jpg)
+| Harness | Local Data & Protocol | Live Control & Session Features | Native Ecosystem & Extras |
+| :--- | :--- | :--- | :--- |
+| **Claude Code** | `~/.claude/projects`, `stream-json`, `--bg` UNIX daemon socket + virtual xterm mirror | New, resume, attach to `--bg` jobs, `Ctrl+B` backgrounding, `Shift+Tab` permission cycling, message queue (`Ctrl+X Ctrl+S` send now, `↑` pop to edit), `Esc` interrupt | Recursive subagent tree, `5h`/`7d` quota & context popovers, `~/.claude/settings.json` editor, Hooks / MCP / Plugins / Skills / Commands inspector |
+| **Codex** | `~/.codex/sessions` (`.jsonl`/`.zst`), bidirectional `app-server` WebSocket RPC, `state_5.sqlite` fallback | New, resume, `/fork`, active-turn steering (`Enter`), **Tab queueing** (`Tab`), `/compact`, `/review`, `/goal`, `/diff`, `/mcp`, `/prompts:<name>`, `Esc` interrupt | Model catalog & per-thread reasoning effort, account rate limits, `~/.codex/config.toml` plugin & MCP inspector |
+| **Google Antigravity** (`agy`) | Local JSONL transcripts, SQLite step store, persistent headless `agy acp` socket, Terminal/iTerm2 TTY bridge | New, resume, image attachments, live thinking stream, native **`/rewind`** (chat-only or chat + files), **`/rename`**, `/model`, `/effort`, `/goal` | Subagent workflow trees (`workflow → task → sub-sessions`), background tasks & scheduled cron tracking, quota & context views |
+| **DeepSeek Harness** (`dsh`) | `~/.dsh` zstd v4 transcripts + bundled `@vibing-studio/dsh-connector` Cordis IPC plugin | New & continue sessions with auto-headless fallback, computed unified edit diffs, model & reasoning-effort switching | TTFT / TPS & cache-hit metrics, context breakdown, wallet balance display |
+| **pi** | `~/.pi/agent/sessions` tree-structured JSONL, `pi -p --mode json` | New & continue sessions, automatic active-branch tracking across `/tree` forks, image attachments, `/name`, `/model`, thinking effort | Packages, extensions, skills, and prompt templates inspector |
+| **Teyvat** | `~/.teyvat` multi-restart stitched logs & background FIFO channel | Auto-starts offline background agents (`genshin bg`), live steering & abort, renders native `Execute` / `Wait` / `Hibernate` / `Social` events | Foreground/background mode awareness, intentions & hibernation status |
 
-**看进度时留一行，看问题时展开。** 等一个长任务时，底栏显示回合状态；在支持的 Codex 会话里，上下文压缩和等待后台终端有各自的提示。回看完成的任务时，可以沿着工具摘要找到具体命令。分屏变窄后，正文和命令输出按当前窗格宽度排版。
+> An optional **Studio Assistant** can also operate across open agents and workbench layout (`AgentActivity`, `ReadAgent`, `CreateAgent`, `InterruptAgent`, `OpenTab`, `SetLayout`), and remains disabled unless explicitly enabled.
 
-<details>
-<summary>查看文件浏览器与新会话界面</summary>
+---
 
-| 文件与 Agent 浏览器 | 新会话 |
-| --- | --- |
-| ![按目录浏览文件和 Agent](docs/screenshot-dash.jpg) | ![新会话界面](docs/screenshot-ca.jpg) |
+## Features
+
+### One Session, Two Views — TUI & GUI
+
+Switch any conversation between **Terminal UI (TUI)** — preserving line-by-line diffs, grouped `Searched / Read` blocks, command exit codes, and compact turn footers — and **Graphical UI (GUI)** for structured collapsible tool cards and prose readability. Need both at once? Split a single tab into up to **6 independent filtered panes** (e.g. prose only next to raw tool output) sharing one input box.
+
+<table>
+  <tr>
+    <th width="50%">Terminal UI (TUI)</th>
+    <th width="50%">Graphical UI (GUI)</th>
+  </tr>
+  <tr>
+    <td><img src="docs/assets/view-tui.png" alt="Vibing Studio Terminal UI showing syntax-highlighted diff and tool summaries" /></td>
+    <td><img src="docs/assets/view-gui.png" alt="Vibing Studio Graphical UI showing collapsible tool cards and formatted summary" /></td>
+  </tr>
+</table>
+
+### VS Code & Claude Desktop Workspace Styles
+
+Keep your full IDE-style split workbench (**VS Code style**, `⌃⌘1`), or toggle to **Claude Desktop style** (`⌃⌘2`) for a focused, calm layout with connector-grouped sessions on the left and toggleable Terminal, Tasks, Browser, and File cards on the right. Includes **6 color schemes** (including `#1E1E1E` charcoal dark and Solarized), **10 syntax highlight themes**, custom JSON theme support, **Zen Mode** (`⌘K Z`), and full **English / Simplified Chinese** localization.
+
+<p align="center">
+  <img src="docs/assets/style-claude-desktop.png" alt="Vibing Studio in Claude Desktop workspace style" width="100%" />
+</p>
+
+### Agent Activity Monitor & Real-Time System Telemetry
+
+Know exactly what every running agent is doing and what it is costing your machine. **Activity Monitor** groups active sessions by connector, expands each session's live **child process tree** (`PID`, elapsed time, CPU, memory, and command on hover), tracks shared Codex services, switches to a **1m–24h interactive Gantt timeline** of tool calls and compactions, and plots real-time 1-second **CPU, GPU, Memory, Disk, Network, and Battery** charts right inside the workbench.
+
+<p align="center">
+  <img src="docs/assets/activity-monitor.png" alt="Vibing Studio Agent Activity Monitor with expanded process tree and live system telemetry" width="100%" />
+</p>
+
+### Built-In Files, Rich Viewers, Persistent Terminals & Browser
+
+Clicking any relative path in an agent's reply resolves it against the session's working directory and opens the file directly at the cited line, keeping breadcrumbs and inode-tracked rename synchronization intact.
+
+<p align="center">
+  <img src="docs/assets/files-code.png" alt="Vibing Studio split view with File Explorer, Claude Code session, and syntax-highlighted Rust file" width="100%" />
+</p>
+
+- **Explorer & macOS Finder**: Tree explorer with Seti icons plus full 4-view **Finder** (`Icons ⌘1`, `List ⌘2`, `Columns ⌘3`, `Gallery ⌘4`) and **Spacebar Quick Look** for both local files and project-grouped Agent Finder.
+- **Native Document & Media Viewers**: **CodeMirror 6** editor (read-only by default, toggle edit & `⌘S`), rendered **Markdown** + zoomable **Mermaid** diagrams (with trackpad pinch-to-zoom), native **PDF**, macOS Quick Look previews for **Office & iWork** (`docx`, `xlsx`, `pptx`, `pages`, `numbers`, `key`), smooth zoom/pan images, **AVKit hardware video player** (`mp4`/`mov` with instant on-demand seeking), embedded loopback **JupyterLab** (`.ipynb`), and paginated viewing for multi-megabyte **JSONL** logs.
+- **Persistent WebGL Terminals**: Real login PTYs rendered with GPU-accelerated **xterm.js WebGL**. Named terminals survive tab closes and UI reloads (tmux-style detach/re-attach with 2 MB scrollback replay), and support `OSC 7700` (`tcb` CLI) for structured terminal UI blocks.
+- **Native Embedded Browser**: Real macOS `WKWebView` panes (`⌘L` omnibox) with Safari Web Inspector support and zero iframe restrictions for inspecting `localhost` dev servers, docs, or TensorBoard right next to your agent.
+
+### Cross-Connector Favorites & Provenance
+
+Right-click any prompt or reply to **bookmark** it or drop an orange **flag** marker inside long threads. **Favorites** indexes saved items across all connectors with full provenance (harness, session title, working directory, timestamp), lets you add inline notes, copy attributed Markdown quotes, or jump straight back to the original turn even in multi-megabyte histories.
+
+<p align="center">
+  <img src="docs/assets/favorites.png" alt="Vibing Studio 3-column Favorites view across Claude Code, Codex, Antigravity, and DeepSeek Harness" width="100%" />
+</p>
+
+### Multi-Device Continuity & Built-In Remote Desktop
+
+- **macOS Native (`app/`)**: Pure Swift 5 + AppKit + WKWebView, Secure Enclave **Touch ID** device login, Seatbelt sandboxing for local assistant tools, native notifications & Dock badges, and in-place self-updates that preserve TCC permissions.
+- **iOS & iPadOS (`ios/`)**: Universal SwiftUI + WKWebView client that connects remotely to your Mac or Linux hosts, complete with **Dynamic Island & Lock Screen Live Activities** displaying live agent state, elapsed timers, and latest output lines.
+- **Headless Linux Server (`server/`)**: Zero-desktop daemon (`vibing-studio-server`) installed on remote GPU or dev servers via a one-line command from **Devices › Add Server** — no root required, bundled Node runtime, systemd/cron persistence, and automatic updates.
+- **Built-In Remote Desktop (`rdp.js`, `macdesk.js`)**: Connect to Linux/Windows desktops via a statically linked **FreeRDP 3** client (`vs-rdp`, macOS Keychain credentials, `.rdp` import, H.264/AVC444, clipboard & audio) or control another Mac via hardware-accelerated **H.265 / H.264 Mac-to-Mac Screen Sharing** (`ScreenCaptureKit` + `VideoToolbox`) right inside a Studio tab.
+- **Optional Real-Time Translation**: Translate agent tasks, thinking blocks, and replies across 7 languages (`en`, `zh`, `ja`, `ko`, `fr`, `de`, `es`) while preserving code blocks and identifiers, backed by a 3-tier cache.
+
+---
+
+## Architecture
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/architecture-light.svg" />
+    <img src="docs/assets/architecture-dark.svg" alt="Vibing Studio layered architecture diagram" width="100%" />
+  </picture>
+</p>
+
+### Repository Layout
+
+| Directory | Responsibility |
+| :--- | :--- |
+| `app/` | Native macOS app (**Swift 5 + AppKit + WKWebView**): local bridge (`Local.swift`, `ClaudeCode.swift`), native browser & AVKit panes (`WebPanes.swift`), statically linked FreeRDP helper (`RdpPanes.swift`, `Helpers/vs-rdp.c`), Mac-to-Mac H.265 Screen Sharing (`ScreenShare.swift`), Touch ID (`AuthKey.swift`), in-place updater (`AppUpdate.swift`). |
+| `ui/` | Shared workbench UI (`terminal.html`): TUI engine (`live.js`), GUI wrapper (`studio/gui.js`), workspace chrome (`studio/studio.js`, `claudeapp.js`), connectors (`claude.js`, `codex.js`, `ext.js`, `dsh.js`, `pi.js`, `teyvat.js`), Activity Monitor (`trace.js`), Finder (`dash.js`), Favorites (`clips.js`), Remote Desktop (`rdp.js`, `macdesk.js`), and vendored CodeMirror 6 / xterm.js / Mermaid. |
+| `linux/` | Linux desktop app (Electron + `@lydell/node-pty`) implementing the identical `window.nadosNative` v1 bridge, packaging `AppImage` and `.deb` for `x64` and `arm64`. |
+| `ios/` | Universal iPhone & iPad native app (**SwiftUI + WKWebView** + `Widget/VSIslandWidget.swift` Dynamic Island Live Activity). |
+| `server/` | Headless Linux server daemon (`vibing-studio-server`) and self-verifying one-line installer (`install.sh`). |
+| `web/` | Optional self-hostable Cloudflare Workers backend (static UI hosting, GitHub OAuth / Passkeys / P-256 device auth, D1 sync, Durable Object multi-device relay, opt-in translation cache). |
+| `tools/` | Build, code-signing, FreeRDP static build, release automation, headless smoke tests, and isolated macOS E2E test suite (`tools/e2e/run.py`). |
+
+---
+
+## Installation
+
+### Desktop Downloads
+
+Download the latest release from [**GitHub Releases**](https://github.com/ApolloZhangOnGithub/vibing-studio/releases/latest):
+
+| Platform | Architecture | Release Asset | Notes |
+| :--- | :--- | :--- | :--- |
+| **macOS 14+** | Apple Silicon (M-series) | `Vibing-Studio-*-macOS-AppleSilicon.zip` | Unzip and drag `Vibing Studio.app` into `/Applications` |
+| **macOS 14+** | Intel (x86_64) | `Vibing-Studio-*-macOS-Intel.zip` | Unzip and drag `Vibing Studio.app` into `/Applications` |
+| **Linux** | x86_64 | `Vibing-Studio-*-Linux-amd64.deb` / `x86_64.AppImage` | `sudo apt install ./Vibing-Studio-*.deb` or `chmod +x *.AppImage` |
+| **Linux** | ARM64 | `Vibing-Studio-*-Linux-arm64.deb` / `arm64.AppImage` | AppImage supports automatic self-updates |
+
+### First-Run Setup
+
+1. **Install and sign in to at least one coding agent** on your machine (for example, `claude` or `codex`).
+2. **Open Vibing Studio** — installed connectors are detected automatically, or configure them under **Settings → Connectors** (`⌘,`).
+3. **Select any project session** in the left **Agents** tree to inspect its transcript, run follow-up prompts, or drag tabs side-by-side to split your workspace.
+
+### Headless Linux Server (Remote Hosts)
+
+To connect a remote Linux machine (`x86_64` or `arm64`, `glibc >= 2.28`, no desktop or root required), open **Devices → Add Server** inside Vibing Studio and run the generated one-time pairing command (`curl -fsSL <origin>/s/<token> | sh`). Manage the daemon anytime with `vibing-studio-server status | logs | update`.
+
+---
+
+## Keyboard Shortcuts
+
+<details open>
+<summary><strong>Essential Workbench & Conversation Shortcuts</strong> (click to collapse)</summary>
+
+| Scope | Shortcut | Action |
+| :--- | :--- | :--- |
+| **Workspace** | `⌘T` / `⌘W` | New session / Close tab |
+| | `⇧⌘P` / `⌘P` | Command Palette / Quick Open |
+| | `⌘B` / `⌥⌘I` / `⌘J` | Toggle Primary Sidebar / Secondary Sidebar / Bottom Panel |
+| | `⇧⌘\` / `⌥⌘\` | Tab Overview (Mission Control) / App Exposé |
+| | `⌃⌘1` / `⌃⌘2` | Switch to VS Code style / Claude Desktop style |
+| | `⌘K Z` | Toggle Zen Mode |
+| | `⌘L` / `⌘Y` / `⌘,` | Address Omnibox / History / Settings |
+| **Conversation** | `Esc` | Interrupt active agent turn |
+| | `⌃B` | Move running foreground command to background (Claude Code) |
+| | `⌃O` | Expand or collapse all tool details |
+| | `Tab` | Queue message for next turn (Codex) |
+| | `⌃X ⌃S` | Send queued messages immediately (Claude Code) |
+| | `↑` *(empty input)* | Pop queued messages back into composer for editing |
+| | `⇧Tab` | Cycle permission mode (Claude Code) |
 
 </details>
 
-## 连接器
+---
 
-| 工具 | 可以从哪里开始 |
-| --- | --- |
-| Claude Code | 打开项目历史，继续对话，也可以查看后台会话。 |
-| Codex | 打开已有线程，跟进命令执行，查看回复和代码改动。 |
-| Google Antigravity（agy） | 按工作目录浏览本机会话。向已经打开的终端会话输入时，macOS 连接器使用 iTerm2。 |
-| DeepSeek Harness（DSH） | 浏览 DSH 工作区和会话存档。要继续发送消息，请先在连接器设置中连接 DSH。 |
-| pi | 启用扩展连接器后，打开本机 pi 会话。 |
+## Privacy, Local-First & Self-Hosting
 
-## 数据与服务
+- **Strictly Local by Default**: All coding-agent transcripts (`~/.claude`, `~/.codex`, `~/.dsh`, `~/.pi`, `~/.teyvat`, AGY logs), CLI credentials, hooks, MCP configs, local shells, file edits, Activity Monitor telemetry, and RDP credentials (stored in macOS Keychain) remain strictly on your device. Every prompt is executed directly by the underlying CLI using your own tool configuration.
+- **Offline Ready**: After initial sign-in, both macOS and Linux desktop apps cache their session state and boot offline from bundled local UI assets.
+- **Self-Hostable Optional Backend (`web/`)**: Cross-device relay, Favorites sync, device registry, and opt-in translation run on a lightweight Cloudflare Worker (`web/`, D1 + Durable Objects) protected by TLS, P-256 non-extractable device-key verification, and per-host approval policies (`Ask Every Time`, `Ask First Time`, `Verification Code`, or `Allow`). Point the desktop apps at your own self-hosted Worker or a local dev server at any time:
+  ```bash
+  # macOS
+  defaults write beer.paimon.terminal serviceURL https://your-worker.example.com
 
-Claude Code、Codex 的本机会话浏览、文件和终端可独立于 Studio 的在线服务使用。发送消息时，模型访问由相应工具的账户和配置决定。Studio 的登录、设置同步和翻译会使用在线服务。
+  # Linux
+  VS_SERVICE=https://your-worker.example.com ./Vibing-Studio.AppImage
+  ```
 
-## 从源码运行
+---
 
-在安装了 Xcode 命令行工具的 Mac 上，进入仓库根目录运行：
+## Building from Source
 
-```sh
-tools/build-app.sh
+### macOS App (Swift 5 + AppKit + WKWebView)
+
+Requires **macOS 14+** and **Xcode Command Line Tools** (`swiftc`, `codesign`, `iconutil`). No Xcode IDE needed.
+
+```bash
+# Optional: create a persistent local signing identity so macOS TCC permissions survive rebuilds
+./tools/signing-identity.sh
+
+# Build Vibing Studio.app in the repository root (use DEV=1 for ad-hoc dev signing)
+DEV=1 ./tools/build-app.sh
 open "Vibing Studio.app"
+
+# Debug build with Safari Web Inspector enabled, pointed at a local dev server
+CONFIG=debug DEV=1 ./tools/build-app.sh
+open "Vibing Studio.app" --args --url http://localhost:8787/terminal.html
 ```
 
-默认生成的 App 位于仓库根目录。[原生 App 构建说明](app/README.md) · [MIT 许可证](LICENSE)
+### Linux Desktop App (Electron)
+
+```bash
+# Run locally in development mode (works on Linux and macOS)
+./linux/build.sh dev --url http://localhost:8787/terminal.html
+
+# Build AppImage and .deb packages (x64 or arm64)
+./linux/build.sh dist x64
+./linux/build.sh dist arm64
+```
+
+### iOS / iPadOS App (SwiftUI + Dynamic Island)
+
+Requires macOS, Xcode, and [`xcodegen`](https://github.com/yonaskolb/XcodeGen).
+
+```bash
+cd ios
+./build.sh          # Builds and installs on connected iPhone / iPad
+./build.sh iphone   # Target iPhone only (or: ./build.sh ipad)
+```
+
+### Local Web & Worker Development
+
+```bash
+# Initialize local D1 schema once
+cd web && npx wrangler d1 execute native-agent-desktop-os-web --local --file schema.sql
+
+# Start hot-reloading UI + local Wrangler Worker on :8787
+# (Configure SESSION_SECRET and DEV_LOGIN in web/.dev.vars for local sign-in)
+node web/dev/run.mjs --port 8787 --ip 127.0.0.1
+```
+
+### Running Tests
+
+```bash
+# Headless browser workbench smoke test
+python3 tools/smoke_headless.py ui
+
+# Isolated macOS end-to-end regression suite (uses dedicated test bundle ID & synthetic home)
+python3 tools/e2e/run.py
+python3 tools/e2e/run.py --build fav_ui eco_embed   # Rebuild test app & run specific cases
+```
+
+---
+
+## License
+
+Vibing Studio is released under the [**MIT License**](LICENSE).
+
+<p align="center">
+  <sub><a href="app/README.md">macOS Native Internals</a> &middot; <a href="tools/e2e/README.md">E2E Test Harness</a> &middot; <a href="docs/CHANGELOG.dev.md">Development Changelog</a> &middot; <a href="https://github.com/ApolloZhangOnGithub/vibing-studio/issues">Report an Issue</a></sub>
+</p>

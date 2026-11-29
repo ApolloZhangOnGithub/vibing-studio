@@ -1,0 +1,115 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 560" width="1120" height="560" role="img" aria-label="Vibing Studio Architecture">
+<defs>
+  <marker id="arrow-accent" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#2563eb"/></marker>
+  <marker id="arrow-muted" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="#94a3b8"/></marker>
+</defs>
+<style>
+  .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", Helvetica, Arial, sans-serif; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+</style>
+<rect x="1" y="1" width="1118" height="558" rx="16" fill="#ffffff" stroke="#e2e8f0" stroke-width="1.5"/>
+<text x="36" y="38" class="sans" font-size="11" font-weight="600" letter-spacing="1.1" fill="#64748b">CLIENTS &amp; PRESENTATION</text>
+<rect x="36" y="50" width="248" height="66" rx="10" fill="#f8fafc" stroke="#dce3ec" stroke-width="1.2"/>
+<text x="52" y="77" class="sans" font-size="14" font-weight="600" fill="#0f172a">macOS Native</text>
+<text x="52" y="98" class="sans" font-size="11.5" fill="#475569">Swift 5 · AppKit · WKWebView</text>
+<rect x="198" y="62" width="72" height="20" rx="10" fill="#fff7ed" stroke="#fed7aa" stroke-width="1"/>
+<text x="234.0" y="75.5" text-anchor="middle" class="sans" font-size="10" font-weight="600" fill="#c2410c">No Electron</text>
+<rect x="302" y="50" width="248" height="66" rx="10" fill="#f8fafc" stroke="#dce3ec" stroke-width="1.2"/>
+<text x="318" y="77" class="sans" font-size="14" font-weight="600" fill="#0f172a">Linux Desktop</text>
+<text x="318" y="98" class="sans" font-size="11.5" fill="#475569">AppImage &amp; .deb · x64 / ARM64</text>
+<rect x="568" y="50" width="248" height="66" rx="10" fill="#f8fafc" stroke="#dce3ec" stroke-width="1.2"/>
+<text x="584" y="77" class="sans" font-size="14" font-weight="600" fill="#0f172a">iOS / iPadOS</text>
+<text x="584" y="98" class="sans" font-size="11.5" fill="#475569">SwiftUI · Dynamic Island</text>
+<rect x="834" y="50" width="248" height="66" rx="10" fill="#f8fafc" stroke="#dce3ec" stroke-width="1.2"/>
+<text x="850" y="77" class="sans" font-size="14" font-weight="600" fill="#0f172a">Web Client</text>
+<text x="850" y="98" class="sans" font-size="11.5" fill="#475569">Any Browser · Cloudflare Assets</text>
+<rect x="36" y="128" width="1046" height="56" rx="10" fill="#ffffff" stroke="#dce3ec" stroke-width="1.2"/>
+<text x="54" y="152" class="sans" font-size="13" font-weight="600" fill="#0f172a">Shared Workbench UI</text>
+<text x="198" y="152" class="mono" font-size="11.5" fill="#64748b">ui/</text>
+<text x="54" y="171" class="sans" font-size="11.5" fill="#475569">TUI &amp; GUI Wrappers  ·  VS Code &amp; Claude Desktop Styles  ·  Split Panes &amp; Tab Overview  ·  CodeMirror 6  ·  xterm.js WebGL  ·  Activity Monitor  ·  Finder  ·  Favorites</text>
+<line x1="336" y1="184" x2="336" y2="232" stroke="#2563eb" stroke-width="1.6" marker-start="url(#arrow-accent)" marker-end="url(#arrow-accent)"/>
+<rect x="218" y="197" width="236" height="22" rx="11" fill="#ffffff" stroke="#93c5fd" stroke-width="1"/>
+<text x="336" y="211.5" text-anchor="middle" class="mono" font-size="10.5" fill="#2563eb">window.nadosNative (Protocol v1)</text>
+<line x1="872" y1="184" x2="872" y2="232" stroke="#94a3b8" stroke-width="1.4" stroke-dasharray="4 4" marker-start="url(#arrow-muted)" marker-end="url(#arrow-muted)"/>
+<rect x="780" y="197" width="184" height="22" rx="11" fill="#ffffff" stroke="#dce3ec" stroke-width="1"/>
+<text x="872" y="211.5" text-anchor="middle" class="mono" font-size="10.5" fill="#475569">WebSocket RPC + TLS</text>
+<rect x="36" y="236" width="606" height="134" rx="12" fill="#f8fafc" stroke="#93c5fd" stroke-width="1.5"/>
+<text x="54" y="264" class="sans" font-size="14" font-weight="600" fill="#0f172a">Local Native Bridge</text>
+<rect x="202" y="249" width="110" height="20" rx="10" fill="#ecfdf5" stroke="#a7f3d0" stroke-width="1"/>
+<text x="257" y="262.5" text-anchor="middle" class="sans" font-size="10" font-weight="600" fill="#047857">100% Local-First</text>
+<text x="624" y="263" text-anchor="end" class="mono" font-size="11" fill="#64748b">app/ · linux/ · server/</text>
+<rect x="54" y="280" width="122" height="26" rx="6" fill="#ffffff" stroke="#dbe2ea" stroke-width="1"/>
+<text x="115.0" y="297" text-anchor="middle" class="sans" font-size="11.5" fill="#334155">PTY &amp; Shells</text>
+<rect x="186" y="280" width="132" height="26" rx="6" fill="#ffffff" stroke="#dbe2ea" stroke-width="1"/>
+<text x="252.0" y="297" text-anchor="middle" class="sans" font-size="11.5" fill="#334155">Direct Local FS</text>
+<rect x="328" y="280" width="142" height="26" rx="6" fill="#ffffff" stroke="#dbe2ea" stroke-width="1"/>
+<text x="399.0" y="297" text-anchor="middle" class="sans" font-size="11.5" fill="#334155">Process Telemetry</text>
+<rect x="480" y="280" width="144" height="26" rx="6" fill="#ffffff" stroke="#dbe2ea" stroke-width="1"/>
+<text x="552.0" y="297" text-anchor="middle" class="sans" font-size="11.5" fill="#334155">Seatbelt Sandbox</text>
+<rect x="54" y="314" width="142" height="26" rx="6" fill="#ffffff" stroke="#dbe2ea" stroke-width="1"/>
+<text x="125.0" y="331" text-anchor="middle" class="sans" font-size="11.5" fill="#334155">FreeRDP 3 (vs-rdp)</text>
+<rect x="206" y="314" width="132" height="26" rx="6" fill="#ffffff" stroke="#dbe2ea" stroke-width="1"/>
+<text x="272.0" y="331" text-anchor="middle" class="sans" font-size="11.5" fill="#334155">Mac H.265 Share</text>
+<rect x="348" y="314" width="142" height="26" rx="6" fill="#ffffff" stroke="#dbe2ea" stroke-width="1"/>
+<text x="419.0" y="331" text-anchor="middle" class="sans" font-size="11.5" fill="#334155">AVKit &amp; Quick Look</text>
+<rect x="500" y="314" width="124" height="26" rx="6" fill="#ffffff" stroke="#dbe2ea" stroke-width="1"/>
+<text x="562.0" y="331" text-anchor="middle" class="sans" font-size="11.5" fill="#334155">Touch ID Auth</text>
+<text x="54" y="358" class="sans" font-size="11" fill="#64748b">Reads local histories &amp; runs offline with zero cloud dependency</text>
+<rect x="664" y="236" width="418" height="134" rx="12" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="1.3" stroke-dasharray="5 4"/>
+<text x="682" y="264" class="sans" font-size="14" font-weight="600" fill="#0f172a">Multi-Device Relay</text>
+<rect x="822" y="249" width="92" height="20" rx="10" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1"/>
+<text x="868" y="262.5" text-anchor="middle" class="sans" font-size="10" font-weight="600" fill="#1d4ed8">Self-Hostable</text>
+<text x="1064" y="263" text-anchor="end" class="mono" font-size="11" fill="#64748b">web/</text>
+<rect x="682" y="280" width="186" height="26" rx="6" fill="#ffffff" stroke="#dbe2ea" stroke-width="1"/>
+<text x="775.0" y="297" text-anchor="middle" class="sans" font-size="11.5" fill="#334155">Cloudflare Workers + DO</text>
+<rect x="878" y="280" width="186" height="26" rx="6" fill="#ffffff" stroke="#dbe2ea" stroke-width="1"/>
+<text x="971.0" y="297" text-anchor="middle" class="sans" font-size="11.5" fill="#334155">P-256 Device Keys</text>
+<rect x="682" y="314" width="186" height="26" rx="6" fill="#ffffff" stroke="#dbe2ea" stroke-width="1"/>
+<text x="775.0" y="331" text-anchor="middle" class="sans" font-size="11.5" fill="#334155">Headless Linux Server</text>
+<rect x="878" y="314" width="186" height="26" rx="6" fill="#ffffff" stroke="#dbe2ea" stroke-width="1"/>
+<text x="971.0" y="331" text-anchor="middle" class="sans" font-size="11.5" fill="#334155">Favorites &amp; Devices Sync</text>
+<text x="682" y="358" class="sans" font-size="11" fill="#64748b">Optional · Connects iPhone, iPad, Web &amp; remote hosts</text>
+<line x1="642" y1="303" x2="664" y2="303" stroke="#94a3b8" stroke-width="1.3" stroke-dasharray="3 3"/>
+<line x1="336" y1="370" x2="336" y2="400" stroke="#2563eb" stroke-width="1.5"/>
+<line x1="872" y1="370" x2="872" y2="400" stroke="#94a3b8" stroke-width="1.3" stroke-dasharray="4 4"/>
+<line x1="117" y1="400" x2="1001" y2="400" stroke="#dce3ec" stroke-width="1.5"/>
+<line x1="117.0" y1="400" x2="117.0" y2="436" stroke="#94a3b8" stroke-width="1.3" marker-end="url(#arrow-muted)"/>
+<rect x="36" y="436" width="162" height="80" rx="10" fill="#f8fafc" stroke="#dce3ec" stroke-width="1.2"/>
+<circle cx="53" cy="459" r="4.5" fill="#d97757"/>
+<text x="65" y="463" class="sans" font-size="13" font-weight="600" fill="#0f172a">Claude Code</text>
+<text x="50" y="484" class="mono" font-size="11" fill="#475569">~/.claude</text>
+<text x="50" y="502" class="sans" font-size="10.5" fill="#64748b">stream-json · --bg</text>
+<line x1="294.0" y1="400" x2="294.0" y2="436" stroke="#94a3b8" stroke-width="1.3" marker-end="url(#arrow-muted)"/>
+<rect x="213" y="436" width="162" height="80" rx="10" fill="#f8fafc" stroke="#dce3ec" stroke-width="1.2"/>
+<circle cx="230" cy="459" r="4.5" fill="#0f172a"/>
+<text x="242" y="463" class="sans" font-size="13" font-weight="600" fill="#0f172a">Codex</text>
+<text x="227" y="484" class="mono" font-size="11" fill="#475569">~/.codex</text>
+<text x="227" y="502" class="sans" font-size="10.5" fill="#64748b">app-server · Tab queue</text>
+<line x1="471.0" y1="400" x2="471.0" y2="436" stroke="#94a3b8" stroke-width="1.3" marker-end="url(#arrow-muted)"/>
+<rect x="390" y="436" width="162" height="80" rx="10" fill="#f8fafc" stroke="#dce3ec" stroke-width="1.2"/>
+<circle cx="407" cy="459" r="4.5" fill="#577fe2"/>
+<text x="419" y="463" class="sans" font-size="13" font-weight="600" fill="#0f172a">Antigravity</text>
+<text x="404" y="484" class="mono" font-size="11" fill="#475569">agy acp</text>
+<text x="404" y="502" class="sans" font-size="10.5" fill="#64748b">/rewind · workflows</text>
+<line x1="648.0" y1="400" x2="648.0" y2="436" stroke="#94a3b8" stroke-width="1.3" marker-end="url(#arrow-muted)"/>
+<rect x="567" y="436" width="162" height="80" rx="10" fill="#f8fafc" stroke="#dce3ec" stroke-width="1.2"/>
+<circle cx="584" cy="459" r="4.5" fill="#4d6bfe"/>
+<text x="596" y="463" class="sans" font-size="13" font-weight="600" fill="#0f172a">DeepSeek</text>
+<text x="581" y="484" class="mono" font-size="11" fill="#475569">~/.dsh</text>
+<text x="581" y="502" class="sans" font-size="10.5" fill="#64748b">Cordis IPC · zstd</text>
+<line x1="825.0" y1="400" x2="825.0" y2="436" stroke="#94a3b8" stroke-width="1.3" marker-end="url(#arrow-muted)"/>
+<rect x="744" y="436" width="162" height="80" rx="10" fill="#f8fafc" stroke="#dce3ec" stroke-width="1.2"/>
+<circle cx="761" cy="459" r="4.5" fill="#f09082"/>
+<text x="773" y="463" class="sans" font-size="13" font-weight="600" fill="#0f172a">pi</text>
+<text x="758" y="484" class="mono" font-size="11" fill="#475569">~/.pi/agent</text>
+<text x="758" y="502" class="sans" font-size="10.5" fill="#64748b">/tree · json mode</text>
+<line x1="1002.0" y1="400" x2="1002.0" y2="436" stroke="#94a3b8" stroke-width="1.3" marker-end="url(#arrow-muted)"/>
+<rect x="921" y="436" width="162" height="80" rx="10" fill="#f8fafc" stroke="#dce3ec" stroke-width="1.2"/>
+<circle cx="938" cy="459" r="4.5" fill="#38bdf8"/>
+<text x="950" y="463" class="sans" font-size="13" font-weight="600" fill="#0f172a">Teyvat</text>
+<text x="935" y="484" class="mono" font-size="11" fill="#475569">~/.teyvat</text>
+<text x="935" y="502" class="sans" font-size="10.5" fill="#64748b">FIFO · bg agents</text>
+<rect x="412" y="389" width="296" height="22" rx="11" fill="#ffffff" stroke="#dce3ec" stroke-width="1"/>
+<text x="560" y="403.5" text-anchor="middle" class="sans" font-size="10.5" fill="#475569">Direct on-disk transcripts &amp; native CLI daemons</text>
+<text x="560.0" y="540" text-anchor="middle" class="sans" font-size="11.5" fill="#64748b">Zero lock-in: Vibing Studio never migrates or hijacks your agent configs — every prompt routes straight through each tool's own CLI &amp; account.</text>
+</svg>
