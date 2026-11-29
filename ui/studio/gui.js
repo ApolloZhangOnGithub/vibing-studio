@@ -159,7 +159,7 @@
     if (n === "Skill") return "使用技能 " + clip(a.skill || a.name, 40);
     if (n === "SlashCommand") return clip(a.command, 60);
     var mc = /^mcp__(.+?)__(.+)$/.exec(n);
-    if (mc) return mc[1] + " · " + mc[2];
+    if (mc) return clip(window.TSU_TERM?.mcpActionTitle(p) || (mc[1] + " · " + mc[2]), 90);
     return n;
   }
   var isErr = function (p) { return p.status === "error"; };
@@ -238,7 +238,9 @@
     // 同名的 Claude Code 会话：标签页、窗口标题上名字后面淡淡地带短 id（同终端界面，见 live.js titleInto）
     V.titleTag = function () { return /^cc:/.test(agentId) && window.TSU_CLAUDE && TSU_CLAUDE.dupTag ? TSU_CLAUDE.dupTag(agentId.slice(3), agent.name) : ""; };
     V.working = function () { return !!rt.stream || (rt.state && rt.state() === "working"); };
+    V.reconnectLabel = () => rt.reconnectLabel?.() || "";
     V.waitingLabel = function () {
+      if (V.reconnectLabel()) return V.reconnectLabel();
       if (rt.stream?.wait) return "Waiting for API response";
       if (/^Waiting for\b/i.test(rt.stream?.specialStatus || "")) return rt.stream.specialStatus;
       if (rt.question?.() || rt.info?.live?.status === "waiting") return "Waiting for your answer";
@@ -740,10 +742,16 @@
         var since = waiting === "Waiting for background terminal" ? rt.backgroundWaitSince?.() : task && (Number(task.t0) || Date.parse(task.createdAt));
         var timeout = waiting === "Waiting for background terminal" && rt.backgroundWaitTimeout?.();
         var dh = waiting ? '<div class="gv-spin gv-wait">✳ ' + esc(waiting) + (since ? ' · ' + A.fmt.ccDur(Math.max(0, Date.now() - since)) + (timeout ? '/' + A.fmt.ccDur(timeout * 1000) : '') : '') + '</div>' : doneHtml(); liveEl.hidden = !dh; if (liveEl.dataset.h !== dh) { liveEl.dataset.h = dh; liveEl.innerHTML = dh; } }
+      var reconnect = V.reconnectLabel();
+      if (reconnect && wl !== "hidden") {
+        liveEl.hidden = false;
+        var notice = '<div class="gv-spin gv-reconnect">' + esc(reconnect) + '</div>';
+        if (liveEl.dataset.h !== notice) { liveEl.dataset.h = notice; liveEl.innerHTML = notice; }
+      }
       var elapsedFrom = s?.specialStatus === "Waiting for background terminal" ? s.phaseAt : s?.t0;
       var lg = s ? appLogo() : "", ic0 = lg ? '<i class="gv-logo">' + lg + "</i>" : "<i>·</i>";
-      if (s && wl === "brief") { var hb = '<div class="gv-spin brief' + (waiting ? ' gv-wait' : '') + '">' + ic0 + '<span class="gv-dim">' + (s.wait ? "等待重试 · " : "") + (elapsedFrom ? A.fmt.ccDur(Math.max(0, Date.now() - elapsedFrom)) : "") + "</span>" + STOPB + "</div>"; if (liveEl.dataset.h !== hb) { liveEl.dataset.h = hb; liveEl.innerHTML = hb; } spinGo(); }
-      else if (s && wl !== "hidden") {
+      if (!reconnect && s && wl === "brief") { var hb = '<div class="gv-spin brief' + (waiting ? ' gv-wait' : '') + '">' + ic0 + '<span class="gv-dim">' + (s.wait ? "等待重试 · " : "") + (elapsedFrom ? A.fmt.ccDur(Math.max(0, Date.now() - elapsedFrom)) : "") + "</span>" + STOPB + "</div>"; if (liveEl.dataset.h !== hb) { liveEl.dataset.h = hb; liveEl.innerHTML = hb; } spinGo(); }
+      else if (!reconnect && s && wl !== "hidden") {
         var act = (rt.todo ? rt.todo() : []).filter(function (x) { return x.status === "in_progress" && x.activeForm; })[0];
         // 同终端界面（Claude Code）：在做的任务的 activeForm，没有就是这一问随机的那个词（Concocting… Swirling…）；等模型、思考中写在后面淡的那段
         var label = s.wait ? "等待重试" : s.specialStatus ? s.specialStatus : act ? trG(act.activeForm) : s.verb || "Working", phase = s.wait || s.specialStatus ? "" : !s.firstAt ? "等待模型" : s.thinking ? "思考中" : "";
@@ -772,7 +780,7 @@
         if (q.from) return '<div class="gv-pq gv-pqfrom"><span class="gv-dim">@' + esc(q.from) + " · </span>" + esc(clip(q.text, 200)) + "</div>";
         if (q.err && agent.connector === "codex") {
           var caption = (q.images || []).map((im, i) => "[Image #" + (i + 1) + "]").concat(q.text).join(" ");
-          return '<div class="gv-user gv-pq"><div class="gv-bubble">' + esc(caption) + '</div></div><div class="gv-pqh">未发送：' + esc(q.err) + ' <button type="button" data-g="q-retry" data-li="' + q.li + '" data-at="' + q.at + '">重试</button></div>';
+          return '<div class="gv-user gv-pq"><div class="gv-bubble">' + esc(caption) + '</div></div><div class="gv-pqh">未发送：' + esc(q.err) + ' <button type="button" data-g="q-retry" data-li="' + q.li + '" data-at="' + q.at + '">重试</button>' + (rt.editUnsent && q.local ? ' <button type="button" data-g="q-edit-unsent" data-li="' + q.li + '" data-at="' + q.at + '">编辑</button>' : "") + '</div>';
         }
         return '<div class="gv-user gv-pq"><div class="gv-bubble vs-queue-row">' + TT().queueIcon(q.delivery) + esc(q.text).replace(/\n/g, "<br>") + "</div></div>";
       }).join("") + (pq.every(q => q.err || q.delivery) ? "" : '<div class="gv-pqh"><span class="gv-dim">排队中 · ctrl+x ctrl+s ' + (canNow ? '</span><button type="button" class="gv-qlink" data-g="q-now" title="中断当前回合，将排队的消息合并后立即发送">' + (EN() ? "send now" : "立即发送") + "</button>" : "立即发送</span>") + // 「立即发送」这几个字就能点（用户：比另外一个按钮顺手）
@@ -1236,6 +1244,10 @@
       var b = e.target.closest("[data-g]");
       if (!b) return;
       if (b.dataset.g === "stop") { if (rt.interrupt) rt.interrupt(); }
+      else if (b.dataset.g === "q-edit-unsent") {
+        var draft = rt.editUnsent?.(+b.dataset.li, +b.dataset.at);
+        if (draft) { prependDraft(draft.text, draft.images); ta.focus(); }
+      }
       else if (b.dataset.g === "q-retry") rt.retryOne?.(+b.dataset.li, +b.dataset.at);
       else if (b.dataset.g === "q-now") { if (rt.sendNow) (rt.sendQueuedNow ? rt.sendQueuedNow() : rt.sendNow("", [])); }
       else if (b.dataset.g === "q-edit" && (rt.queued || (rt.localQueued && rt.localQueued())) && rt.takeQueued) { var q = rt.takeQueued(); if (q) prependDraft(q.text, q.images); }

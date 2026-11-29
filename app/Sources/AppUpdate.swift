@@ -38,17 +38,15 @@ enum AppUpdate {
   // 换的那几步（同页面 studio.js 的 installSh）：APP、NEW、R（回退用的 zip 放哪）、T（废纸篓）已经设好
   static let installLines = [
     "LSR=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister",
+    "if [ -f \"$APP/Contents/MacOS/Paimon\" ] && /usr/sbin/lsof -t \"$APP/Contents/MacOS/Paimon\" >/dev/null 2>&1; then exit 0; fi",
     "mkdir -p \"$R\"",
     "OLDV=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' \"$APP/Contents/Info.plist\" 2>/dev/null || echo old)",
-    // 回退用：现在这一份打成 zip（不是 .app，点不开、「打开方式」里没有、程序坞指不过去）
-    "[ -d \"$APP\" ] && /usr/bin/ditto -c -k --keepParent \"$APP\" \"$R/Vibing Studio $OLDV $(date +%Y%m%d-%H%M%S).zip\"",
-    // 原地换：文件夹不动，里面换成新的
-    "if [ -d \"$APP\" ]; then /usr/bin/rsync -a --delete \"$NEW/\" \"$APP/\"; else /usr/bin/ditto \"$NEW\" \"$APP\"; fi",
+    "BACKUP=\"$R/Vibing Studio $OLDV $(date +%Y%m%d-%H%M%S)-$$.zip\"; if [ -d \"$APP\" ]; then /usr/bin/ditto -c -k --keepParent \"$APP\" \"$BACKUP\" || exit 1; fi",
+    "copied=1; if [ -d \"$APP\" ]; then /usr/bin/rsync -a --delete \"$NEW/\" \"$APP/\" || copied=0; else /usr/bin/ditto \"$NEW\" \"$APP\" || copied=0; fi",
     "if ! /usr/bin/codesign --verify --strict \"$APP\" >/dev/null 2>&1; then /usr/bin/xattr -dr com.apple.FinderInfo \"$APP\" 2>/dev/null; /usr/bin/xattr -dr com.apple.ResourceFork \"$APP\" 2>/dev/null; fi",
-    // 换坏了（签名不对）：用刚打的 zip 放回去
-    "if ! /usr/bin/codesign --verify --strict \"$APP\" >/dev/null 2>&1; then Z=$(ls -1t \"$R\"/*.zip 2>/dev/null | head -1); if [ -n \"$Z\" ]; then mv \"$APP\" \"$T/Vibing Studio broken $(date +%H%M%S).app\"; /usr/bin/ditto -x -k \"$Z\" \"$(dirname \"$APP\")\"; fi; fi",
-    // 放好的那份已经换上了：它自己不再留着当一个 App
-    "\"$LSR\" -u \"$NEW\" >/dev/null 2>&1; [ -d \"$NEW\" ] && mv \"$NEW\" \"$T/Vibing Studio update $(date +%Y%m%d-%H%M%S).app\"",
+    "checked=$(/usr/bin/codesign --verify --strict \"$APP\" 2>&1) || case \"$checked\" in *\"resource fork, Finder information\"*) if ! /usr/bin/codesign --verify --strict \"$NEW\" || ! /usr/bin/codesign --verify \"$APP\" || ! delta=$(/usr/bin/rsync -nrclp --delete --itemize-changes \"$NEW/\" \"$APP/\") || [ -n \"$delta\" ]; then copied=0; fi ;; *) copied=0 ;; esac",
+    "if [ \"$copied\" != 1 ]; then RESTORE=$(mktemp -d \"$R/restore.XXXXXXXX\") || exit 1; /usr/bin/ditto -x -k \"$BACKUP\" \"$RESTORE\" && /usr/bin/rsync -ac --delete \"$RESTORE/${APP##*/}/\" \"$APP/\" || exit 1; /usr/bin/codesign --verify \"$APP\" || exit 1; rm -r \"$RESTORE\"; fi",
+    "\"$LSR\" -u \"$NEW\" >/dev/null 2>&1; [ -d \"$NEW\" ] && mv \"$NEW\" \"$T/Vibing Studio update $(date +%Y%m%d-%H%M%S).inactive\"",
     "\"$LSR\" -f \"$APP\" >/dev/null 2>&1",
   ]
   // 以前留下的一份份旧版 .app（previous/、rollback.noindex）：打成 zip，.app 挪进废纸篓；程序坞上指着它们的图标改指「应用程序」里那一份

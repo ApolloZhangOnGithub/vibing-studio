@@ -94,6 +94,7 @@ html.termapp .termwin .tabs::-webkit-scrollbar { display: none; }
 html.termapp .termwin .tab { flex: 0 1 auto; min-width: 90px; max-width: 220px; gap: 1ch; padding: 0 5px 0 1.2ch; border-right: 1px solid var(--st-line); position: relative; background: none; } /* 左边、图标和字之间各一个字宽（同 VS Code）*/
 html.termapp .termwin .tab span { text-align: left; }
 html.termapp .termwin .tab.on { background: var(--st-bg); color: var(--st-fg); }
+html.termapp .termwin .gtabs > .tab.on { background-color: var(--st-tab-selected, var(--st-bg)); }
 html.termapp .termwin .tab.on::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 1px; background: var(--st-bg); }
 html.termapp .termwin .tab kbd { display: none; }
 html.termapp .termwin .tab > i:not(.st-ico) { order: 3; flex: none; width: 20px; height: 20px; margin-left: auto; border-radius: 4px; font-size: 0; color: var(--st-dim); display: flex; align-items: center; justify-content: center; }
@@ -274,6 +275,9 @@ html:not(.termapp) .st-crumbs { display: none; }
 .st-img-surface img { position: absolute; inset: 0 auto auto 0; margin: 0; max-width: none; max-height: none; transform-origin: top left; will-change: transform; }
 .st-pdf { display: block; width: 100%; height: 100%; min-height: 400px; border: 0; background: #fff; }
 .st-nv { position: absolute; inset: 0; } /* PDF、Office 预览、很大的图片：原生的网页视图叠在这一块上（webview.js 的 overlay） */
+.st-audio-player { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); width: min(480px, calc(100% - 32px)); }
+.st-video-stage { container-type: size; overflow: hidden; background: var(--st-bg); }
+.st-video-stage .st-video-frame { position: absolute; inset: 50% auto auto 50%; transform: translate(-50%, -50%); width: 100%; height: 100%; object-fit: contain; outline: 1px solid var(--st-line); }
 /* 编辑：左边行号，右边透明 textarea 叠在高亮好的 <pre> 上（同 ide.js）*/
 .st-ed { position: absolute; inset: 0; overflow: hidden; font: var(--st-fs)/1.5 var(--st-mono); contain: strict; } /* 里面重排、重画不牵连外面 */
 /* 代码编辑器（只看也是它，只读）：CodeMirror 6 铺满；颜色、字体在 vendor/codemirror 的主题里走 --st-* / --hl-* */
@@ -1008,7 +1012,7 @@ html.termapp.st-compact .st-row0.st-noact > .tlab { padding-left: 3px; }
 html.termapp.st-tabs-single .gtabs > .tab:not(.on) { display: none; }
 html.termapp.st-tabs-single .gtabs > .tab.on { flex: 0 1 auto; max-width: none; }
 html.termapp.st-tabs-hidden .tgroup > .gtabs { display: none; }
-html.termapp.st-tabs-bottom .tgroup > .st-crumbs { order: 1; }
+
 html.termapp.st-tabs-bottom .tgroup > .tgbody { order: 2; }
 html.termapp.st-tabs-bottom .tgroup > .gtabs { order: 3; border-bottom: 0 !important; border-top: 1px solid var(--st-line); }
 html.termapp.st-tabs-bottom .termwin .tab.on::after { top: -1px; bottom: auto; }

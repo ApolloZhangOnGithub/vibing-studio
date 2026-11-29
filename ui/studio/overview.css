@@ -143,3 +143,5 @@ html.termapp .tgbody.chat-front > .tpane.chat-layer.tov-live-hover {
   pointer-events: auto; isolation: isolate; background-color: var(--st-bg);
 }
 .tov-hover > img { display: block; width: 100%; height: 100%; }
+
+.tov-file-preview { background: var(--st-bg); }

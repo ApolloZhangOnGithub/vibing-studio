@@ -10,7 +10,7 @@ final class WebPanes: NSObject, WKNavigationDelegate, WKUIDelegate {
   // 网页里存起来的密钥（WebCrypto）用的主密钥：App 自己给（WebCryptoKey.swift）——不让 WebKit 放进钥匙串（那一项每次更新都要输开机密码）
   @objc(_webCryptoMasterKeyForWebView:completionHandler:)
   func webCryptoMasterKey(_ webView: WKWebView, completionHandler: @escaping (Data?) -> Void) { WebCryptoKey.get(completionHandler) }
-  static let commands = ["web.open", "web.frame", "web.nav", "web.close", "web.snapshot", "video.open", "video.transport"]
+  static let commands = ["web.open", "web.frame", "web.nav", "web.close", "web.snapshot", "video.snapshot", "video.open", "video.transport"]
   weak var controller: WebController?
   private var views: [String: WKWebView] = [:]
   private var players: [String: AVPlayerView] = [:]
@@ -20,6 +20,7 @@ final class WebPanes: NSObject, WKNavigationDelegate, WKUIDelegate {
   func run(_ cmd: String, _ a: [String: Any]) async throws -> Any? {
     guard let id = a["id"] as? String, !id.isEmpty else { throw BridgeError.args("\(cmd) { id, … }") }
     switch cmd {
+    case "video.snapshot": return try await snapshot(a)
     case "video.open":
       guard let path = a["path"] as? String, path.hasPrefix("/"),
             let host = controller?.webView else { throw BridgeError.args("video.open { id, path }") }
@@ -31,7 +32,12 @@ final class WebPanes: NSObject, WKNavigationDelegate, WKUIDelegate {
       view.showsFullScreenToggleButton = true
       view.isHidden = true
       if let item = player.currentItem {
-        kvo[id] = [item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
+        let sizeObserver = item.observe(\.presentationSize, options: [.initial, .new]) { [weak self] item, _ in
+          let size = item.presentationSize
+          guard size.width > 0 && size.height > 0 else { return }
+          Task { @MainActor in self?.controller?.emit("video.size", ["id": id, "width": size.width, "height": size.height]) }
+        }
+        kvo[id] = [sizeObserver, item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
           if item.status == .failed {
             Task { @MainActor in self?.controller?.emit("video.error", ["id": id]) }
           }
@@ -73,6 +79,20 @@ final class WebPanes: NSObject, WKNavigationDelegate, WKUIDelegate {
       guard let v: NSView = (players[id] as NSView?) ?? views[id], let host = controller?.webView else { return nil }
       let x = num(a["x"]), y = num(a["y"]), w = max(0, num(a["w"])), h = max(0, num(a["h"]))
       v.frame = NSRect(x: x, y: host.isFlipped ? y : host.bounds.height - y - h, width: w, height: h)
+      if let cut = a["cut"] as? [Double], cut.count == 4 {
+        v.wantsLayer = true
+        if let layer = v.layer {
+          let hole = CGRect(x: cut[0] - x, y: layer.isGeometryFlipped ? cut[1] - y : h - (cut[1] - y) - cut[3], width: cut[2], height: cut[3]).intersection(layer.bounds)
+          let path = CGMutablePath()
+          path.addRect(layer.bounds)
+          if !hole.isNull { path.addRect(hole) }
+          let mask = CAShapeLayer()
+          mask.frame = layer.bounds
+          mask.path = path
+          mask.fillRule = .evenOdd
+          layer.mask = mask
+        }
+      } else { v.layer?.mask = nil }
       v.isHidden = !((a["visible"] as? Bool) ?? true) || w < 4 || h < 4
       return nil
     case "web.nav":
@@ -122,7 +142,19 @@ final class WebPanes: NSObject, WKNavigationDelegate, WKUIDelegate {
 
   // 这一页现在的样子（标签页概览用）：{ id, width? } → JPEG 的 data URL；没有这一页返回 null
   func snapshot(_ a: [String: Any]) async throws -> Any? {
-    guard let id = a["id"] as? String, let v = views[id] else { return nil }
+    guard let id = a["id"] as? String else { return nil }
+    if let player = players[id]?.player, let item = player.currentItem {
+      let generator = AVAssetImageGenerator(asset: item.asset)
+      generator.appliesPreferredTrackTransform = true
+      let width = min(1280, max(64, num(a["width"])))
+      generator.maximumSize = CGSize(width: width, height: width)
+      generator.requestedTimeToleranceBefore = .zero
+      generator.requestedTimeToleranceAfter = generator.requestedTimeToleranceBefore
+      let frame = try await generator.image(at: player.currentTime()).image
+      guard let jpeg = NSBitmapImageRep(cgImage: frame).representation(using: .jpeg, properties: [.compressionFactor: 0.78]) else { return nil }
+      return "data:image/jpeg;base64," + jpeg.base64EncodedString()
+    }
+    guard let v = views[id] else { return nil }
     let cfg = WKSnapshotConfiguration()
     if let w = (a["width"] as? NSNumber)?.doubleValue, w > 0 { cfg.snapshotWidth = NSNumber(value: w) }
     let img = try await v.takeSnapshot(configuration: cfg)
