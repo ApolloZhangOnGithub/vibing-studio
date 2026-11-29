@@ -881,17 +881,8 @@
 
     // ---- 光标：实心块，块里那个字反色；没焦点时不画 ----
     var imeCtx = null, taMoved = false, TA_KEYS = ["font", "lineHeight", "padding", "whiteSpace", "width", "left", "right", "top", "bottom", "height"];
-    // 底部那套字的一个字宽（等宽的格子）：量一次，字体变了再量
-    var footChKey = "", footChW = 0;
-    var footCh = function (cs) {
-      var k = cs.font;
-      if (k === footChKey && footChW) return footChW;
-      var sp = document.createElement("span"); sp.textContent = "MMMMMMMMMM"; sp.style.cssText = "position:absolute;visibility:hidden;white-space:pre;font:" + cs.font;
-      foot.appendChild(sp); footChW = sp.getBoundingClientRect().width / 10; sp.remove(); footChKey = k;
-      return footChW;
-    };
-    // 底部（输入框）那一套格子：字宽、行高、内边距——点哪儿放光标要按它算（不能用对话区的字宽：底部字号不一样时会往左偏好几个字）
-    P.footCell = function () { var cs = getComputedStyle(foot); return { cw: footCh(cs) || P.chPx, rh: parseFloat(cs.lineHeight) || P.rowH, padL: parseFloat(cs.paddingLeft) || 0, padT: parseFloat(cs.paddingTop) || 0 }; };
+    // 输入文字、光标和点击定位共用排版格宽，窗口缩放不会改变这个值。
+    P.footCell = function () { var cs = getComputedStyle(foot); return { cw: P.chPx, rh: parseFloat(cs.lineHeight) || P.rowH, padL: parseFloat(cs.paddingLeft) || 0, padT: parseFloat(cs.paddingTop) || 0 }; };
     var caretRequested = false;
     P.drawCaret = function (o) {
       caretRequested = !o.hidden;
@@ -900,7 +891,7 @@
       if (caret.parentNode !== host) host.appendChild(caret);
       // 底部上面留了内边距（agent 的底部）：从内容的第一行算起——光标和字在同一格里，不往上歪
       // 底部的字可能和对话不是同一套字号 / 行高（Agent 界面字体）：按底部自己量出来的行高、字宽放光标，才和字在同一格里（不往上歪）
-      var rh = page ? P.rowH : (parseFloat(cs.lineHeight) || P.rowH), cw = page ? P.chPx : footCh(cs) || P.chPx;
+      var rh = page ? P.rowH : (parseFloat(cs.lineHeight) || P.rowH), cw = P.chPx;
       var left = (page ? P.padL : parseFloat(cs.paddingLeft) || 0) + o.col * cw, top = (page ? 0 : parseFloat(cs.paddingTop) || 0) + o.row * rh;
       caret.style.left = left + "px";
       caret.style.top = top + "px";
@@ -1309,7 +1300,6 @@
     if (!value && webLink(a)) value = a.href;
     if (!value && a.hash?.startsWith("#vs-file:")) { try { value = decodeURIComponent(a.hash.slice(9)); } catch (_) { return; } }
     if (!value) return hidePathHint();
-    if (pathHint && pathHint.dataset.target === value) { hintAnchor = a; return; }
     hidePathHint();
     hintAnchor = a;
     pathHint = document.createElement("div");
@@ -1330,7 +1320,9 @@
     function place() {
       var rect = hintAnchor.getBoundingClientRect(), height = hint.offsetHeight;
       hint.style.left = Math.max(4, Math.min(rect.left, innerWidth-hint.offsetWidth-4))+"px";
-      hint.style.top = (rect.top >= height+6 ? rect.top-height-4 : Math.min(innerHeight-height-4, rect.bottom+4))+"px";
+      const below = rect.bottom + 4;
+      const preferBelow = hintAnchor.hasAttribute("data-file-path-hint") && below + height <= innerHeight - 4;
+      hint.style.top = (preferBelow ? below : rect.top >= height + 6 ? rect.top - height - 4 : Math.min(innerHeight - height - 4, below)) + "px";
     }
     function display() {
       if (hint !== pathHint || !hintAnchor.isConnected) return;
@@ -2398,6 +2390,17 @@
   }
   // ---- 按工具：列出对话里出现过的工具（给了 agent：它的；没给：所有会话里的），加上已经单独设过的；内置的按类别排，MCP 的按服务器分组 ----
   var TOOL_LABEL = { web_search: "WebSearch" };
+  function mcpActionTitle(p) {
+    var a = p.input;
+    if (typeof a === "string") {
+      try { a = JSON.parse(a); } catch (_) { return ""; }
+    }
+    if (!a || typeof a !== "object") return "";
+    var value = [a.title, a.description, a.completion_summary, a.query, a.code].find(function (v) {
+      return typeof v === "string" && v.trim();
+    });
+    return value ? value.trim().split(/\r?\n/, 1)[0].replace(/[\x00-\x1f\x7f]/g, " ").trim() : "";
+  }
   var toolLabel = function (n) { var m = /^mcp__(.+?)__(.+)$/.exec(n); return m ? m[2] : TOOL_LABEL[n] || n; };
   function toolsSeen(agentId) {
     var seen = {}, scan = function (ts) { (ts || []).forEach(function (t) { (t.parts || []).forEach(function (p) { if (p.kind === "tool" && p.name) seen[p.name] = 1; }); }); };
@@ -2533,7 +2536,7 @@
   }
   function toolHistoryTitle(items) {
     var searches = items.filter(item => item.name === "web_search").length;
-    if (searches === items.length) return searches + (searches === 1 ? " web search" : " web searches");
+    if (searches === items.length) return "Did " + searches + (searches === 1 ? " web search" : " web searches");
     if (searches) return items.length + " tool calls";
     return "Ran " + items.length + " command" + (items.length === 1 ? "" : "s");
   }
@@ -3047,7 +3050,9 @@
     };
     function agyTerminalWait() { return rt.backgroundWaitSince?.() || 0; }
     var terminalWaitLabel = "Waiting for background terminal";
+    V.reconnectLabel = () => rt.reconnectLabel?.() || "";
     V.waitingLabel = function () {
+      if (V.reconnectLabel()) return V.reconnectLabel();
       var stream = rt.stream;
       if (stream?.wait) return "Waiting for API response";
       if (/^Waiting for\b/i.test(stream?.specialStatus || "")) return stream.specialStatus;
@@ -4918,7 +4923,9 @@
         // 「Thought for 5s」那一行点开：想的全文（淡、斜体）就在它下面，再点收起（用户 2026-10-28：thinking 那一行要能点开）
         if ((isOpen || tlv[key]) && think && think.full) thoughtBody(turn, think.full, false).split("\n").forEach(function (p0, pi) { wrap(p0, P.cols - 6).forEach(function (l, li) { rows.push((pi === 0 && li === 0 ? "  " + D + "⎿" + RESET + "  " : "     ") + D + ITALIC + l + RESET); }); });
       }
-      var titleOf = function (p) { var a = p.input || {}; return String(p.name === "Bash" ? a.description || String(a.command || "").split("\n")[0] : (ccHint(p) || "").split("\n")[0] || p.name).replace(/\s+/g, " ").trim(); };
+      var titleOf = function (p) {
+        if (ccKind(p) === "mcp") return mcpActionTitle(p) || toolLabel(p.name);
+        var a = p.input || {}; return String(p.name === "Bash" ? a.description || String(a.command || "").split("\n")[0] : (ccHint(p) || "").split("\n")[0] || p.name).replace(/\s+/g, " ").trim(); };
       // 出错的、放到后台的：同 Claude Code 也只是组里的一条（组下面不另画红字；点开 / ctrl+o 的完整样子里才看得到）
       // segs：一段段——普通的行（数组）和单独点开的那一条的细节（{ det, i }，灰底；点它收起）；items：每条能点的标题对应第几条（data-items）
       var segs = [rows], items = [], curR = rows;
@@ -4983,6 +4990,7 @@
     }
     function toolArg(p) {
       var a = p.input || {};
+      if (/^mcp__/.test(p.name)) return mcpActionTitle(p) || a.file_path || "";
       if (p.name === "help") return a.name || "";
       if (sysTitle(p)) { var cm = String(a.command || "").trim(); return cm.split(/\s+/)[0] === p.sys ? cm.replace(/^\S+\s*/, "") : cm; } // ⏺ Numbers(write A1:B3 …)：开头的命令名换成标题
       if (p.name === "web_search") return '"' + (a.query || "") + '"';
@@ -5585,17 +5593,22 @@
       if (!g) g = e.target.closest && e.target.closest(".grp.uopen");
       if (!g) return;
       var history = g.classList.contains("tool-history"), gk = g.dataset.key;
-      var t = history ? g.closest(".blk")?._t : rt.session().turns[parseInt(gk, 10)];
+      var owner = g.closest(".blk")?._t;
+      var t = owner || rt.session().turns[parseInt(gk, 10)];
+      if (owner && g.classList.contains("ccg")) {
+        // Loading older history shifts turn indices while mounted groups retain their keys.
+        gk = gk.replace(/^\d+(?=:)/, String(rt.session().turns.indexOf(owner)));
+      }
       if (!t) return;
       var y0 = g.getBoundingClientRect().top, hit0 = e.target.closest(".hitem");
       if (history) {
         if (historyTop.has(t)) { y0 = historyTop.get(t); historyTop.delete(t); }
         else historyTop.set(t, y0);
       }
-      else if (hit0) { var its0 = String(g.dataset.items || "").split(",").map(Number), k0 = Array.prototype.indexOf.call(g.querySelectorAll(".hitem"), hit0); if (k0 >= 0 && its0[k0] >= 0) { var ik = g.dataset.key + ":" + its0[k0]; idet[ik] = !idet[ik]; } } // 标题这一层：只开 / 收这一条的细节
+      else if (hit0) { var its0 = String(g.dataset.items || "").split(",").map(Number), k0 = Array.prototype.indexOf.call(g.querySelectorAll(".hitem"), hit0); if (k0 >= 0 && its0[k0] >= 0) { var ik = gk + ":" + its0[k0]; idet[ik] = !idet[ik]; } } // 标题这一层：只开 / 收这一条的细节
       else if (e.target.closest(".hmore")) moreOpen[g.dataset.key] = !moreOpen[g.dataset.key]; // 「… +n more」：只列出 / 收起前面几条的标题
       else if (g.classList.contains("ccg") && g.classList.contains("done")) { // 跑完的一组：收着 ↔ 标题；全部细节开着（完整结果、ctrl+o 以外点开过的）就收起
-        if (g.classList.contains("open")) { open[g.dataset.key] = false; tlv[g.dataset.key] = false; } else tlv[g.dataset.key] = !tlv[g.dataset.key];
+        if (g.classList.contains("open")) { open[gk] = false; tlv[gk] = false; } else tlv[gk] = !tlv[gk];
       }
       else if (g.classList.contains("open")) { if (g.dataset.def && g.dataset.def !== "full") delete open[g.dataset.key]; else open[g.dataset.key] = false; } // 收起：回到设置的样子（预览就回到预览的那几行，不是收成只剩一行）；设置本来就是完整结果的才收成只看调用
       else open[g.dataset.key] = true; // 展开：完整
@@ -5753,6 +5766,8 @@
     function workRows(fcols, indent) {
       var terminalWait = agyTerminalWait();
       var out = [], s = rt.stream, D = P.DIM, w = Math.max(20, fcols - indent.length - 4), spinHere = !window.STUDIO || STUDIO.inline(P, "status");
+      if (V.reconnectLabel()) return spinHere && vmode("workLine") !== "hidden"
+        ? [indent + RED + DOT + " " + V.reconnectLabel() + RESET] : [];
       if (!s && (agent.connector === "dsh" || agent.connector === "agy") && rt.state() === "working") {
         var started = rt.workingStartedAt ? rt.workingStartedAt() : rt.session().progress.startedAt;
         if (spinHere && vmode("workLine") !== "hidden") {
@@ -5886,7 +5901,9 @@
         var activeRows = workRows(P.cols, "");
         if (activeRows.length) r.text([""].concat(activeRows));
       }
-      if (s && spinHere) {
+      if (V.reconnectLabel()) {
+        if (spinHere && vmode("workLine") !== "hidden") r.text(["", RED + DOT + " " + V.reconnectLabel() + RESET]);
+      } else if (s && spinHere) {
         // Claude Code 的会话（claude.js）流里的这一问是会话记录里的样子：没有 answer / thinking 两段字，别当它有（不然整个重排在这里断掉，宽度变了也不重排）
         var st0 = s.turn || {}, secs = Math.max(0, Math.floor((Date.now() - (s.phaseAt || s.t0)) / 1000)), n = Math.max(s.outTokens || 0, Math.ceil((String(st0.answer || "").length + String(st0.thinking || "").length) / 1.3));
         var SD = statusDim(), tph = thinkPhrase(s), phase = !s.firstAt ? " · " + rgb(waitingColor()) + "waiting for the model" + RESET + SD : tph ? " · " + thinkTint(thinkT0(s), s.t0) + tph + RESET + SD : "";
@@ -7655,7 +7672,10 @@
     // 没送成的那一句（「未发送 · 重试 · 编辑」）：从排着的里拿掉，放回输入框改
     function editUnsentNow(li, at) {
       var r = rt.editUnsent ? rt.editUnsent(li, at) : null;
-      if (r) putBack(r);
+      if (r && agent.connector === "codex") {
+        prependDraft(agentId, r.text, r.images);
+        V.syncDraft(); P.ta.focus();
+      } else if (r) putBack(r);
       renderStatus();
       return !!r;
     }
@@ -9999,12 +10019,9 @@
         g.el.className = "tgroup";
         g.tabsEl = document.createElement("div");
         g.tabsEl.className = "tabs gtabs";
-        g.crumbsEl = document.createElement("div");
-        g.crumbsEl.className = "st-crumbs";
         g.body = document.createElement("div");
         g.body.className = "tgbody";
         g.el.appendChild(g.tabsEl);
-        g.el.appendChild(g.crumbsEl);
         g.el.appendChild(g.body);
         g.el.addEventListener("mousedown", function () { if (g.active && ws.active !== g.active) ws.activate(g.active); }, true); // 点到哪组，哪组就是当前组
       }
@@ -10287,7 +10304,6 @@
         gs.forEach(function (g1) {
           if (g1.tabsEl) Array.prototype.forEach.call(g1.tabsEl.children, function (b) { var sp = b._p === g1.active && b.querySelector("span"); if (sp) titleInto(sp, b._p, b._p.bell ? "🔔 " : ""); }); // 🔔 去掉；同名的会话带短 id
           drawActs(g1);
-          if (window.STUDIO && STUDIO.crumbsInto) STUDIO.crumbsInto(g1.crumbsEl, g1.active);
         });
         if (window.TSU_BROWSER) TSU_BROWSER.sync(tw);
         if (tw.side && !(tw.side.markCur && tw.side.markCur())) tw.side.render();
@@ -10307,7 +10323,7 @@
         if (!g.el) return;
         g.el.classList.toggle("on", g === ws.group);
         drawTabs(g);
-        if (window.STUDIO && STUDIO.crumbsInto) STUDIO.crumbsInto(g.crumbsEl, g.active);
+        window.STUDIO?.paneCrumbs?.(g.active);
       });
       if (window.TSU_BROWSER) TSU_BROWSER.sync(tw);
       if (tw.side) tw.side.render();
@@ -10332,6 +10348,7 @@
       const focusBeforeSwap = quick && p.drawn && p.program?.agentId && !p.program.gui && !p.compAway() && !p.program.focus;
       if (quick) {
         if (prev && prev !== p && prev.park) prev.park();
+        window.STUDIO?.paneCrumbs?.(p);
         if (focusBeforeSwap) { p.off = false; p.el.removeAttribute("aria-hidden"); p.ta.focus({ preventScroll: true }); }
         if (prev && prev !== p) {
           prev.off = true; prev.el.classList.add("tpoff"); prev.el.setAttribute("aria-hidden", "true");
@@ -11107,6 +11124,7 @@
     tps: 0,
   };
   window.TSU_TERM = {
+    mcpActionTitle: mcpActionTitle,
     reload: function () {
       window.TSU_FLUSH?.();
       if (persistAll()) location.reload();

@@ -28,7 +28,7 @@ if [ -f "$APP/Contents/Info.plist" ] && [ "$(/usr/libexec/PlistBuddy -c 'Print :
 fi
 # 在同步目录外签名，避免 Finder 在签名过程中添加元数据。
 DEST_APP="$APP"
-if [ "$MODE" = terminal ] && [ -z "${APP_DIR:-}" ]; then
+if [ "$MODE" = terminal ]; then
   STAGE="$(mktemp -d "${TMPDIR:-/tmp}/vibing-build.XXXXXXXX")"
   trap 'rm -rf "$STAGE"' EXIT
   APP="$STAGE/$NAME.app"
@@ -104,6 +104,16 @@ if [ -z "${SIGN_ID:-}" ] && [ -f "$SKC" ]; then
 fi
 ID="${SIGN_ID:-$(security find-identity -v -p codesigning 2>/dev/null | awk '/"(Apple Development|Developer ID Application)/ { print $2; exit }')}"
 ID="${ID:--}"
+# Studio updates must keep a reusable signing identity. Do not publish a
+# differently signed build when a keychain is locked or signing times out.
+stable_studio=0
+if [ "$MODE" = terminal ] && [ "${DEV:-}" != 1 ]; then
+  stable_studio=1
+  if [ "$ID" = "-" ] || { [ -f "$SKC" ] && [ -z "${SIGN_ID:-}" ]; }; then
+    echo "Studio 签名身份不可用，构建已停止。" >&2
+    exit 1
+  fi
+fi
 xattr -cr "$APP"
 sign() { codesign --force --timestamp=none --options runtime --entitlements Paimon.entitlements --sign "$1" "$APP"; }
 # 钥匙串要是弹框问密码（后台跑时没人点）会一直卡着：60 秒没签完就退回 ad-hoc（用 python 的 subprocess 超时等它，不轮询）
@@ -111,14 +121,36 @@ SRC=0
 python3 -c 'import subprocess, sys
 try: sys.exit(subprocess.run(sys.argv[1:], timeout=60).returncode)
 except subprocess.TimeoutExpired: sys.exit(124)' codesign --force --timestamp=none --options runtime --entitlements Paimon.entitlements --sign "$ID" ${KCARG[@]+"${KCARG[@]}"} "$APP" || SRC=$?
+if [ "$stable_studio" = 1 ] && [ "$SRC" != 0 ]; then
+  echo "Studio 签名失败（$SRC），已停止构建。" >&2
+  exit 1
+fi
 if [ "$SRC" = 124 ]; then echo "签名等太久（钥匙串在问？），改用 ad-hoc" >&2; ID="-"; sign -
 elif [ "$SRC" != 0 ] && [ "$ID" != "-" ]; then echo "用证书签名失败，改用 ad-hoc" >&2; ID="-"; sign -; fi
 # 证书被 Apple 吊销了：这样签的 App，macOS 一打开就当恶意软件扔进废纸篓（2026-10-13 的 296 就是这样）。查一下（要联网），被吊销就改用 ad-hoc——
 #   本机、经 App 自己更新的别的 Mac 都能打开（不带隔离标记）；系统设置里给的权限（屏幕录制、辅助功能）要重新给一次。在钥匙串里换上新证书后自动用回证书
 SPCTL="$(/usr/sbin/spctl -a -t exec -vv "$APP" 2>&1 || true)" # spctl 对没公证的 App 本来就返回非 0（pipefail 下不能直接接 grep）
-if [ "$ID" != "-" ] && printf '%s\n' "$SPCTL" | grep -q REVOKED; then echo "签名证书已被 Apple 吊销（${ID}），改用 ad-hoc" >&2; ID="-"; sign -; fi
+if [ "$ID" != "-" ] && printf '%s\n' "$SPCTL" | grep -q REVOKED; then
+  if [ "$stable_studio" = 1 ]; then
+    echo "Studio 签名证书已被吊销，已停止构建。" >&2
+    exit 1
+  fi
+  ID="-"
+  sign -
+fi
 codesign --verify --strict "$APP"
 if [ "$APP" != "$DEST_APP" ]; then
+  if [ "$stable_studio" = 1 ] && [ -f "$DEST_APP/Contents/Info.plist" ]; then
+    previous_requirement="$(codesign -dr - "$DEST_APP" 2>&1 | sed -n 's/^designated => //p')"
+    if [ -z "$previous_requirement" ] || ! codesign --verify -R "=$previous_requirement" "$APP"; then
+      echo "Studio 新旧签名身份不一致，已保留原 App。" >&2
+      exit 1
+    fi
+  fi
+  if [ -f "$DEST_APP/Contents/MacOS/Paimon" ] && /usr/sbin/lsof -t "$DEST_APP/Contents/MacOS/Paimon" >/dev/null 2>&1; then
+    echo "目标 App 正在运行，请将构建放入待更新目录。" >&2
+    exit 1
+  fi
   mkdir -p "$DEST_APP"
   rsync -a --delete "$APP/" "$DEST_APP/"
   APP="$DEST_APP"

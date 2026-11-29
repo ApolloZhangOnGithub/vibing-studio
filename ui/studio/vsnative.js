@@ -12,7 +12,7 @@
   css.textContent = [
     // 只拿掉 App 自己画了的、iPad 上用不着的：标题栏、活动栏、左边的 Agents 列表（App 的会话列表顶替）、编辑区的标签条、状态栏；
     //   辅助侧栏（正在运行、任务、后台任务）、底部面板照你的布局留着
-    "html.vs-native #win .bar, html.vs-native .st-act, html.vs-native .tlab > .tside, html.vs-native .tlab > .ts-grip, html.vs-native .tmain > .tabs, html.vs-native .tgroup > .gtabs, html.vs-native .tgroup > .st-crumbs, html.vs-native .st-status { display: none !important; }",
+    "html.vs-native #win .bar, html.vs-native .st-act, html.vs-native .tlab > .tside, html.vs-native .tlab > .ts-grip, html.vs-native .tmain > .tabs, html.vs-native .tgroup > .gtabs, html.vs-native .tpane > .st-crumbs, html.vs-native .st-status { display: none !important; }",
     // 这一格自己的输入框、底部那几行（状态 App 画）、拖动条、「Jump to bottom」都不要
     "html.vs-native .tpane > .foot, html.vs-native .tpane > .ta, html.vs-native .tpane > .grip, html.vs-native .tpane > .jump { display: none !important; }",
     // 最下面给 App 那一排（会话、输入框、发送、更多）让出地方：整个工作台停在它上面，不被盖住

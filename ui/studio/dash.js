@@ -119,7 +119,11 @@
   if (window.TSU_I18N && TSU_I18N.onChange) TSU_I18N.onChange(function () { redrawAll(); });
   if (LOC() && !LOC().info() && LOC().ready) LOC().ready.then(function () { redrawAll(); });
   var user = function () { var i = LOC() && LOC().info(); return (i && i.user) || home().split("/").pop() || ""; };
-  function fsPath(arg) { var h = home(); arg = String(arg || ""); if (!arg || arg === "~") return h || "/"; if (arg === "/") return "/"; if (arg.slice(0, 2) === "~/") return (h || "") + arg.slice(1); return "/" + arg.replace(/^\/+/, ""); }
+  function fsPath(arg) {
+    var path = String(arg || "~");
+    if (path === "~" || path.startsWith("~/")) path = (home() || "/") + path.slice(1);
+    return "/" + path.split("/").filter(part => part && part !== ".").join("/");
+  }
   function argOf(p) { var h = home(); if (!p || p === "/") return "/"; if (h && p === h) return "~"; if (h && p.indexOf(h + "/") === 0) return "~" + p.slice(h.length); return p.replace(/^\/+/, ""); }
   var parentOf = function (p) { if (!p || p === "/") return null; var i = p.lastIndexOf("/"); return i <= 0 ? "/" : p.slice(0, i); };
   var shq = function (s) { return "'" + String(s).replace(/'/g, "'\\''") + "'"; };

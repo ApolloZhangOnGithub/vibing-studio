@@ -47,10 +47,14 @@
   function place(V) {
     if (!native() || !V.host || views[V.id] !== V) return;
     var r = V.box ? V.box.getBoundingClientRect() : null, vis = !!(r && V.box.isConnected && r.width > 0 && r.height > 0 && V.shown() && (!V.want || V.want()) && !covered(r, V.box) && V.box.offsetParent && !(window.TSU_MACOS && TSU_MACOS.covers && TSU_MACOS.covers(V.box, r))); // macOS 风格：被别的窗口、程序坞盖住也藏
-    var k = r ? [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height), vis].join(",") : "";
+    const preview = vis && !V.frameCmd && document.querySelector(".tov-hover, .tov-live-hover");
+    const q = preview && !preview.contains(V.box) && preview.getBoundingClientRect();
+    const cut = q && q.left < r.right && q.right > r.left && q.top < r.bottom && q.bottom > r.top
+      ? [q.left, q.top, q.width, q.height] : [];
+    var k = r ? [cut.join(":"), Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height), vis].join(",") : "";
     if (k === V.lastFrame) return;
     V.lastFrame = k;
-    N.call(V.frameCmd || "web.frame", { id: V.id, x: r ? r.left : 0, y: r ? r.top : 0, w: r ? r.width : 0, h: r ? r.height : 0, visible: vis }).catch(function () {});
+    N.call(V.frameCmd || "web.frame", { id: V.id, x: r ? r.left : 0, y: r ? r.top : 0, w: r ? r.width : 0, h: r ? r.height : 0, visible: vis, cut }).catch(function () {});
   }
   // 页面上盖着的东西（菜单、命令面板、浮层、快速查看、设置的浮动窗口）和这一块重叠：原生的先藏起来
   var OVER = ".st-menu, .st-pop, .st-palette, .st-float, .st-modal, .xp-ql, .gv-pop, .ts-sug:not([hidden]), .drag-ghost:not([hidden]), .ov-wrap, .st-pv-drop, .ca-dlgdim"; // .st-modal：模态层盖住整个窗口——原生的网页都藏
@@ -201,7 +205,7 @@
     covered: covered,
     // 别的页面也在一块地方叠一个原生的网页视图（文件：PDF、Office 的快速查看预览、很大的图片——原生直接读文件，不经过页面，几百 MB 也不卡）：
     //   位置跟着那一块、被菜单 / 浮层盖住时藏起来、那一块没了（标签页关了）就关掉释放，都同上。shown()：现在该不该露出来。没有原生 → null
-    localVideo: () => !N?.remote && cmds.includes("video.open"),
+    localVideo: () => !N?.remote && cmds.includes("video.snapshot"),
     overlay: function (box, url, shown, videoPath) {
       if (!native()) return null;
       var id = "wo" + (++seq).toString(36) + Date.now().toString(36), V = { id: id, host: box, box: box, lastFrame: "", arg: url };

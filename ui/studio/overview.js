@@ -164,6 +164,30 @@
     return { el: c, scrolls: scrolls };
   }
 
+  function nativeFileBody(P) {
+    if (P.program?.page !== "file") return null;
+    const body = P.el.querySelector(".st-fbody");
+    return body?.nv || body?.querySelector(".st-nv") ? body : null;
+  }
+  const fileShots = new WeakMap();
+  function fileSnapshot(body) {
+    const id = body.nv?.h?.id;
+    const prior = fileShots.get(body);
+    if (prior?.pending && prior.id === id) return prior.pending;
+    const entry = {id, image: prior?.image};
+    fileShots.set(body, entry);
+    entry.pending = (async () => {
+      let image;
+      if (id && canSnap()) {
+        try { image = await N.call(body.classList.contains("st-video-stage") ? "video.snapshot" : "web.snapshot", {id, width:640}); } catch (_) {}
+      }
+
+      if (image) entry.image = image;
+      return image;
+    })().catch(() => null).finally(() => { entry.pending = null; });
+    return entry.pending;
+  }
+
   let hoverTab, hoverPane, hoverCard, hoverName, stopPreviewUpdates;
   function dismissTabPreview() {
     stopPreviewUpdates?.();
@@ -198,12 +222,13 @@
     if (!group || !width || !height) return;
     const area = group.getBoundingClientRect();
     const available = Math.min(innerWidth - 8, Math.max(320, Math.min(560, innerWidth * 0.4)));
-    const scale = Math.min(1, available / width, Math.min(340, innerHeight * 0.42) / height);
+    const scale = Math.min(1, available / width, Math.min(340, innerHeight * 0.42) / height) * Math.SQRT1_2;
 
     const left = Math.max(4, Math.min(rect.left, innerWidth - width * scale - 4));
     const top = captionHeight ? rect.bottom + 4 + captionHeight : rect.bottom <= area.top + 2 ? area.top + 4 :
       Math.max(area.top, Math.min(rect.bottom + 4, area.bottom - height * scale - 4));
-    if (pane.classList.contains("tpoff") && P.program?.page !== "web") {
+    const fileBody = nativeFileBody(P);
+    if (!fileBody && pane.classList.contains("tpoff") && P.program?.page !== "web") {
       hoverPane = pane;
       pane.style.setProperty("--tov-transform", "translate(" + (left - area.left) + "px," + (top - area.top) + "px) scale(" + scale + ")");
       let frame = 0;
@@ -239,6 +264,25 @@
       mount();
       return true;
     };
+    if (fileBody) {
+      card.classList.add("tov-file-preview");
+      const layout = cloneEl(pane).el;
+      Object.assign(layout.style, {position:"absolute", inset:"0 auto auto 0", width:width+"px", height:height+"px", transform:"scale("+scale+")", transformOrigin:"top left"});
+      const slot = layout.querySelector(".st-nv");
+      if (!slot) return;
+      const image = new Image();
+      image.style.cssText = "position:absolute;inset:0;width:100%;height:100%;object-fit:contain";
+      slot.replaceChildren(image);
+      card.append(layout);
+      const paint = async url => {
+        if (!url || hoverCard !== card) return;
+        image.src = url;
+        try { await image.decode(); } catch (_) { return; }
+        if (hoverCard === card) mount();
+      };
+      fileSnapshot(fileBody).then(paint);
+      return;
+    }
     if (P.program?.page === "web" && canSnap()) {
       const cached = SNAP.get(P.program);
       if (cached) setImage(cached);
@@ -257,6 +301,7 @@
         node.scrollLeft = x;
       }
     };
+    if (pane.querySelector(".st-video-stage video")) { fallback(); return; }
     if (cmds?.includes("page.snapshot") && !N.remote) {
       const r = pane.getBoundingClientRect();
       N.call("page.snapshot", {x:r.x, y:r.y, w:r.width, h:r.height, width:Math.ceil(width * scale * devicePixelRatio)}).then(url => { if (!setImage(url)) fallback(); }, fallback);
@@ -390,6 +435,16 @@
     // 终端（xterm 画在画布上）：写成文字；内嵌网页：原生截图，截不到就是图标、名字、网址
     function special(c, cl) {
       var P = c.P, pr = P.program;
+      const fileBody = nativeFileBody(P), fileBox = cl.querySelector(".st-nv");
+      if (fileBody && fileBox) {
+        const img = new Image();
+        img.alt = titleOf(P);
+        img.style.cssText = "width:100%;height:100%;object-fit:contain";
+        fileBox.replaceChildren(img);
+        const cached = fileShots.get(fileBody)?.image;
+        if (cached) img.src = cached;
+        fileSnapshot(fileBody).then(url => { if (url) img.src = url; });
+      }
       if (pr && pr.pty) {
         var lines = [], x = null;
         try { x = pr.xterm && pr.xterm(); } catch (e) { x = null; }

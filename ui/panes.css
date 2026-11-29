@@ -397,6 +397,8 @@ html.st-reduced .ts-pml.s-work { animation: none; }
 .dsh-stat-detail span:last-child { text-align: right; }
 .dsh-stat-detail > div:first-child span { border-bottom: 1px solid color-mix(in srgb,currentColor 20%,transparent); padding-bottom: 3px; margin-bottom: 3px; opacity: 1; }
 .tab .tab-working-dot, .tab .tab-schedule-dot { background: #e6ad19; }
+.tab .tab-reconnect-dot { background: #df4545; }
+.gv-spin.gv-reconnect { color: #df4545; }
 .tab .tab-idle-dot { background: #39a65b; }
 
 .st-tacts button[data-t="text-filter"] svg { width: 15px; flex: none; }

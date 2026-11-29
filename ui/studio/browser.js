@@ -567,11 +567,12 @@
     }
     var ready = !!program?.agentId && !program.loadingSession && program.tabLightReady?.() !== false;
     if (!ready && cache.value) return cache.value;
+    var reconnect = program?.reconnectLabel?.() || "";
     var wait = program?.waitingLabel?.() || "";
     var working = !wait && !!program?.working?.(), needs = !!program?.needsYou?.();
     var previous = cache.value;
-    if (previous && previous.wait === wait && previous.working === working && previous.needs === needs) return previous;
-    var current = {wait, working, needs};
+    if (previous && (previous.reconnect || "") === reconnect && previous.wait === wait && previous.working === working && previous.needs === needs) return previous;
+    var current = {wait, working, needs, reconnect};
     if (!ready) return current;
     if (working || wait || needs) {
       cache.value = current;
@@ -598,10 +599,11 @@
         }
         return true;
       });
-      var conversation = false, workingPane = null, waits = [], nyou = false;
+      var conversation = false, workingPane = null, reconnect = "", waits = [], nyou = false;
       (panes || [P]).forEach(function (pane) {
         var light = tabLight(pane);
         if (!light) return;
+        reconnect ||= light.reconnect;
         nyou ||= light.needs;
         conversation = true;
         var wait = light.wait;
@@ -612,7 +614,13 @@
         }
       });
       if (P.tabPinned && unread) span.insertAdjacentHTML("afterend", '<b class="st-pin-unread" aria-label="已完成，有未读消息"></b>');
-      if (workingPane) {
+      if (reconnect) {
+        var warning = document.createElement("b");
+        warning.className = "tab-finished-dot tab-reconnect-dot";
+        warning.title = reconnect;
+        warning.setAttribute("aria-label", reconnect);
+        span.after(warning);
+      } else if (workingPane) {
         var indicator = document.createElement("b");
         indicator.className = "tab-finished-dot tab-working-dot";
         indicator.setAttribute("aria-label", "运行中");
@@ -627,7 +635,7 @@
         span.after(dot);
       }
       else if (unread) span.insertAdjacentHTML("afterend", '<b class="tab-finished-dot" aria-label="有未读消息"></b>');
-      else if (P.program?.page !== "file" && (conversation || P.program?.page)) span.insertAdjacentHTML("afterend", '<b class="tab-finished-dot tab-idle-dot" aria-label="空闲"></b>');
+      else if ((conversation || (P.program?.page && !["file", "explorer"].includes(P.program.page)))) span.insertAdjacentHTML("afterend", '<b class="tab-finished-dot tab-idle-dot" aria-label="空闲"></b>');
       span.insertAdjacentHTML("beforebegin", icon(addressOf(P)));
       tabEl.classList.toggle("needs", nyou); // 在等你回答 / 确认：图标变蓝（studio.css .tab.needs）
       if (workingPane || waits.length) tabEl.classList.add("busy");

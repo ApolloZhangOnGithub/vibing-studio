@@ -64,14 +64,14 @@
   var shq = function (s) { return "'" + String(s).replace(/'/g, "'\\''") + "'"; };
   // 问本机共享的 Codex app-server 守护进程（Codex app、终端里的 codex 都连着它）：官方协议（codex app-server generate-json-schema），
   //   控制 socket（~/.codex/app-server-control/app-server-control.sock）上是 WebSocket——握手、initialize、再发这一个请求，打出它的回答（一行 JSON）
-  var CXRPC_PL = 'use IO::Socket::UNIX; my ($sp, $m, $pa) = @ARGV; my $s = IO::Socket::UNIX->new(Peer => $sp) or do { print qq({"error":"noconn"}\\n); exit 0 }; $SIG{ALRM} = sub { print qq({"error":"timeout"}\\n); exit 0 }; alarm 8;' +
+  var CXRPC_PL = 'use IO::Socket::UNIX; use JSON::PP; my ($sp, $m, $pa) = @ARGV; my $s = IO::Socket::UNIX->new(Peer => $sp) or do { print qq({"error":"noconn"}\\n); exit 0 }; $SIG{ALRM} = sub { print qq({"error":"timeout"}\\n); exit 0 }; alarm 8;' +
     ' print $s "GET / HTTP/1.1\\r\\nHost: localhost\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\\r\\nSec-WebSocket-Version: 13\\r\\n\\r\\n"; $s->flush;' +
     ' my $h = q(); while ($h !~ /\\r\\n\\r\\n/) { sysread($s, my $c, 1) or exit 0; $h .= $c } $h =~ / 101 / or do { print qq({"error":"nows"}\\n); exit 0 };' +
     ' sub sw { my $d = shift; my $l = length $d; my $f = chr(129) . ($l < 126 ? chr(128 | $l) : $l < 65536 ? chr(254) . pack(q(n), $l) : chr(255) . pack(q(Q>), $l)); my @k = map { int rand 256 } 1..4; $f .= pack(q(C4), @k); my $i = 0; $f .= join q(), map { chr(ord($_) ^ $k[$i++ % 4]) } split //, $d; print $s $f; $s->flush }' +
     ' sub rd { my $n = shift; my $b = q(); while (length($b) < $n) { sysread($s, my $c, $n - length $b) or exit 0; $b .= $c } $b }' +
     ' sub rw { my ($a, $b) = unpack(q(C2), rd(2)); my $l = $b & 127; $l = unpack(q(n), rd(2)) if $l == 126; $l = unpack(q(Q>), rd(8)) if $l == 127; return ($a & 15, $l ? rd($l) : q()) }' +
     ' sw(q({"id":1,"method":"initialize","params":{"clientInfo":{"name":"vibing-studio","version":"1"},"capabilities":{"experimentalApi":true}}}));' +
-    ' while (1) { my ($o, $p) = rw(); next unless $o == 1; if ($p =~ /"id":1[,}]/) { sw(q({"method":"initialized"})); sw(qq({"id":2,"method":"$m","params":$pa})); } elsif ($p =~ /"id":2[,}]/) { print $p, "\\n"; exit 0 } }';
+    ' while (1) { my ($o, $p) = rw(); next unless $o == 1; if ($p =~ /"id":1[,}]/) { if (exists decode_json($p)->{error}) { print $p; exit 0 } sw(q({"method":"initialized"})); sw(qq({"id":2,"method":"$m","params":$pa})); } elsif ($p =~ /"id":2[,}]/) { print $p, "\\n"; exit 0 } }';
   // → { result } / { error }；连不上（守护进程没在跑）→ { error: "noconn" }
   // Codex 的模型目录（model/list）：十分钟问一次；名字照它的 displayName（gpt-6-astra → GPT-6 Astra），没读到就按 id 拼一个像样的
   var CXCAT = {at: 0, list: [], pending: null};
@@ -100,17 +100,19 @@
     return String(id || "").replace(/^gpt-/i, "GPT-").replace(/-([a-z])([a-z]*)$/, function (m, a, b) { return " " + a.toUpperCase() + b; });
   }
   var daemonStart;
-  async function sendRpc(request) {
+  async function sendRpc(request, onReconnect) {
     var deadline = Date.now() + 180000, starts = 0;
     for (var attempt = 0; ; attempt++) {
       var reply = await request();
       // Only retry explicit rejections, never an ambiguous timeout after submission.
       if (Date.now() >= deadline) return reply;
       if (/server is draining/i.test(reply?.error?.message || "")) {
+        onReconnect?.();
         await new Promise(resolve => setTimeout(resolve, Math.min(5000, 500 * 2 ** attempt)));
         continue;
       }
       if (reply.error !== "noconn" || ++starts > 4) return reply;
+      onReconnect?.();
       if (!daemonStart) daemonStart = LOC.exec({cmd: "codex app-server daemon start", timeout: 20000})
         .finally(function () { daemonStart = null; });
       var start = await daemonStart;
@@ -164,7 +166,7 @@
   }
   // 一连串请求（上一个回了再发下一个，都在同一条连接上：thread/resume 载入以后接着 thread/compact/start）；wait：最后一个回了以后接着等，
   //   等到这样的通知（如 "method":"thread/compacted"）再回（最多 secs 秒）。回最后一个请求的回答
-  var CXSEQ_PL = "use IO::Socket::UNIX; use JSON::PP; my ($sp, $cj, $wait, $to) = @ARGV; my @calls = @{ decode_json($cj) }; my $s = IO::Socket::UNIX->new(Peer => $sp) or do { print qq({\"error\":\"noconn\"}\\n); exit 0 }; my $last = qq({\"error\":\"timeout\"}); $SIG{ALRM} = sub { print $last, \"\\n\"; exit 0 }; alarm($to || 8); print $s \"GET / HTTP/1.1\\r\\nHost: localhost\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\\r\\nSec-WebSocket-Version: 13\\r\\n\\r\\n\"; $s->flush; my $h = q(); while ($h !~ /\\r\\n\\r\\n/) { sysread($s, my $c, 1) or exit 0; $h .= $c } $h =~ / 101 / or do { print qq({\"error\":\"nows\"}\\n); exit 0 }; sub sw { my $d = shift; utf8::encode($d) if utf8::is_utf8($d); my $l = length $d; my $f = chr(129) . ($l < 126 ? chr(128 | $l) : $l < 65536 ? chr(254) . pack(q(n), $l) : chr(255) . pack(q(Q>), $l)); my @k = map { int rand 256 } 1..4; $f .= pack(q(C4), @k); my $i = 0; $f .= join q(), map { chr(ord($_) ^ $k[$i++ % 4]) } split //, $d; print $s $f; $s->flush } sub rd { my $n = shift; my $b = q(); while (length($b) < $n) { sysread($s, my $c, $n - length $b) or exit 0; $b .= $c } $b } sub rw { my ($a, $b) = unpack(q(C2), rd(2)); my $l = $b & 127; $l = unpack(q(n), rd(2)) if $l == 126; $l = unpack(q(Q>), rd(8)) if $l == 127; return ($a & 15, $l ? rd($l) : q()) } my $js = JSON::PP->new->canonical; my $n = 1; my $waiting = 0; sw(q({\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"vibing-studio\",\"version\":\"1\"},\"capabilities\":{\"experimentalApi\":true}}})); while (1) { my ($o, $p) = rw(); next unless $o == 1;   if ($waiting) { if ($p =~ /$wait/) { print $last, \"\\n\"; exit 0 } next }   next unless $p =~ /\"id\":(\\d+)[,}]/ && $1 == $n;   if ($n == 1) { sw(q({\"method\":\"initialized\"})) } else { $last = $p; if (exists $js->decode($p)->{error}) { print $p, \"\\n\"; exit 0 } }   if (@calls) { $last = q({\"error\":\"timeout\"}); my $c = shift @calls; $n++; sw($js->encode({ id => $n, method => $c->[0], params => $c->[1] })) }   elsif ($wait) { $waiting = 1 } else { print $p, \"\\n\"; exit 0 } }";
+  var CXSEQ_PL = "use IO::Socket::UNIX; use JSON::PP; my ($sp, $cj, $wait, $to) = @ARGV; my @calls = @{ decode_json($cj) }; my $s = IO::Socket::UNIX->new(Peer => $sp) or do { print qq({\"error\":\"noconn\"}\\n); exit 0 }; my $last = qq({\"error\":\"timeout\"}); $SIG{ALRM} = sub { print $last, \"\\n\"; exit 0 }; alarm($to || 8); print $s \"GET / HTTP/1.1\\r\\nHost: localhost\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\\r\\nSec-WebSocket-Version: 13\\r\\n\\r\\n\"; $s->flush; my $h = q(); while ($h !~ /\\r\\n\\r\\n/) { sysread($s, my $c, 1) or exit 0; $h .= $c } $h =~ / 101 / or do { print qq({\"error\":\"nows\"}\\n); exit 0 }; sub sw { my $d = shift; utf8::encode($d) if utf8::is_utf8($d); my $l = length $d; my $f = chr(129) . ($l < 126 ? chr(128 | $l) : $l < 65536 ? chr(254) . pack(q(n), $l) : chr(255) . pack(q(Q>), $l)); my @k = map { int rand 256 } 1..4; $f .= pack(q(C4), @k); my $i = 0; $f .= join q(), map { chr(ord($_) ^ $k[$i++ % 4]) } split //, $d; print $s $f; $s->flush } sub rd { my $n = shift; my $b = q(); while (length($b) < $n) { sysread($s, my $c, $n - length $b) or exit 0; $b .= $c } $b } sub rw { my ($a, $b) = unpack(q(C2), rd(2)); my $l = $b & 127; $l = unpack(q(n), rd(2)) if $l == 126; $l = unpack(q(Q>), rd(8)) if $l == 127; return ($a & 15, $l ? rd($l) : q()) } my $js = JSON::PP->new->canonical; my $n = 1; my $waiting = 0; sw(q({\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"vibing-studio\",\"version\":\"1\"},\"capabilities\":{\"experimentalApi\":true}}})); while (1) { my ($o, $p) = rw(); next unless $o == 1;   if ($waiting) { if ($p =~ /$wait/) { print $last, \"\\n\"; exit 0 } next }   next unless $p =~ /\"id\":(\\d+)[,}]/ && $1 == $n;   if ($n == 1) { if (exists $js->decode($p)->{error}) { print $p; exit 0 } sw(q({\"method\":\"initialized\"})) } else { $last = $p; if (exists $js->decode($p)->{error}) { print $p, \"\\n\"; exit 0 } }   if (@calls) { $last = q({\"error\":\"timeout\"}); my $c = shift @calls; $n++; sw($js->encode({ id => $n, method => $c->[0], params => $c->[1] })) }   elsif ($wait) { $waiting = 1 } else { print $p, \"\\n\"; exit 0 } }";
   function cxSeq(calls, wait, secs) {
     return LOC.exec({ cmd: "/usr/bin/perl -e '" + CXSEQ_PL + "' \"$HOME/.codex/app-server-control/app-server-control.sock\" " + shq(JSON.stringify(calls)) + " " + shq(wait || "") + " " + (secs || 8), timeout: ((secs || 8) + 5) * 1000 }).then(function (r) {
       var m = /\{[^\n]*\}/.exec(String(r && r.out || "")); if (!m) return { error: "noreply" };
@@ -550,6 +552,20 @@
     var emit = function (t, d) { subs.slice().forEach(function (f) { try { f(t, d); } catch (e) { console.error(e); } }); };
     rt.on = function (fn) { subs.push(fn); if (subs.length === 1) start(); return function () { subs = subs.filter(function (f) { return f !== fn; }); if (!subs.length) stop(); }; };
     rt.fire = emit;
+    var reconnectingWrites = new Set();
+    rt.reconnectLabel = () => reconnectingWrites.size ? "Reconnecting to server" : "";
+    async function sessionWrite(request) {
+      var token = {};
+      try {
+        return await sendRpc(request, () => {
+          if (reconnectingWrites.has(token)) return;
+          reconnectingWrites.add(token);
+          if (reconnectingWrites.size === 1) emit("status");
+        });
+      } finally {
+        if (reconnectingWrites.delete(token) && !reconnectingWrites.size) emit("status");
+      }
+    }
     rt.session = function () { return sess; };
     rt.stream = null; rt.tasks = []; rt.queued = null;
     var serverQueue = [], queueReadAt = 0, readingQueue = false, deliveredQueueKeys = new Set();
@@ -772,6 +788,17 @@
       savePending();
       emit("status");
     }
+    rt.editUnsent = function (li, at) {
+      var entry = sentWait[li];
+      if (!entry?.err || entry.at !== at) return null;
+      var draft = {text:entry.text, images:(entry.paths || []).map(path => ({
+        path, media_type:"image/" + path.split(".").pop().toLowerCase().replace(/^jpg$/, "jpeg")
+      }))};
+      storeFailure(entry, "");
+      sentWait.splice(li, 1);
+      savePending(); emit("status");
+      return draft;
+    };
     rt.retryOne = function (li, at) {
       var entry = sentWait[li];
       if (!entry?.err || entry.at !== at) return;
@@ -1295,7 +1322,7 @@
       }
       var params = {threadId:sid, effort:v, model:modelSel || undefined};
       var update = dispatch.then(async function () {
-        var reply = await sendRpc(() => cxRpc("thread/settings/update", params));
+        var reply = await sessionWrite(() => cxRpc("thread/settings/update", params));
         if (/thread not found|not loaded|no active worker/i.test(reply.error?.message || "")) {
           reply = await cxSeq([["thread/resume", {threadId:sid, excludeTurns:true}], ["thread/settings/update", params]]);
         }
@@ -1354,7 +1381,7 @@
       var request = () => steerTurn
         ? cxRpc("turn/steer", {threadId: sid, expectedTurnId: steerTurn, clientUserMessageId: clientId, input: input})
         : cxSeq([["thread/resume", {threadId: sid, excludeTurns: true}], ["thread/queue/add", {threadId: sid, clientUserMessageId: clientId, input: input}]]);
-      return sendRpc(request).then(function (reply) {
+      return sessionWrite(request).then(function (reply) {
         if (steerTurn && reply && reply.error && /no active turn|turn (?:has |already )?(?:ended|completed)|expected.*turn.*(?:mismatch|got)|no turn in progress/i.test(reply.error.message || "")) {
           return startTurn(text);
         }
@@ -1381,7 +1408,7 @@
         var sh = takeShots(text), input = sh.args.map(arg => ({type: "localImage", path: arg.slice(8)}));
         if (sh.text) input.push({type: "text", text: sh.text});
         var params = {threadId: sid, input: input, model: modelSel || undefined, effort: rt.currentEffort() || undefined};
-        var started = await sendRpc(() => fresh ? cxRpc("turn/start", params) : cxSeq([["thread/resume", {threadId: sid, excludeTurns: true}], ["turn/start", params]]));
+        var started = await sessionWrite(() => fresh ? cxRpc("turn/start", params) : cxSeq([["thread/resume", {threadId: sid, excludeTurns: true}], ["turn/start", params]]));
         if (started.result?.turn?.id) { effortSel = ""; running = started.result.turn.id; sentAt = runAt = Date.now(); setBusy(true); }
         if (!started.result?.turn?.id) throw new Error(String(started.error?.message || started.error || "Codex 未确认发送"));
         setTimeout(poll, 400);
@@ -1414,8 +1441,8 @@
         entry.waitingDispatch = false;
         savePending(); emit("status");
         if (sid.startsWith("new-")) {
-          var created = await sendRpc(() => cxRpc("thread/start", {cwd: info.cwd || home(), model: modelSel || undefined}));
-          if (!created.result?.thread?.id) throw new Error(created.error?.message || "Codex 未创建会话");
+          var created = await sessionWrite(() => cxRpc("thread/start", {cwd: info.cwd || home(), model: modelSel || undefined}));
+          if (!created.result?.thread?.id) throw new Error(created.error?.message || created.error || "Codex 未创建会话");
           rekey(created.result.thread.id);
           await startTurn(text, true);
         } else if (options?.queue) {

@@ -1535,7 +1535,7 @@
   //   换版本改成原地换（「应用程序」里那一份的文件夹不动，里面换成新的）；旧版打成 zip 放在 previous/rollback.noindex（回退用，不是 App）。
   //   这里收拾以前留下的：previous/ 里的一份份 .app 打成 zip、.app 挪进废纸篓；程序坞上指着它们的图标改指「应用程序」里那一份；
   //   被换下的「待更新」（staged-）、签名不能用的（rejected-）挪进废纸篓；下载的安装包留最近 3 个。同原生的 AppUpdate.swift（INSTALL_SH、TIDY_SH 两边一样）
-  var INSTALL_SH = ["LSR=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister", "mkdir -p \"$R\"", "OLDV=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' \"$APP/Contents/Info.plist\" 2>/dev/null || echo old)", "[ -d \"$APP\" ] && /usr/bin/ditto -c -k --keepParent \"$APP\" \"$R/Vibing Studio $OLDV $(date +%Y%m%d-%H%M%S).zip\"", "if [ -d \"$APP\" ]; then /usr/bin/rsync -a --delete \"$NEW/\" \"$APP/\"; else /usr/bin/ditto \"$NEW\" \"$APP\"; fi", "if ! /usr/bin/codesign --verify --strict \"$APP\" >/dev/null 2>&1; then /usr/bin/xattr -dr com.apple.FinderInfo \"$APP\" 2>/dev/null; /usr/bin/xattr -dr com.apple.ResourceFork \"$APP\" 2>/dev/null; fi", "if ! /usr/bin/codesign --verify --strict \"$APP\" >/dev/null 2>&1; then Z=$(ls -1t \"$R\"/*.zip 2>/dev/null | head -1); if [ -n \"$Z\" ]; then mv \"$APP\" \"$T/Vibing Studio broken $(date +%H%M%S).app\"; /usr/bin/ditto -x -k \"$Z\" \"$(dirname \"$APP\")\"; fi; fi", "\"$LSR\" -u \"$NEW\" >/dev/null 2>&1; [ -d \"$NEW\" ] && mv \"$NEW\" \"$T/Vibing Studio update $(date +%Y%m%d-%H%M%S).app\"", "\"$LSR\" -f \"$APP\" >/dev/null 2>&1"];
+  var INSTALL_SH = ["LSR=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister", "if [ -f \"$APP/Contents/MacOS/Paimon\" ] && /usr/sbin/lsof -t \"$APP/Contents/MacOS/Paimon\" >/dev/null 2>&1; then exit 0; fi", "mkdir -p \"$R\"", "OLDV=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' \"$APP/Contents/Info.plist\" 2>/dev/null || echo old)", "BACKUP=\"$R/Vibing Studio $OLDV $(date +%Y%m%d-%H%M%S)-$$.zip\"; if [ -d \"$APP\" ]; then /usr/bin/ditto -c -k --keepParent \"$APP\" \"$BACKUP\" || exit 1; fi", "copied=1; if [ -d \"$APP\" ]; then /usr/bin/rsync -a --delete \"$NEW/\" \"$APP/\" || copied=0; else /usr/bin/ditto \"$NEW\" \"$APP\" || copied=0; fi", "if ! /usr/bin/codesign --verify --strict \"$APP\" >/dev/null 2>&1; then /usr/bin/xattr -dr com.apple.FinderInfo \"$APP\" 2>/dev/null; /usr/bin/xattr -dr com.apple.ResourceFork \"$APP\" 2>/dev/null; fi", "checked=$(/usr/bin/codesign --verify --strict \"$APP\" 2>&1) || case \"$checked\" in *\"resource fork, Finder information\"*) if ! /usr/bin/codesign --verify --strict \"$NEW\" || ! /usr/bin/codesign --verify \"$APP\" || ! delta=$(/usr/bin/rsync -nrclp --delete --itemize-changes \"$NEW/\" \"$APP/\") || [ -n \"$delta\" ]; then copied=0; fi ;; *) copied=0 ;; esac", "if [ \"$copied\" != 1 ]; then RESTORE=$(mktemp -d \"$R/restore.XXXXXXXX\") || exit 1; /usr/bin/ditto -x -k \"$BACKUP\" \"$RESTORE\" && /usr/bin/rsync -ac --delete \"$RESTORE/${APP##*/}/\" \"$APP/\" || exit 1; /usr/bin/codesign --verify \"$APP\" || exit 1; rm -r \"$RESTORE\"; fi", "\"$LSR\" -u \"$NEW\" >/dev/null 2>&1; [ -d \"$NEW\" ] && mv \"$NEW\" \"$T/Vibing Studio update $(date +%Y%m%d-%H%M%S).inactive\"", "\"$LSR\" -f \"$APP\" >/dev/null 2>&1"];
   var TIDY_SH = ["LSR=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister", "for d in \"$P\" \"$P/rollback.noindex\"; do [ -d \"$d\" ] || continue; ls -1 \"$d\" | grep -E '\\.app$' | while IFS= read -r f; do a=\"$d/$f\"; \"$LSR\" -u \"$a\" >/dev/null 2>&1; mkdir -p \"$P/rollback.noindex\"; [ -e \"$P/rollback.noindex/${f%.app}.zip\" ] || /usr/bin/ditto -c -k --keepParent \"$a\" \"$P/rollback.noindex/${f%.app}.zip\"; mv \"$a\" \"$T/${f%.app} $(date +%H%M%S)-$$.app\"; done; done", "DB=\"$P/../dock-backup\"; mkdir -p \"$DB\"; F=\"$DB/dock-$(date +%Y%m%d-%H%M%S).plist\"; W=\"${F%.plist}-fixed.plist\"", "if /usr/bin/defaults export com.apple.dock \"$F\" 2>/dev/null && cp \"$F\" \"$W\"; then", "  PB=/usr/libexec/PlistBuddy; i=0; ok=0; ch=0", "  while $PB -c \"Print :persistent-apps:$i\" \"$W\" >/dev/null 2>&1; do u=$($PB -c \"Print :persistent-apps:$i:tile-data:file-data:_CFURLString\" \"$W\" 2>/dev/null); case \"$u\" in *'/Applications/Vibing%20Studio.app'*) ok=1;; esac; i=$((i+1)); done", "  i=0; while $PB -c \"Print :persistent-apps:$i\" \"$W\" >/dev/null 2>&1; do u=$($PB -c \"Print :persistent-apps:$i:tile-data:file-data:_CFURLString\" \"$W\" 2>/dev/null)", "    case \"$u\" in *'Application%20Support/Vibing%20Studio/'*|*'/.Trash/Vibing%20Studio'*)", "      if [ $ok = 1 ]; then $PB -c \"Delete :persistent-apps:$i\" \"$W\"; ch=1; continue; fi", "      $PB -c \"Set :persistent-apps:$i:tile-data:file-data:_CFURLString file:///Applications/Vibing%20Studio.app/\" \"$W\"; $PB -c \"Delete :persistent-apps:$i:tile-data:book\" \"$W\" 2>/dev/null; ok=1; ch=1;;", "    esac; i=$((i+1)); done", "  if [ $ch = 1 ]; then /usr/bin/defaults import com.apple.dock \"$W\" && /usr/bin/killall Dock; fi", "fi"];
   function tidyAppCopies() {
     var dir = UPD_DIR();
@@ -3105,6 +3105,12 @@
   var FILES = {}; // 路径 → { text, saved, kind, url, mtime, size, mode, dirty }
   var IMG = { png: 1, jpg: 1, jpeg: 1, gif: 1, webp: 1, bmp: 1, ico: 1, svg: 1, heic: 1, tiff: 1, tif: 1 }, MIME = { svg: "image/svg+xml", pdf: "application/pdf", jpg: "image/jpeg" };
   const VIDEO_MIME = {mp4:"video/mp4", m4v:"video/mp4", mov:"video/quicktime", webm:"video/webm", ogv:"video/ogg", mkv:"video/x-matroska", avi:"video/x-msvideo", mpg:"video/mpeg", mpeg:"video/mpeg"};
+  const AUDIO_MIME = {wav:"audio/wav", wave:"audio/wav", mp3:"audio/mpeg", m4a:"audio/mp4", m4b:"audio/mp4", aac:"audio/aac", flac:"audio/flac", ogg:"audio/ogg", oga:"audio/ogg", opus:"audio/ogg", aif:"audio/aiff", aiff:"audio/aiff", aifc:"audio/aiff", caf:"audio/x-caf"};
+  function mediaKind(ext) {
+    if (Object.hasOwn(AUDIO_MIME, ext)) return "audio";
+    if (Object.hasOwn(VIDEO_MIME, ext)) return "video";
+    return "";
+  }
   // Office 这些：用 macOS 的「快速查看」生成预览（同访达里按空格看到的），放进原生的网页视图里看；要改就用默认 App 打开
   var OFFICE = { docx: 1, doc: 1, dotx: 1, xlsx: 1, xlsm: 1, xls: 1, pptx: 1, ppt: 1, pages: 1, numbers: 1, key: 1, rtf: 1, rtfd: 1, odt: 1, ods: 1, odp: 1 };
   var extOf = function (p) { var n = String(p).split("/").pop(), i = n.lastIndexOf("."); return i > 0 ? n.slice(i + 1).toLowerCase() : ""; };
@@ -3177,7 +3183,7 @@
         } else out.push({ icon: ICO.edit, title: "编辑", run: function () { f.mode = "edit"; again(); } });
       }
       if (LOC() && extOf(path) === "ipynb" && !f.dirty) out.push({ icon: ICO.open, title: "在 JupyterLab 中打开", run: function () { T().run("jupyter lab " + shq(path), path.slice(0, path.lastIndexOf("/"))); } });
-      if (LOC() && (f.kind === "office" || f.kind === "pdf" || f.kind === "video")) out.push({ icon: ICO.open, title: "用默认应用打开", run: function () { LOC().exec({ cmd: "open " + T().shellEscape(path) }).catch(function () {}); } }); // 要改就在 Word / Pages / 预览 里改
+      if (LOC() && (f.kind === "office" || f.kind === "pdf" || f.kind === "video" || f.kind === "audio")) out.push({ icon: ICO.open, title: "用默认应用打开", run: function () { LOC().exec({ cmd: "open " + T().shellEscape(path) }).catch(function () {}); } }); // 要改就在 Word / Pages / 预览 里改
       if (LOC()) out.push({ icon: ICO.reveal, title: "在访达中显示", run: function () { LOC().exec({ cmd: "open -R " + T().shellEscape(path) }).catch(function () {}); } });
       return out;
     },
@@ -3218,22 +3224,27 @@
       if (f.kind === "jsonl-pages") return jsonlPages(body, path, f.size);
       if (f.kind === "big" || f.kind === "binary") { body.innerHTML = '<div class="st-dim st-pad">' + (f.kind === "big" ? "文件太大（" + kfmt(f.size) + "B），无法预览" : "二进制文件，无法预览") + '　<span class="st-k" data-fa="reveal">在访达中显示</span></div>'; return; }
       if (f.native) return nativeFile(body, path, f, V);
+      if (f.kind === "audio") return showFileMedia(body, path, f);
       if (f.kind === "video") {
+        body.classList.add("st-video-stage");
         if (!body.videoNativeFailed && window.TSU_WEB?.localVideo?.() && /^(mp4|m4v|mov)$/i.test(extOf(path))) {
           if (!body.nv) {
             const box = document.createElement("div");
-            box.className = "st-nv";
+            box.className = "st-nv st-video-frame";
             body.replaceChildren(box);
             const h = TSU_WEB.overlay(box, fileUrl(path), V.shown, path);
             const off = window.nadosNative.on("video.error", event => {
               if (event.id !== h.id || !box.isConnected) return;
-              off();
+              body.nv?.stop();
               h.close();
               body.nv = null;
               body.videoNativeFailed = true;
-              showFileVideo(body, path, f);
+              showFileMedia(body, path, f);
             });
-            body.nv = {box, h, stop:off};
+            const offSize = window.nadosNative.on("video.size", event => {
+              if (event.id === h.id) sizeVideo(box, event.width, event.height);
+            });
+            body.nv = {box, h, stop() { offSize(); off(); }};
             box.tabIndex = 0;
             box.onkeydown = async e => {
               if (![" ", "ArrowLeft", "ArrowRight"].includes(e.key)) return;
@@ -3246,7 +3257,7 @@
           }
           return;
         }
-        return showFileVideo(body, path, f);
+        return showFileMedia(body, path, f);
       }
       if (f.kind === "image") return showFileImage(body, f.url);
       if (f.kind === "pdf") { body.innerHTML = '<iframe class="st-pdf" src="' + f.url + '"></iframe>'; return; }
@@ -3276,7 +3287,7 @@
     if (!body) return;
     const image = body.querySelector(".st-img");
     if (image) { image.disposeImage?.(); window.TSU_FILE_ZOOM?.(image, false); }
-    body.disposeVideo?.();
+    body.disposeMedia?.();
     if (body.ro) body.ro.disconnect();
     if (body.nv?.stop) body.nv.stop();
     if (body.nv?.h) body.nv.h.close();
@@ -3449,8 +3460,8 @@ else:
       // App 里：PDF（多大都行）、Office 文稿不读进页面——原生的网页视图直接读文件（见 nativeFile）
       if (nat && ext === "pdf") { f.kind = "pdf"; f.native = true; return fin(); }
       if (nat && OFFICE[ext]) { f.kind = "office"; f.native = true; return fin(); }
-      if (Object.hasOwn(VIDEO_MIME, ext)) {
-        f.kind = "video";
+      if (mediaKind(ext)) {
+        f.kind = mediaKind(ext);
         f.native = false;
         return fin();
       }
@@ -3482,55 +3493,64 @@ else:
   //   Office 先用「快速查看」（qlmanage）生成一份预览（HTML + 附件）放在缓存里，同一个文件没改过就不再生成。标签页关了原生那块跟着关（webview.js）
   function fileUrl(p) { return "file://" + String(p).split("/").map(encodeURIComponent).join("/"); }
   // Browser-connected files arrive through the file bridge in bounded reads.
-  async function showFileVideo(body, path, file) {
-    if (body.videoFile === file && body.videoTime === file.mtime) return;
-    body.disposeVideo?.();
-    const video = document.createElement("video"), message = document.createElement("div");
-    video.controls = true;
-    video.playsInline = true;
-    video.preload = "auto";
-    video.style.cssText = "width:100%;height:100%;object-fit:contain;background:black";
+  function sizeVideo(frame, w, h) {
+    if (!(w > 0 && h > 0)) return;
+    frame.style.aspectRatio = w + " / " + h;
+    frame.style.width = "min(100cqw, " + (100 * w / h) + "cqh)";
+    frame.style.height = "auto";
+  }
+  async function showFileMedia(body, path, file) {
+    if (body.mediaFile === file && body.mediaTime === file.mtime) return;
+    body.disposeMedia?.();
+    const audio = file.kind === "audio", label = audio ? "音频" : "视频";
+    const mime = (audio ? AUDIO_MIME : VIDEO_MIME)[extOf(path)];
+    const media = document.createElement(file.kind), message = document.createElement("div");
+    media.controls = true;
+    if (!audio) media.playsInline = true;
+    media.preload = audio ? "metadata" : "auto";
+    media.className = audio ? "st-audio-player" : "st-video-frame";
+    if (!audio) media.onloadedmetadata = () => sizeVideo(media, media.videoWidth, media.videoHeight);
     message.className = "st-dim st-pad";
-    message.textContent = "正在读取视频…";
-    video.hidden = true;
-    body.replaceChildren(message, video);
+    message.textContent = "正在读取" + label + "…";
+    media.hidden = true;
+    body.replaceChildren(message, media);
     let url, stream, disposed = false;
-    body.videoFile = file;
-    body.videoTime = file.mtime;
-    const dispose = body.disposeVideo = () => {
+    body.mediaFile = file;
+    body.mediaTime = file.mtime;
+    const dispose = body.disposeMedia = () => {
       if (disposed) return;
       disposed = true;
       window.removeEventListener("pagehide", dispose);
-      video.pause();
-      video.removeAttribute("src");
-      video.load();
+      media.pause();
+      media.removeAttribute("src");
+      media.load();
       stream?.close();
       if (url) URL.revokeObjectURL(url);
     };
     window.addEventListener("pagehide", dispose);
-    video.onerror = () => {
+    media.onerror = () => {
       if (disposed) return;
-      video.hidden = true;
+      media.hidden = true;
       message.hidden = false;
-      message.textContent = video.error?.code === 2 ? "视频读取中断" : "当前播放器无法解码此视频";
+      message.textContent = media.error?.code === 2 ? label + "读取中断" : "当前播放器无法解码此" + label;
     };
     const localDir = !window.nadosNative?.remote && window.TSU_UI_LOCAL?.dir;
     if (localDir && LOC().proc) {
       let output = "";
       function failed() {
         if (disposed) return;
-        video.hidden = true;
+        media.hidden = true;
         message.hidden = false;
-        message.textContent = "无法读取本地视频";
+        message.textContent = "无法读取本地" + label;
       }
-      stream = LOC().proc({argv: ["python3", "-I", "-S", localDir + "/studio/video_stream.py", path, VIDEO_MIME[extOf(path)]]}, (chunk, stderr) => {
-        if (disposed || stderr || video.src) return;
+      stream = LOC().proc({argv: ["python3", "-I", "-S", localDir + "/studio/video_stream.py", path, mime]}, (chunk, stderr) => {
+        if (disposed || stderr || media.src) return;
         output += chunk;
         if (!output.includes("\n")) return;
         const src = output.trim();
         if (!/^http:\/\/127\.0\.0\.1:\d+\/[A-Za-z0-9_-]+$/.test(src)) return failed();
-        video.src = src;
-        video.hidden = false;
+        media.src = src;
+        media.hidden = false;
         message.hidden = true;
       }, failed);
       stream.started.catch(failed);
@@ -3541,15 +3561,15 @@ else:
       for (let offset = 0; offset < file.size;) {
         const chunk = await LOC().read(path, {offset, max: Math.min(4 * 1024 * 1024, file.size - offset)});
         if (disposed || !body.isConnected) return;
-        if (!chunk.byteLength) throw new Error("视频读取不完整");
+        if (!chunk.byteLength) throw new Error(label + "读取不完整");
         parts.push(chunk);
         offset += chunk.byteLength;
       }
-      url = URL.createObjectURL(new Blob(parts, {type: VIDEO_MIME[extOf(path)]}));
-      video.src = url;
-      video.hidden = false;
+      url = URL.createObjectURL(new Blob(parts, {type: mime}));
+      media.src = url;
+      media.hidden = false;
       message.hidden = true;
-    } catch (err) { if (!disposed) message.textContent = "无法读取视频：" + err.message; }
+    } catch (err) { if (!disposed) message.textContent = "无法读取" + label + "：" + err.message; }
   }
   function nativeFile(body, path, f, V) {
     var key = f.kind + ":" + f.mtime + ":" + f.size, nv = body.nv;
@@ -3956,9 +3976,9 @@ else:
     var f = FILES[path];
     if (f && o && o.line) { f.line = o.line; f.scrolled = false; }
     if (!f) FILES[path] = { kind: "", mode: "view", dirty: false, line: (o && o.line) || 0 };
-    if (!FILES[path].loaded && st?.type === "file" && Object.hasOwn(VIDEO_MIME, extOf(path))) {
+    if (!FILES[path].loaded && st?.type === "file" && mediaKind(extOf(path))) {
       const video = FILES[path];
-      video.kind = "video";
+      video.kind = mediaKind(extOf(path));
       video.loaded = true;
       video.mtime = st.mtime;
       video.size = st.size;
@@ -4460,7 +4480,7 @@ else:
   // ======== 配色方案：一套颜色管整个窗口（工具栏、标签、侧栏、终端、页面）========
   var SCHEMES = {
     // 名字说人话：深色 / 浅色（默认那一对，深灰 / 纯白底）、深灰 / 浅灰（同 VS Code）、柔和深色 / 柔和浅色（低对比的青蓝 / 米黄，就是 Solarized）；id 不变，选过的照旧
-    "paimon-dark": { name: "深色", desc: "默认深色", type: "dark", colors: { bg: "#1e1e1e", bg2: "#131313", bg3: "#1c1c1c", line: "#242424", fg: "#d6d6d6", hi: "#ffffff", dim: "#808080", faint: "#4a4a4a", accent: "#b1b9f9", onAccent: "#000000", orange: "#d77757", green: "#4eba65", red: "#ff6b80", blue: "#6eaaff", yellow: "#e5c07b" } },
+    "paimon-dark": { name: "深色", desc: "默认深色", type: "dark", colors: { bg: "#1e1e1e", bg2: "#1e1e1e", bg3: "#1c1c1c", line: "#242424", fg: "#d6d6d6", hi: "#ffffff", dim: "#808080", faint: "#4a4a4a", accent: "#b1b9f9", onAccent: "#000000", orange: "#d77757", green: "#4eba65", red: "#ff6b80", blue: "#6eaaff", yellow: "#e5c07b" } },
     "paimon-light": { name: "浅色", desc: "默认浅色（纯白）", type: "light", colors: { bg: "#ffffff", bg2: "#f2f2f2", bg3: "#e9e9e9", line: "#dddddd", fg: "#1a1a1a", hi: "#000000", dim: "#8a8a8a", faint: "#c8c8c8", accent: "#5a67d8", onAccent: "#ffffff", orange: "#c4613d", green: "#2e8b57", red: "#d20f39", blue: "#286ec8", yellow: "#a07800" } },
     "dark-gray": { name: "深灰", desc: "Visual Studio Code 深色（Dark Modern）", type: "dark", colors: { bg: "#1f1f1f", bg2: "#181818", bg3: "#313131", line: "#2b2b2b", fg: "#cccccc", hi: "#ffffff", dim: "#9d9d9d", faint: "#555555", accent: "#0078d4", onAccent: "#ffffff", focus: "#0078d4", orange: "#d77757", green: "#4eba65", red: "#f48771", blue: "#4daafc", yellow: "#e5c07b" },
       terminal: { background: "#1f1f1f" } },
@@ -4577,6 +4597,7 @@ else:
     r.setProperty("--st-ask", c.ask || mix(c.bg, c.fg, lt ? 0.08 : 0.13));
     r.setProperty("--st-prompt", c.prompt || mix(c.bg, lt ? "#000000" : "#ffffff", lt ? 0.06 : 0.216)); // 你说的话的底：同 Claude Code（黑底上是 55 灰，白底上是 240 灰）
     r.setProperty("--st-pill", mix(c.bg, c.fg, lt ? 0.08 : 0.22)); // 浮在对话上的小块（「跳到底部」）：还是要看得出来
+    r.setProperty("--st-tab-selected", sc === SCHEMES["paimon-dark"] ? mix(c.bg, c.fg, 0.055) : c.bg);
     r.setProperty("--st-canvas", c.canvas || c.bg2); // 窗口的底：和边栏一样的灰（边栏、编辑区是放在它上面的圆角卡片，靠边线分开）
     r.setProperty("--st-shadow", lt ? "0 8px 24px rgba(0, 0, 0, 0.16)" : "0 10px 32px rgba(0, 0, 0, 0.5)"); // 弹出来的（菜单、选择器、浮动窗口）的投影：浅色方案淡一些
     r.setProperty("--st-fs", Math.max(10, Math.min(18, (+getv("fontSize") || 12) - 1)) + "px");
@@ -6679,10 +6700,18 @@ else:
     else if (P.shell && P.shell.cwd) parts0 = path(P.shell.cwd());
     return parts0.join(sep);
   }
-  function crumbsInto(el, P) {
-    if (!el) return;
+  function paneCrumbs(P) {
+    if (!P) return;
+    let el = P.crumbsEl;
     var filePage = P && P.program && P.program.page === "file";
     var h = P && (filePage || getv("breadcrumbs")) ? crumbHtml(P) : "";
+    if (!h) { if (el) { el.remove(); P.crumbsEl = null; } return; }
+    if (!el) {
+      el = P.crumbsEl = document.createElement("div");
+      el.className = "st-crumbs";
+      P.el.prepend(el);
+    }
+    if (el.dataset.h === h && el.dataset.filePathHint === (filePage ? P.program.arg : undefined)) return;
     if (filePage) el.onclick = function (event) {
       const button = event.target.closest("button");
       if (!button) return;
@@ -6694,22 +6723,11 @@ else:
     };
     else el.onclick = null;
     if (filePage) el.dataset.filePathHint = P.program.arg; else delete el.dataset.filePathHint;
-    el.style.display = h ? "" : "none";
-    if (!h) return;
     if (el.dataset.h !== h) { el.dataset.h = h; el.innerHTML = h || "&nbsp;"; }
   }
   function crumbs(tw) {
-    if (tw.ws.groups) { // 编辑器组：每组自己一行
-      var old = tw.el.querySelector(".tmain > .st-crumbs");
-      if (old) old.remove();
-      tw.ws.groups().forEach(function (g) { crumbsInto(g.crumbsEl, g.active); });
-      return;
-    }
-    var main = tw.el.querySelector(".tmain");
-    if (!main) return;
-    var el = main.querySelector(":scope > .st-crumbs");
-    if (!el) { el = document.createElement("div"); el.className = "st-crumbs"; main.insertBefore(el, tw.tabsEl.nextSibling); }
-    crumbsInto(el, tw.ws.active);
+    if (tw.ws.groups) tw.ws.groups().forEach(g => paneCrumbs(g.active));
+    else paneCrumbs(tw.ws.active);
   }
 
   // ======== 缩略图（minimap，同 VS Code）：面板右边一条，一行画两像素；内容比这条高时，它自己按比例跟着滚——
@@ -6982,6 +7000,6 @@ else:
     settings: function (tw, sec) { settings(tw, sec); }, // 打开设置的某一页（"connectors/claude-code"、"appearance:tabBar"） // 当主机的页面窗口常被挡住（不看的页面平时不查）：它自己按时来查
     about: function (tw) { tw = tw || allWins()[0]; if (tw) settings(tw, "about"); return !!tw; }, // App 菜单「关于 Vibing Studio」（新版原生先问这个）
     needsList: needsList, // 有新版本了（页面的脚本在服务器上变了）：重新载入就用上
-    crumbs: crumbs, crumbsInto: crumbsInto, mini: mini, miniModes: MINI_MODES, uiModes: UI_MODES, get osModes() { return osModesNow(); }, applySettings: function () { applySettings(); }, previewSet: previewSet, previewOf: function (k) { return SETP[k]; }, layoutPick: layoutPick, _activityHtml: function () { return activityHtml(); }, menuIcons: function () { return MI; }, toast: function (msg) { toast(msg); }, showView: showView, addView: addView, viewDef: function (id) { return VIEWS[id] || null; }, toolbarMenu: toolbarMenu, tbHidden: tbHidden, icons: ICO, preview: preview, referencedImageUrl: referencedImageUrl, isImagePath: isImagePath,
+    crumbs: crumbs, paneCrumbs: paneCrumbs, mini: mini, miniModes: MINI_MODES, uiModes: UI_MODES, get osModes() { return osModesNow(); }, applySettings: function () { applySettings(); }, previewSet: previewSet, previewOf: function (k) { return SETP[k]; }, layoutPick: layoutPick, _activityHtml: function () { return activityHtml(); }, menuIcons: function () { return MI; }, toast: function (msg) { toast(msg); }, showView: showView, addView: addView, viewDef: function (id) { return VIEWS[id] || null; }, toolbarMenu: toolbarMenu, tbHidden: tbHidden, icons: ICO, preview: preview, referencedImageUrl: referencedImageUrl, isImagePath: isImagePath,
   };
 })();

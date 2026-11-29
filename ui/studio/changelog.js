@@ -11,6 +11,15 @@
   var esc = function (s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); };
   // 日期按真的发布日期写（tools/deploy.sh 每次部署把版本号和时间记进 builds.json）；同一天发的几版并成一段，版本号写那天最后一版
   var LOG = [
+    { date: "2026-11-29", ver: "0.2.5.7", items: { fixed: [
+      ["路径导航随标签页一起切换。没有导航的页面从顶部开始，切换后内容不会再因导航刷新而上下挪动。", "Breadcrumbs now belong to each tab. Tabs without a path start directly below the tab bar, and delayed updates no longer shift their content."]
+    ] } },
+    { date: "2026-11-29", ver: "0.2.5.6", items: { fixed: [
+      ["悬停视频标签可预览当前播放位置。竖屏画面完整居中，画面外沿用工作区底色。", "Hover over a video tab to see its current frame. Portrait videos stay centered and fit in full against the workspace background."],
+      ["PDF 和 Office 标签使用文档视图预览；悬停标签时，预览框以外的原生页面保持可见。", "PDF and Office tab previews use the document view. Native content outside a hover card stays visible."],
+      ["同组文件页和其他页面切换时内容不再上下跳动。文件的完整路径提示优先显示在导航下方。", "Switching between files and other tabs in a group keeps the content aligned. Full path hints appear below the breadcrumb when space permits."],
+      ["工具调用详情显示具体操作标题。加载较早的消息后，展开按钮仍对应原来的调用。", "Grouped tool calls show their action titles. Loading older messages keeps disclosure controls attached to the original calls."]
+    ] } },
     { date: "2026-11-29", ver: "0.2.5.5", items: { fixed: [
       ["对话中粘贴网页或文稿选区时优先插入纯文字。右键可选择带格式粘贴，保留粗体、链接和列表。单独复制的图片仍作为附件。", "Chat inputs now paste copied selections as plain text by default. Choose Paste with Formatting to keep emphasis, links, and lists. Copied images still paste as attachments."]
     ] } },
