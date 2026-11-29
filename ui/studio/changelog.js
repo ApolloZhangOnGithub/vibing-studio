@@ -11,6 +11,9 @@
   var esc = function (s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); };
   // 日期按真的发布日期写（tools/deploy.sh 每次部署把版本号和时间记进 builds.json）；同一天发的几版并成一段，版本号写那天最后一版
   var LOG = [
+    { date: "2026-11-29", ver: "0.2.5.5", items: { fixed: [
+      ["对话中粘贴网页或文稿选区时优先插入纯文字。右键可选择带格式粘贴，保留粗体、链接和列表。单独复制的图片仍作为附件。", "Chat inputs now paste copied selections as plain text by default. Choose Paste with Formatting to keep emphasis, links, and lists. Copied images still paste as attachments."]
+    ] } },
     { date: "2026-11-29", ver: "0.2.5.4", items: { fixed: [
       ["AGY 对话现在支持用 `/rename 新名称` 改名，标签页和会话列表会一起更新。", "Rename an AGY conversation with `/rename New name`. Its tab and session list update together."]
     ] } },
