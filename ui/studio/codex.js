@@ -218,10 +218,10 @@
   }
   // Follow every cursor. Compressed segments, internal threads and uncommitted
   // journal entries are not independent tasks.
-  async function taskPages(method, params) {
+  async function taskPages(method, params, limit = 64) {
     var data = [], cursor = null, seen = new Set();
     do {
-      var reply = await cxRpc(method, Object.assign({limit: 64, cursor: cursor}, params));
+      var reply = await cxRpc(method, Object.assign({limit: limit, cursor: cursor}, params));
       if (!Array.isArray(reply.result?.data)) throw new Error(reply.error?.message || reply.error || method);
       data.push(...reply.result.data);
       cursor = reply.result.nextCursor;
@@ -232,7 +232,7 @@
   }
   function listedTasks(archived) {
     return taskPages("thread/list", {archived: archived, currentAccountOnly: true, useStateDbOnly: true,
-      sourceKinds: taskSources, sortKey: "updated_at"});
+      sourceKinds: taskSources, sortKey: "updated_at"}, 100);
   }
   // 最后一句（助手说的）：列表里第二行
   function readLast(f) {
