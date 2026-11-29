@@ -18,17 +18,13 @@
   <a href="https://github.com/ApolloZhangOnGithub/vibing-studio/releases/latest"><strong>下载最新版</strong></a> &nbsp;&middot;&nbsp; <a href="#支持的-agent-与连接器">连接器</a> &nbsp;&middot;&nbsp; <a href="#核心能力">核心能力</a> &nbsp;&middot;&nbsp; <a href="#架构设计">架构设计</a> &nbsp;&middot;&nbsp; <a href="#安装与上手">安装</a> &nbsp;&middot;&nbsp; <a href="#从源码构建">源码构建</a> &nbsp;&middot;&nbsp; <a href="README.md"><strong>English</strong></a>
 </p>
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.png" />
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/hero-light.png" />
-  <img src="docs/assets/hero-dark.png" alt="Vibing Studio 分屏工作台同时运行 Claude Code 与 Codex" width="100%" />
-</picture>
+<img src="docs/assets/hero.png" alt="Vibing Studio 分屏工作台同时运行 Claude Code 与 Codex" width="100%" />
 
 </div>
 
 <br />
 
-当 **Claude Code**、**Codex**、**Google Antigravity**、**DeepSeek Harness**、**pi** 与 **Teyvat** 散落在十几个终端窗口里时，并行跟进任务、核对代码 diff 或续接昨天的会话都会变得极其割裂。**Vibing Studio** 将本机与远端主机的所有编程 Agent 会话汇聚到一个轻快统一的原生工作台中——直接读取各工具的原生磁盘记录，零锁定、零迁移；既保留原汁原味的 **TUI** 视图，也能一键切换至结构化 **GUI**；同时内建进程级活动监视器、代码编辑器、持久化 WebGL 终端、内置浏览器与远程桌面。
+当 **Claude Code**、**Codex**、**Google Antigravity**、**DeepSeek Harness** 与 **pi** 散落在十几个终端窗口里时，并行跟进任务、核对代码 diff 或续接昨天的会话都会变得极其割裂。**Vibing Studio** 将本机与远端主机的所有编程 Agent 会话汇聚到一个轻快统一的原生工作台中——直接读取各工具的原生磁盘记录，零锁定、零迁移；既保留原汁原味的 **TUI** 视图，也能一键切换至结构化 **GUI**；同时内建进程级活动监视器、代码编辑器、持久化 WebGL 终端、内置浏览器与远程桌面。
 
 在 macOS 上，Vibing Studio 完全基于 **Swift 5 + AppKit + WKWebView** 原生构建，不依赖 Electron。
 
@@ -38,14 +34,14 @@
 
 - **连接器、视图与工作区三层解耦** — 任意受支持的 Agent 连接器都可在 **终端视图（TUI）** 与 **图形视图（GUI）** 之间即时切换，整个窗口支持在 **VS Code 风格**（`⌃⌘1`）与 **Claude Desktop 风格**（`⌃⌘2`）间自由切换。
 - **为并行工程而生** — 标签页支持任意方向拖拽分屏；单个会话内部还可拆分为多个过滤视图（例如正文与原始工具流并排）；支持固定标签、后台悬停实时预览与调度中心式 **标签页概览**（`⇧⌘\`）。
-- **本地优先、零锁定** — 直接读取各工具的原生目录（`~/.claude`、`~/.codex`、`~/.dsh`、`~/.pi/agent`、`~/.teyvat`），消息经由各工具自己的 CLI 或本机守护进程发送。对话记录、配置文件、Hooks 与 API 凭证全部留在本机。
+- **本地优先、零锁定** — 直接读取各工具的原生目录（`~/.claude`、`~/.codex`、`~/.dsh`、`~/.pi/agent`），消息经由各工具自己的 CLI 或本机守护进程发送。对话记录、配置文件、Hooks 与 API 凭证全部留在本机。
 - **完整的研发闭环** — 点击回复中的相对路径直接跳转至对应文件与行号；按会话追踪子进程树与整机 CPU / GPU / 内存负载；内建持久化终端、多媒体与文档预览，并支持跨设备远程接管 Mac、Linux 与无头服务器。
 
 ---
 
 ## 支持的 Agent 与连接器
 
-Vibing Studio 自动探测本机已安装的命令行工具（`claude`、`codex`、`agy`、`dsh`、`pi`、`genshin`），在主侧栏按工作目录实时同步会话树。
+Vibing Studio 自动探测本机已安装的命令行工具（`claude`、`codex`、`agy`、`dsh`、`pi`），在主侧栏按工作目录实时同步会话树。
 
 | 连接器 | 本机数据与通信协议 | 会话控制与实时交互 | 生态检查与专属能力 |
 | :--- | :--- | :--- | :--- |
@@ -54,7 +50,6 @@ Vibing Studio 自动探测本机已安装的命令行工具（`claude`、`codex`
 | **Google Antigravity** (`agy`) | 本机 JSONL 与 SQLite 步骤存储、常驻无头 `agy acp` 套接字、macOS 终端 / iTerm2 TTY 桥接 | 新建、恢复、图片附件、实时思考流、原生 **`/rewind`**（仅回退对话或同时恢复文件改动）、**`/rename`**、`/model`、`/effort`、`/goal` | 子 Agent 工作流树（`工作流 → task → 子会话`）、后台任务与定时唤醒追踪、额度与上下文面板 |
 | **DeepSeek Harness** (`dsh`) | `~/.dsh` zstd v4 压缩会话 + 内置 `@vibing-studio/dsh-connector` Cordis IPC 插件 | 新建与续聊（桌面版未运行时自动拉起无头模式）、自动计算统一 edit diff、模型与推理强度切换 | TTFT / TPS 与缓存命中率、上下文构成明细、账户余额显示 |
 | **pi** | `~/.pi/agent/sessions` 树状 JSONL、`pi -p --mode json` | 新建与续聊、自动跟随 `/tree` 分支切换、图片附件、`/name`、`/model`、思考强度切换 | `~/.pi/agent` 下的包、扩展、技能与提示词模板检查 |
-| **Teyvat** | `~/.teyvat` 多段重启拼接记录与后台 FIFO 通道 | 自动在后台拉起离线 Agent（`genshin bg`）、实时引导与中断、原生渲染 `Execute` / `Wait` / `Hibernate` / `Social` 事件 | 前后台运行态感知、意图列表与休眠唤醒时间显示 |
 
 > 内置可选的 **Studio 全局助手** 可跨会话编排工作台与其它 Agent（支持 `AgentActivity`、`ReadAgent`、`CreateAgent`、`InterruptAgent`、`OpenTab`、`SetLayout` 等工具），默认关闭，按需启用。
 
@@ -108,10 +103,10 @@ Vibing Studio 自动探测本机已安装的命令行工具（`claude`、`codex`
 
 ### 跨连接器收藏与出处回溯
 
-在任意对话消息上右键即可**收藏**整条内容，或在长对话中打上橙色**标记**。**收藏**页采用三栏视图，跨所有连接器统一检索保存过的提示词、结论与标记，完整保留来源连接器、会话、目录与时间戳；支持行内备注、一键复制带出处的 Markdown 引用，或直接**跳到原处**高亮定位历史回合。
+在任意对话消息上右键即可**收藏**整条内容，或在长对话中打上橙色**标记**。**收藏**页支持跨所有连接器统一检索保存过的提示词、结论与标记，完整保留来源连接器、会话、目录与时间戳；支持行内备注、一键复制带出处的 Markdown 引用，或直接**跳到原处**高亮定位历史回合。
 
 <p align="center">
-  <img src="docs/assets/favorites.png" alt="Vibing Studio 三栏收藏视图，汇集 Claude Code、Codex、Antigravity 与 DeepSeek Harness 的关键回复" width="100%" />
+  <img src="docs/assets/favorites.png" alt="Vibing Studio 收藏视图，汇集 Claude Code、Codex、Antigravity 与 DeepSeek Harness 的关键回复" width="100%" />
 </p>
 
 ### 跨设备协同与内建远程桌面
@@ -127,11 +122,7 @@ Vibing Studio 自动探测本机已安装的命令行工具（`claude`、`codex`
 ## 架构设计
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/architecture-light.svg" />
-    <img src="docs/assets/architecture-dark.svg" alt="Vibing Studio 分层架构图" width="100%" />
-  </picture>
+  <img src="docs/assets/architecture.svg" alt="Vibing Studio 分层架构图" width="100%" />
 </p>
 
 ### 仓库结构
@@ -139,7 +130,7 @@ Vibing Studio 自动探测本机已安装的命令行工具（`claude`、`codex`
 | 目录 | 职责说明 |
 | :--- | :--- |
 | `app/` | macOS 原生应用（**Swift 5 + AppKit + WKWebView**）：本地桥接（`Local.swift`、`ClaudeCode.swift`）、原生浏览器与 AVKit 视图（`WebPanes.swift`）、静态链接 FreeRDP 助手（`RdpPanes.swift`、`Helpers/vs-rdp.c`）、Mac 对 Mac H.265 屏幕共享（`ScreenShare.swift`）、触控 ID 设备密钥（`AuthKey.swift`）、原地更新器（`AppUpdate.swift`）。 |
-| `ui/` | 跨平台共享工作台界面（`terminal.html`）：TUI 引擎（`live.js`）、GUI 外壳（`studio/gui.js`）、工作区框架（`studio/studio.js`、`claudeapp.js`）、各连接器（`claude.js`、`codex.js`、`ext.js`、`dsh.js`、`pi.js`、`teyvat.js`）、活动监视器（`trace.js`）、访达（`dash.js`）、收藏（`clips.js`）、远程桌面（`rdp.js`、`macdesk.js`）以及内置的 CodeMirror 6 / xterm.js / Mermaid。 |
+| `ui/` | 跨平台共享工作台界面（`terminal.html`）：TUI 引擎（`live.js`）、GUI 外壳（`studio/gui.js`）、工作区框架（`studio/studio.js`、`claudeapp.js`）、各连接器（`claude.js`、`codex.js`、`ext.js`、`dsh.js`、`pi.js`）、活动监视器（`trace.js`）、访达（`dash.js`）、收藏（`clips.js`）、远程桌面（`rdp.js`、`macdesk.js`）以及内置的 CodeMirror 6 / xterm.js / Mermaid。 |
 | `linux/` | Linux 桌面版（Electron + `@lydell/node-pty`），实现完全一致的 `window.nadosNative` v1 桥协议，打包 `x64` 与 `arm64` 的 `AppImage` 和 `.deb`。 |
 | `ios/` | iPhone / iPad 通用原生应用（**SwiftUI + WKWebView** + `Widget/VSIslandWidget.swift` 灵动岛实时活动组件）。 |
 | `server/` | Linux 无头服务器守护进程（`vibing-studio-server`）及带校验的一键安装脚本（`install.sh`）。 |
@@ -201,7 +192,7 @@ Vibing Studio 自动探测本机已安装的命令行工具（`claude`、`codex`
 
 ## 隐私、本地优先与自部署
 
-- **核心数据默认严格留在本机**：所有编程 Agent 的历史记录（`~/.claude`、`~/.codex`、`~/.dsh`、`~/.pi`、`~/.teyvat`、AGY 记录）、CLI 凭据、Hooks 与 MCP 配置、本地终端、文件编辑、活动监视器指标及 RDP 密码（存于 macOS 钥匙串）均留在本机。发送消息直接调用各工具自身进程与账号，不经 Studio 服务端中转模型请求。
+- **核心数据默认严格留在本机**：所有编程 Agent 的历史记录（`~/.claude`、`~/.codex`、`~/.dsh`、`~/.pi`、AGY 记录）、CLI 凭据、Hooks 与 MCP 配置、本地终端、文件编辑、活动监视器指标及 RDP 密码（存于 macOS 钥匙串）均留在本机。发送消息直接调用各工具自身进程与账号，不经 Studio 服务端中转模型请求。
 - **离线可用**：完成首次登录后，macOS 与 Linux 桌面版均缓存会话凭据，断网状态下可直接从内置本地界面启动。
 - **可选后端完全支持自部署（`web/`）**：跨设备中转、收藏同步、设备列表与按需翻译运行在轻量级 Cloudflare Worker（`web/`，D1 + Durable Objects）上，采用 TLS 传输、不可导出 P-256 设备密钥质询认证以及主机级接入审批策略（每次确认 / 首次确认 / 验证码确认 / 直接允许）。可随时将客户端指向你自部署的 Worker 或本地开发服务：
   ```bash
