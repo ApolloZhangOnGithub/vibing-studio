@@ -721,7 +721,7 @@ def rewind_messages(sid, target=None):
         return found
 
 
-def rewind_owner(sid):
+def session_owner(sid):
     marker = activity_file(sid)
 
     def pid():
@@ -746,8 +746,8 @@ def rewind_owner(sid):
     return current
 
 
-def apply_rewind(sid, index, key, conversation_only):
-    pid = rewind_owner(sid)
+def session_service(sid):
+    pid = session_owner(sid)
     files = subprocess.check_output(["/usr/sbin/lsof", "-nP", "-p", pid, "-Fn"], text=True)
     logdir = Path.home() / ".gemini/antigravity-cli/log"
     port = None
@@ -765,17 +765,25 @@ def apply_rewind(sid, index, key, conversation_only):
             break
     if not port:
         sys.exit("无法定位此会话的 AGY 服务端口")
-    rows = rewind_messages(sid, index)
-    if not rows or rows[0]["key"] != key:
-        sys.exit("历史消息已变化，请重新选择回退位置")
-    url = f"http://127.0.0.1:{port}/exa.language_server_pb.LanguageServerService/RevertToCascadeStep"
-    body = dict(cascadeId=sid, stepIndex=index - 1, conversationOnly=conversation_only)
+    return f"http://127.0.0.1:{port}/exa.language_server_pb.LanguageServerService"
+
+
+def session_rpc(service, method, body):
+    url = f"{service}/{method}"
     request = Request(url, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
     try:
         with urlopen(request, timeout=30) as response:
             json.load(response)
     except HTTPError as error:
         sys.exit(json.loads(error.read()).get("message") or str(error))
+
+
+def apply_rewind(sid, index, key, conversation_only):
+    service = session_service(sid)
+    rows = rewind_messages(sid, index)
+    if not rows or rows[0]["key"] != key:
+        sys.exit("历史消息已变化，请重新选择回退位置")
+    session_rpc(service, "RevertToCascadeStep", dict(cascadeId=sid, stepIndex=index - 1, conversationOnly=conversation_only))
     return {"text": rows[0]["text"]}
 
 
@@ -1042,6 +1050,8 @@ def terminal_screen(tty):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--rename", type=UUID)
+    parser.add_argument("--title")
     parser.add_argument("--rewind", type=UUID)
     parser.add_argument("--step", type=int)
     parser.add_argument("--step-key")
@@ -1067,6 +1077,13 @@ def main():
     args = parser.parse_args()
     if args.create:
         return create_session(args.verification)
+    if args.rename:
+        name = (args.title or "").strip()
+        if not name:
+            sys.exit("会话名称不能为空")
+        sid = str(args.rename)
+        session_rpc(session_service(sid), "UpdateConversationAnnotations", dict(cascadeIds=[sid], annotations={"title": name}, mergeAnnotations=True))
+        return {"title": name}
     if args.rewind:
         if args.step is None:
             return rewind_messages(str(args.rewind))

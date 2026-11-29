@@ -5889,9 +5889,10 @@
       }, function () {});
     }
     function agyLocalCommand(text) {
-      var cmd = (rt.headless() || text.trim() === "/rewind") && TSU_AGY.localAction(text);
+      var cmd = TSU_AGY.localAction(text, rt.headless());
       if (!cmd) return false;
       if (cmd === "/tasks") STUDIO.revealFamily(agentId,"bg",P);
+      else if (cmd === "/rename") rt.renameCommand(text).then(() => P.win.syncTitles()).catch(e => P.flash(e.message, 5000));
       else if (cmd === "/rewind") {
         var report = msg => P.flash(msg, 5000);
         rt.rewind((title, options, onPick) => {
