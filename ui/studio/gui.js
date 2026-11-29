@@ -1145,11 +1145,12 @@
       }
       if (rt.sendTerminal) {
         if (!v.trim() && !imgs.length) return;
-        var cmd = !imgs.length && (rt.headless() || v.trim() === "/rewind") && TSU_AGY.localAction(v);
+        var cmd = !imgs.length && TSU_AGY.localAction(v, rt.headless());
         if (cmd) {
           var local = CMDS.find(c => c.name === cmd && ["/model", "/context"].includes(cmd));
           if (cmd === "/model") rt.prepareChoices().then(() => local.run()).catch(e => P.flash(e.message, 3000));
           else if (local) local.run();
+          else if (cmd === "/rename") rt.renameCommand(v).then(() => P.win.syncTitles()).catch(e => P.flash(e.message, 5000));
           else if (cmd === "/rewind") {
             var report = msg => P.flash(msg, 5000);
             rt.rewind((title, options, onPick) => {

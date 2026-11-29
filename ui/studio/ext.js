@@ -450,9 +450,11 @@
       var token = /^\s*\/([\w-]+)(?=\s|$)/.exec(message);
       return !!token && agyCommandNames.has(token[1]);
     }
-    function agyLocalAction(message) {
+    function agyLocalAction(message, headless) {
       var cmd = message.trim();
       if (!isAgyCommand(cmd) || /^\/goal\s+/.test(cmd)) return "";
+      if (/^\/rename(?:\s|$)/.test(cmd)) return "/rename";
+      if (headless === false && cmd !== "/rewind") return "";
       if (cmd === "/quota") return "/usage";
       if (cmd === "/settings") return "/config";
       return ["/tasks", "/usage", "/config", "/context", "/model", "/help", "/goal", "/rewind"].includes(cmd) ? cmd : "unsupported";
@@ -943,6 +945,18 @@
         },
         detachBash: no, takeQueued: function () { return null; },
         ctx: function () { var tokens = rt.contextTokens || 0, window = rt.contextLimit || 0; return {tokens, window, pct:window ? tokens/window*100 : 0}; },
+        renameCommand: async function (command) {
+          var name = command.trim().slice("/rename".length).trim();
+          if (!name) {
+            name = await STUDIO.ask({title:"重命名会话", value:agent.name});
+            if (typeof name !== "string" || !name.trim()) return;
+          }
+          var result = await readAgy(["--rename", id, "--title=" + name.trim()]);
+          session.title = agent.name = result.title;
+          if (pending) await pending;
+          await refreshAgy();
+          listeners.forEach(fn => fn("status"));
+        },
         rewind: async function (choose, restore, report) {
           var rows = await readAgy(["--rewind", id]);
           if (!rows.length) throw new Error("没有可回退的消息");

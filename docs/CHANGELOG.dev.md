@@ -2,6 +2,10 @@
 
 公开版说明见 [changelog.js](../ui/studio/changelog.js)。以下按实际交付版本记录实现与验证。
 
+## 0.2.5.4 · 2026-11-29
+
+- TUI 与 GUI 将 AGY 的 /rename 交给 UpdateConversationAnnotations，合并更新标题，并刷新会话列表和标签。在已有验证会话中实际提交带空格的中文标题，检查原生注释文件，并恢复原名。
+
 ## 0.2.5.3 · 2026-11-29
 
 - Mac 点更新后，现场采样显示主线程停在 AppKit 等待 terminateLater 的嵌套事件循环。退出保存的 600 ms 超时改由模态运行循环驱动。独立 Studio 从页面调用原生 app.quit 后正常退出。常规位置启动的 App 原地更新。
