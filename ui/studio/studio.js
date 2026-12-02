@@ -35,6 +35,7 @@
         tip.className = "st-win-tip";
         tip.setAttribute("role", "tooltip");
         tip.textContent = original;
+        tip.style.fontFamily = "var(--st-mono)";
         document.body.appendChild(tip);
         const r = el.getBoundingClientRect();
         tip.style.left = Math.max(4, Math.min(r.left, innerWidth - tip.offsetWidth - 4)) + "px";
@@ -1349,7 +1350,7 @@
     if (showStats && !S.statsVisible) queueMicrotask(loadTick);
     S.statsVisible = showStats;
     var updates = [];
-      if (updateReady && !appUpd) updates.push('<span class="st-item st-update" data-st="reload" title="重新载入以使用新版本">新版本</span>');
+      if (updateReady && !appUpd && !windowsTarget) updates.push('<span class="st-item st-update" data-st="reload" title="重新载入以使用新版本">新版本</span>');
       if (nagUpd()) updates.push('<span class="st-item st-update" data-st="app-update" title="' + esc(appUpd.platform === "windows" ? "Windows 应用更新 · " + appUpd.ver : appUpd.installer ? L2("下载安装包", "Download installer") + " " + appUpd.ver : "换上 Vibing Studio " + appUpd.ver + " 并重新打开：标签页、会话都会接回去；旧版留在 Application Support/Vibing Studio/previous") + '">' + esc(appUpd.platform === "windows" ? windowsLabel() : appUpd.installer ? L2("有新版本 · 下载安装包", "Update available · Download installer") : updFetch ? (remoteDl ? "正在下载最新的 App，下好就重启" : "正在准备重启…") : updWait === "idle" ? "会话停下来以后自动重启以更新" : updWait ? "按 ⌘Q 退出后自动换上新版本并重新打开" : "App 有新版本 · 重启以更新") + "</span>");
     var topHtml = S.status.hidden && hasUnseenUpdate() ? '<span class="st-item st-update" data-st="' + (appUpd ? "app-update" : "reload") + '">新版本</span>' : "";
     if (topHtml !== (S.topUpdateHtml || "")) {
@@ -1707,7 +1708,7 @@
     return out;
   }
   // Linux 版（linux/main.js 的 updater）：AppImage 装的已经把新版换上了（重开就是新的），deb 装的只给下载地址
-  let windowsCheck, windowsPanel, windowsSchedule, windowsPhase = "checking", windowsDetail = "";
+  let windowsCheck, windowsPanel, windowsRestart, windowsTarget, windowsPhase = "checking", windowsDetail = "";
   const winText = (zh, en) => window.TSU_I18N?.lang?.() === "en" ? en : zh;
   function windowsLabel() {
     switch (windowsPhase) {
@@ -1715,19 +1716,18 @@
       case "current": return winText("已是最新版本","Up to date");
       case "download": return winText("正在下载更新","Downloading update") + " " + windowsDetail;
       case "verify": return winText("正在校验更新…","Verifying update…");
-      case "ready": return winText("更新已就绪","Update ready");
-      case "scheduling": return winText("正在安排安装…","Scheduling installation…");
-      case "scheduled": return winText("退出后自动更新","Updates on quit");
+      case "ready": return winText("重启以更新","Restart to update");
+      case "restarting": return winText("正在重启…","Restarting…");
       case "error": return winText("更新失败","Update failed");
     }
   }
   function drawWindowsUpdate() {
     if (windowsPanel) {
       windowsPanel.querySelector("strong").textContent = windowsLabel();
-      windowsPanel.querySelector("small").textContent = windowsPhase === "error" ? windowsDetail : "Vibing Studio " + (appUpd?.ver || appInfo?.version || "");
+      windowsPanel.querySelector("small").textContent = windowsPhase === "error" ? windowsDetail : "Vibing Studio " + (windowsTarget?.ver || appInfo?.version || "");
       const action = windowsPanel.querySelector(".st-win-update-action");
       action.hidden = !["ready","error"].includes(windowsPhase);
-      action.textContent = windowsPhase === "ready" ? winText("退出时安装","Install on quit") : winText("重试","Retry");
+      action.textContent = windowsPhase === "ready" ? winText("重启以更新","Restart to update") : winText("重试","Retry");
     }
     allWins().forEach(w => { renderSoon(w); syncAct(w); });
     redrawSettings();
@@ -1745,14 +1745,20 @@
       close.onclick = () => { windowsPanel.remove(); windowsPanel = null; };
       windowsPanel.querySelector(".st-win-update-action").onclick = async () => {
         if (windowsPhase === "error") return checkDesktopUpdate(true);
-        if (windowsPhase !== "ready") return;
-        winPhase("scheduling");
-        try { await windowsSchedule(); winPhase("scheduled"); }
-        catch (e) { winPhase("error", e.message); }
+        return restartWindowsUpdate();
       };
       document.body.appendChild(windowsPanel);
     }
     drawWindowsUpdate();
+  }
+  async function restartWindowsUpdate() {
+    if (windowsPhase !== "ready" || !windowsRestart) return;
+    winPhase("restarting");
+    try {
+      await windowsRestart();
+      window.TSU_FLUSH?.();
+      await window.nadosNative.call("app.quit");
+    } catch (e) { winPhase("error", e.message); openWindowsUpdate(); }
   }
   async function windowsUpdateManifest() {
     const response = await fetch("downloads/windows.json", {cache:"no-store", credentials:"same-origin"});
@@ -1787,13 +1793,16 @@
     }
     winPhase("verify");
     await run(source);
-    return async () => {
-      await run("$ErrorActionPreference='Stop'; $file=Join-Path $env:USERPROFILE '.vibing-studio/updates/" + entry.sha256 + "/apply.ps1';" + ` $proc=Get-CimInstance Win32_Process -Filter ('ProcessId='+$PID)
-        while($proc -and $proc.Name -ne 'Vibing Studio.exe'){ $proc=Get-CimInstance Win32_Process -Filter ('ProcessId='+$proc.ParentProcessId) }
-        if(!$proc){throw 'Studio process unavailable'}
-        Start-Process powershell.exe -WindowStyle Hidden -ArgumentList ('-NoProfile -NonInteractive -File "'+$file+'" ${args} -Apply -StudioPid '+$proc.ProcessId)`);
+    const owner = `$ErrorActionPreference='Stop'; $proc=Get-CimInstance Win32_Process -Filter ('ProcessId='+$PID)
+      while($proc -and $proc.Name -ne 'Vibing Studio.exe'){ $proc=Get-CimInstance Win32_Process -Filter ('ProcessId='+$proc.ParentProcessId) }
+      if(!$proc){throw 'Studio process unavailable'}
+      $dir=Join-Path $env:USERPROFILE '.vibing-studio/updates/${entry.sha256}'; $file=Join-Path $dir 'apply.ps1';
+      `;
+    await run(owner + `Set-Content -LiteralPath (Join-Path $dir ('../pending-'+$proc.ProcessId)) -Value '${entry.sha256}';
+      Start-Process powershell.exe -WindowStyle Hidden -ArgumentList ('-NoProfile -NonInteractive -File "'+$file+'" ${args} -Apply -StudioPid '+$proc.ProcessId)`);
+    return () => run(owner + `if(!(Test-Path (Join-Path (Split-Path $proc.ExecutablePath) 'Uninstall Vibing Studio.exe')){throw 'Restart to update requires the installed copy of Vibing Studio'}
+      Set-Content -LiteralPath (Join-Path $dir ('restart-'+$proc.ProcessId)) -Value 1`);
 
-    };
   }
   function checkDesktopUpdate(force) {
     var N = window.nadosNative, cmds = (appInfo && appInfo.commands) || [];
@@ -1802,12 +1811,13 @@
       if (!windowsCheck) windowsCheck = (async () => {
         if (!appUpd || windowsPhase === "error") winPhase("checking");
         const update = await windowsUpdateManifest();
-        if (update && update.entry.sha256 === appUpd?.entry?.sha256 && ["ready","scheduling","scheduled"].includes(windowsPhase)) return;
-        appUpd = update;
-        windowsSchedule = null;
+        if (update && update.entry.sha256 === appUpd?.entry?.sha256 && ["ready","restarting"].includes(windowsPhase)) return;
+        appUpd = null; windowsTarget = update;
+        windowsRestart = null;
         if (!update) { winPhase("current"); return; }
         winPhase("download", "0%");
-        windowsSchedule = await navigator.locks.request("studio-update-" + update.entry.sha256, () => stageWindowsUpdate(update));
+        windowsRestart = await navigator.locks.request("studio-update-" + update.entry.sha256, () => stageWindowsUpdate(update));
+        appUpd = update;
         winPhase("ready");
       })().catch(e => winPhase("error", e.message)).finally(() => { windowsCheck = null; });
       return windowsCheck;
@@ -1827,7 +1837,7 @@
   function appUpdateNow() {
     acknowledgeUpdates();
     if (appUpd && appUpd.platform === "windows") {
-      return openWindowsUpdate();
+      return restartWindowsUpdate();
     }
     if (appUpd && appUpd.platform === "linux") { var NL = window.nadosNative; if (appUpd.installer) return NL.call("openExternal", { url: appUpd.url }).catch(function () {}); return NL.call("app.restartToUpdate").catch(function () {}); }
     if (!appUpd || !UPD_DIR() || !LOC() || !LOC().exec || updFetch) return;
@@ -3461,7 +3471,7 @@
       }
       if (LOC() && extOf(path) === "ipynb" && !f.dirty) out.push({ icon: ICO.open, title: "在 JupyterLab 中打开", run: function () { T().run("jupyter lab " + shq(path), path.slice(0, path.lastIndexOf("/"))); } });
       if (LOC() && (f.kind === "office" || f.kind === "pdf" || f.kind === "video" || f.kind === "audio")) out.push({ icon: ICO.open, title: "用默认应用打开", run: function () { LOC().exec({ cmd: "open " + T().shellEscape(path) }).catch(function () {}); } }); // 要改就在 Word / Pages / 预览 里改
-      if (LOC()) out.push({ icon: ICO.reveal, title: "在访达中显示", run: function () { LOC().exec({ cmd: "open -R " + T().shellEscape(path) }).catch(function () {}); } });
+      if (LOC()) out.push({ icon: ICO.reveal, title: revealLabel(), run: function () { revealFile(path); } });
       return out;
     },
     title: function (path) { var f = FILES[path]; return (f && f.dirty ? "● " : "") + String(path).split("/").pop(); },
@@ -3491,7 +3501,7 @@
             if (a.dataset.fa === "edit") { ff.mode = "edit"; V.redraw(); }
             if (a.dataset.fa === "view") leaveEdit(path, function () { V.redraw(); P.win.syncTitles(); });
             if (a.dataset.fa === "save") saveFile(path, function () { V.redraw(); P.win.syncTitles(); });
-            if (a.dataset.fa === "reveal" && LOC()) LOC().exec({ cmd: "open -R " + T().shellEscape(path) }).catch(function () {});
+            if (a.dataset.fa === "reveal" && LOC()) revealFile(path);
             if (a.dataset.fa === "retry") { ff.kind = ""; ff.loaded = false; ff.native = false; if (body0().nv) body0().nv.key = ""; V.redraw(); }
             if (a.dataset.fa === "open" && LOC()) LOC().exec({ cmd: "open " + T().shellEscape(path) }).catch(function () {});
           });
@@ -3502,7 +3512,7 @@
       if (f.kind === "missing") { body.innerHTML = '<div class="st-dim st-pad">文件不存在：' + esc(tilde(path)) + "</div>"; return; }
       if (f.kind === "error") { body.innerHTML = '<div class="st-red st-pad">无法读取：' + esc(f.error) + '　<span class="st-k" data-fa="retry">重试</span></div>'; return; }
       if (f.kind === "jsonl-pages") return jsonlPages(body, path, f.size);
-      if (f.kind === "big" || f.kind === "binary") { body.innerHTML = '<div class="st-dim st-pad">' + (f.kind === "big" ? "文件太大（" + kfmt(f.size) + "B），无法预览" : "二进制文件，无法预览") + '　<span class="st-k" data-fa="reveal">在访达中显示</span></div>'; return; }
+      if (f.kind === "big" || f.kind === "binary") { body.innerHTML = '<div class="st-dim st-pad">' + (f.kind === "big" ? "文件太大（" + kfmt(f.size) + "B），无法预览" : "二进制文件，无法预览") + '　<span class="st-k" data-fa="reveal">' + revealLabel() + '</span></div>'; return; }
       if (htmlPreview) {
         if (window.TSU_WEB?.native() && !window.nadosNative?.remote) return nativeFile(body, path, f, V);
         // The connected browser has no local WebKit pane. Keep the document in an opaque origin.
@@ -4267,6 +4277,10 @@ else:
   setTimeout(openPending, 2500); // 刚启动（从访达里打开文件把 App 叫起来的）：窗口恢复完再来取
   function explorerPath(p) {
     var h = home();
+    if (["win32","windows"].includes(LOC()?.info()?.platform)) {
+      p = p.replace(/\\/g,"/").replace(/^\/?([a-z]):(?:\/|$)/i, (_, d) => "/" + d.toLowerCase() + "/");
+      if (p.startsWith("//")) return p;
+    }
     return p === "/" ? "/" : h && p === h ? "~" : h && p.startsWith(h + "/") ? "~" + p.slice(h.length) : p.replace(/^\/+/, "");
   }
   function showFileImage(body, url) {
@@ -4348,9 +4362,18 @@ else:
     view.addEventListener("gestureend", e => { e.preventDefault(); gestureWidth = 0; }, {passive:false});
     img.src = url;
   }
+  function revealFile(path) {
+    const N = window.nadosNative;
+    const op = (["win32","windows","linux"].includes(LOC()?.info()?.platform) || ["windows","linux"].includes(N?.platform)) ? N.call("fs.reveal", {path}) :
+      LOC().exec({cmd:"open -R " + shq(path)}).then(r => { if (r.code) throw new Error(r.err); });
+    return op.catch(e => toast(e.message));
+  }
+  function revealLabel() {
+    return (window.nadosNative?.platform === "windows" || LOC()?.info()?.platform === "win32") ? winText("在文件资源管理器中显示","Show in File Explorer") : "在访达中显示";
+  }
   async function openFile(tw, path, o) {
     if (!path) return;
-    if (/^\/.*\.app\/?$/i.test(path) && LOC() && window.TSU_LOCAL) {
+    if (window.nadosNative?.platform === "macos" && /^\/.*\.app\/?$/i.test(path) && LOC() && window.TSU_LOCAL) {
       TSU_LOCAL.exec({cmd: "open -R " + shq(path)}).then(result => { if (result.code) toast(result.err || "无法在访达中显示应用"); });
       return;
     }
@@ -6414,7 +6437,7 @@ else:
   function updateNoticeKeys() {
     var keys = [];
     if (appUpd) keys.push(["vs-seen-app-update", appUpd.build + ":" + appUpd.ver]);
-    if (updateReady) keys.push(["vs-seen-ui-update", updateRevision || uiVer.next || localVer]);
+    if (updateReady && !windowsTarget) keys.push(["vs-seen-ui-update", updateRevision || uiVer.next || localVer]);
     return keys;
   }
   function hasUnseenUpdate() {
@@ -6535,7 +6558,7 @@ else:
   }
   function updState(L2) {
     var vv = function (x) { return x ? " " + String(x).replace(/^v/, "") : ""; }, when = function (t) { return new Date(t).toLocaleTimeString(L2("zh-CN", "en-US"), { hour: "numeric", minute: "2-digit" }); };
-    if (appUpd?.platform === "windows") return {text:windowsLabel() + " · " + appUpd.ver,btn:winText("查看更新","View update"),act:"appUpdate"};
+    if (appUpd?.platform === "windows") return {text:windowsLabel() + " · " + appUpd.ver,btn:windowsLabel(),act:"appUpdate"};
     if (appUpd && appUpd.installer) return { text: L2("有新版本", "Update available") + vv(appUpd.ver), btn: L2("下载安装包", "Download installer"), act: "appUpdate" };
     if (appUpd && !nagUpd()) return { text: L2("App 新版本" + vv(appUpd.ver) + " 已下载好：只改了随附的" + (appUpd.kind === "ui" ? "界面" : "小工具") + "，下次退出 App 时自动换上，不用专门重启", "App" + vv(appUpd.ver) + " is downloaded. It only changes bundled " + (appUpd.kind === "ui" ? "interface files" : "helpers") + ", so it’s applied the next time you quit — no restart needed"), btn: "现在重启", act: "appUpdate" };
     if (appUpd) return { text: L2("App 新版本" + vv(appUpd.ver) + " 已下载好，重启后换上（标签页、会话都会接回去）", "App" + vv(appUpd.ver) + " is downloaded; restart to update (tabs and sessions come back)"), btn: "重启以更新", act: "appUpdate" };
@@ -7415,7 +7438,7 @@ else:
       if (!side || !window.TSU_CODEX) return;
       return side.viewCX(id, { title: label || id, ...TSU_CODEX.get(id), subagent: true }, source);
     },
-    openFile: openFile, fileRenamed: fileRenamed, openPaths: openPaths, fileLinks: fileLinks, fromOSC: fromOSC, fgChanged: fgChanged, osc: osc,
+    revealFile, revealLabel, openFile: openFile, fileRenamed: fileRenamed, openPaths: openPaths, fileLinks: fileLinks, fromOSC: fromOSC, fgChanged: fgChanged, osc: osc,
     askUnsaved: askUnsaved, // 关标签页 / 窗格 / 窗口之前：里面有改了没存的文件就问保存 / 不保存 / 取消（live.js 的 askClose 先走这里）
     renderPanelAll: function () { allWins().forEach(function (w) { try { renderPanel(w); } catch (e) { /* 下一次再画 */ } }); },
     page: page, pages: PAGES, openPage: openPage, openBrowser: openBrowser, addSettings: addSettings, layoutPick: function (tw) { layoutPick(tw); }, menuOpen: function () { return menus.length > 0; }, firstRun: function () { firstRun(true); }, moveActivity: function (to) { moveActivity(to); }, settings: function (tw, sec) { settings(tw, sec || (tw ? sectionFor(tw) : "")); }, sectionFor: sectionFor,

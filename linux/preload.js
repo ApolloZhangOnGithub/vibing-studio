@@ -2,10 +2,19 @@
 //   隔离世界里只留一条通道（__vsNative），nadosNative 本身建在页面自己的世界里（CustomEvent 的 detail 才能原样交给页面）
 //   键盘：Linux 上按 Ctrl 当 ⌘（同 VS Code 的 Linux 版）——终端、会话里 Ctrl 还是 Ctrl（Ctrl+C、Ctrl+R、Ctrl+T 这些归它们），App 的快捷键用 Ctrl+Shift
 "use strict";
-const { contextBridge, ipcRenderer } = require("electron");
+const { contextBridge, ipcRenderer, webUtils } = require("electron");
 
 const BOOT = ipcRenderer.sendSync("nados:boot");
 if (BOOT && Array.isArray(BOOT.allowed) && BOOT.allowed.indexOf(location.origin) >= 0) {
+  if (BOOT.info.platform === "windows") window.addEventListener("drop", event => {
+    if (!event.isTrusted || !event.dataTransfer?.files.length) return;
+    const paths = Array.from(event.dataTransfer.files, f => webUtils.getPathForFile(f)).filter(Boolean);
+    if (!paths.length) return;
+    const detail = JSON.stringify({paths, x:event.clientX, y:event.clientY});
+    if (!window.dispatchEvent(new CustomEvent("studio-native-files", {detail, cancelable:true}))) {
+      event.preventDefault(); event.stopImmediatePropagation();
+    }
+  }, true);
   contextBridge.exposeInMainWorld("__vsNative", {
     info: BOOT.info,
     call: (cmd, args) => ipcRenderer.invoke("nados:call", String(cmd), args == null ? {} : args),

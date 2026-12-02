@@ -7,22 +7,27 @@ function Confirm-Package($file) {
   if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $Digest) { throw 'Windows update checksum mismatch' }
 }
 if ($Apply) {
-  $gate = New-Object Threading.Mutex($false, "Local\VibingStudioUpdate-$Digest")
+  $gate = New-Object Threading.Mutex($false, "Local\VibingStudioUpdate-$Digest-$StudioPid")
   if (!$gate.WaitOne(0)) { $gate.Dispose(); return }
   try {
     $studio = Get-Process -Id $StudioPid -ErrorAction SilentlyContinue
-    if ($studio) {
-      if ($studio.ProcessName -ne 'Vibing Studio') { throw 'Unexpected window owner' }
-      $studio.WaitForExit()
-    }
-    # The installer can close other instances. Wait for a normal exit from all
-    # Studio windows before handing it the verified package.
-    while ($instances = @(Get-Process -Name 'Vibing Studio' -ErrorAction SilentlyContinue)) {
-      foreach ($instance in $instances) { $instance.WaitForExit() }
-    }
+    if (!$studio -or $studio.ProcessName -ne 'Vibing Studio') { return }
+    $exe = $studio.Path
+    $studio.WaitForExit()
+    $pending = Join-Path $directory "../pending-$StudioPid"
+    if (!(Test-Path -LiteralPath $pending) -or (Get-Content -Raw $pending).Trim() -ne $Digest) { return }
+    # Only the installed application owns this per-user NSIS installation.
+    if (!(Test-Path (Join-Path (Split-Path $exe) 'Uninstall Vibing Studio.exe'))) { return }
     Confirm-Package $installer
-    $result = Start-Process -FilePath $installer -ArgumentList '/S','/currentuser' -Wait -PassThru
+    $argsInstall = @('/S','/currentuser','--updated')
+    $result = Start-Process -FilePath $installer -ArgumentList $argsInstall -Wait -PassThru
     if ($result.ExitCode) { throw "Update exited with code $($result.ExitCode)" }
+    $restart = Join-Path $directory "restart-$StudioPid"
+    if (Test-Path $restart) {
+      Remove-Item -LiteralPath $restart
+      Start-Process -FilePath $exe
+    }
+    Remove-Item -LiteralPath $pending
   } finally { $gate.ReleaseMutex(); $gate.Dispose() }
   return
 }
@@ -40,9 +45,7 @@ if (Test-Path -LiteralPath $installer) {
       }
     } finally { $out.Dispose() }
     Confirm-Package $tmp
-    if (Test-Path -LiteralPath $installer) {
-  try { Confirm-Package $installer; return } catch { Remove-Item -LiteralPath $installer }
-}
-{ [IO.File]::Move($tmp,$installer) }
+    if (!(Test-Path -LiteralPath $installer)) { [IO.File]::Move($tmp,$installer) }
   } finally { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp } }
 }
+Confirm-Package $installer

@@ -3677,7 +3677,9 @@
           const clocks = block.querySelectorAll(".tool-clock"), start = performance.now();
           for (const el of clocks) {
             const part = turn.parts[+el.dataset.part];
-            if (part?.status === "running") setBlockHtml(el, P.toHtml(toolRows(part, "call")));
+            if (part?.status !== "running") continue;
+            const target = el.querySelector(":scope > .hot") || el;
+            setBlockHtml(target, P.toHtml(toolRows(part, el.classList.contains("open") ? "full" : "call")));
           }
           for (const [key, render] of groupClocks.get(turn) || []) {
             const groupEl = block.querySelector('[data-key="' + CSS.escape(key) + '"]');
@@ -4508,13 +4510,15 @@
           }
           return;
         }
-        var runningWithoutSource = p.status === "running" && !(p.name === "Code" && p.input?.language === "javascript");
+        var runningWithoutSource = p.status === "running" && p.name !== "Bash" && !(p.name === "Code" && p.input?.language === "javascript");
         var lvl = runningWithoutSource ? "call" : lvlOf(pk, m), tr = toolRows(p, lvl);
         var attach = ccs && p.name === "SendMessage" && lvl !== "full" && !verbose; // 同 Claude Code：发消息的调用不画，结果「⎿ Message queued …」接在上一块下面（不空一行）；点它看全文
         if (!attach) r.text([""]);
         mark(p.t0);
         if (runningWithoutSource && tr.length) {
           r.block('<span class="tool-clock" data-part="' + i + '">' + P.toHtml(tr) + '</span>');
+        } else if (p.name === "Bash" && p.status === "running" && tr.length) {
+          r.block('<span class="grp tool-clock' + (lvl === "full" ? ' open' : '') + '" data-part="' + i + '" data-key="' + pk + '" data-def="call"><span class="hot">' + P.toHtml(tr) + '</span></span>');
         } else if (!tr.length) r.text(tr);
         else if (attach) { tr[0] = tr[0].replace(/^(\s*\S+\s+)/, "$1" + HOT) + HOT_END; r.block('<span class="grp" data-key="' + pk + '">' + hotHtml(tr) + "</span>"); }
         else if (/^\s/.test(tr[0])) r.text(tr);
@@ -5937,7 +5941,7 @@
         var ms = Date.now() - (p.t0 || Date.now()), et = ms >= 1000 ? D + "(" + F.dur(ms) + ")" + RESET : "", out = (p.detail || []).map(line => currentTerminalLine(String(line))).filter(function (l) { return l.trim(); });
         if (!out.length) rows.push(sub + D + "Running…" + RESET + (et ? " " + et : ""));
         else {
-          var tl = out.slice(toolStyle === "codex" ? -3 : -5), more = out.length - tl.length;
+          var tl = all ? out : out.slice(toolStyle === "codex" ? -3 : -5), more = out.length - tl.length;
           tl.forEach(function (l, i) { rows.push((i ? pad5 : sub) + D + clip(l, P.cols - 6) + RESET); });
           if (more > 0 || et) rows.push(pad5 + (more > 0 ? D + "+" + more + " lines" + RESET + (et ? " " : "") : "") + et);
         }
@@ -10114,7 +10118,7 @@
           pinItem("ty:" + tid0),
           !xt0.running && TYm ? { label: tt("在后台启动", "Start in Background"), run: function () { TYm.startBg(tid0).then(function () { S.render(true); }, function (er) { if (TSU_DESK.alert) TSU_DESK.alert({ title: tt("没有启动起来。", "Couldn't start it."), message: String((er && er.message) || er), icon: "none", buttons: [{ label: tt("好", "OK"), role: "default" }] }); }); } } : null,
           TYm && window.STUDIO && STUDIO.newTerm ? { label: xt0.mode === "bg" ? tt("在终端中打开（转到前台）", "Open in Terminal (bring to foreground)") : tt("在终端中打开", "Open in Terminal"), icon: MIt.term, disabled: xt0.mode === "fg", run: function () { TYm.openTui(tid0); } } : null,
-          xt0.path && LCt && LCt.exec ? { label: tt("在访达中显示记录", "Reveal Transcript in Finder"), run: function () { LCt.exec({ cmd: "open -R " + shq(xt0.path) }); } } : null,
+          xt0.path && LCt && LCt.exec ? { label: tt("在访达中显示记录", "Reveal Transcript in Finder"), run: function () { window.STUDIO.revealFile(xt0.path); } } : null,
           { sep: true },
           { label: tt("复制 ID", "Copy ID"), run: function () { navigator.clipboard.writeText(tid0); } },
         ].filter(Boolean), { x: e.clientX, y: e.clientY });
@@ -10149,7 +10153,7 @@
             ]).filter(Boolean);
           } },
           { sep: true },
-          canFsP ? { label: tt("在访达中显示记录", "Reveal Transcript in Finder"), run: function () { LCp.exec({ cmd: "f=" + shq(xp.path) + "; if [ \"$(uname)\" = Darwin ]; then open -R \"$f\"; else d=$(dirname \"$f\"); (xdg-open \"$d\" || gio open \"$d\") >/dev/null 2>&1; fi" }).catch(function () {}); } } : null,
+          canFsP ? { label: tt("在访达中显示记录", "Reveal Transcript in Finder"), run: function () { window.STUDIO.revealFile(xp.path); } } : null,
           { label: tt("拷贝会话 ID", "Copy Session ID"), run: function () { copyText(pid); } },
           { sep: true },
           { label: exP.arch[kp0] ? tt("取消归档", "Unarchive") : tt("归档", "Archive"), acc: "A", icon: MIp.archive, run: function () { setExtP(function (ex) { if (ex.arch[kp0]) delete ex.arch[kp0]; else { ex.arch[kp0] = Date.now(); delete ex.pin[kp0]; } }); } },
@@ -11552,18 +11556,29 @@
       return r && x >= r.left && x < r.right && y >= r.top && y < r.bottom;
     });
   }
-  // A modal backdrop or inert workspace can replace the composer in DOM hit testing.
-  for (const type of ["dragover", "drop"]) document.addEventListener(type, e => {
+  function dropInputAt(x, y) {
+    const el = document.elementFromPoint(x, y);
+    return composerAt(x, y) || allPanes().find(p => !p.off && p.el.contains(el) &&
+      (p.program?.agentId || p.program === p.shell));
+  }
+  window.addEventListener("studio-native-files", e => {
+    const d = JSON.parse(e.detail);
+    if (!dropInputAt(d.x, d.y)) return;
+    e.preventDefault();
+    receivePaths(d);
+  });
+  for (const type of ["dragover", "drop"]) window.addEventListener(type, e => {
     const dt = e.dataTransfer;
     if (!dt || !Array.from(dt.types).some(t => t === "Files" || t === "application/x-tsu-paths")) return;
-    const p = composerAt(e.clientX, e.clientY);
+    const p = dropInputAt(e.clientX, e.clientY);
     if (!p) return;
-    const paths = type === "drop" && droppedPaths(e);
-    if (!paths && p.el.contains(e.target)) return;
-    if (type === "drop" && !paths && !Array.from(dt.files).every(f => /^image\//.test(f.type) && p.program.attachFile)) return;
-    e.preventDefault(); e.stopPropagation();
-    if (paths) receivePaths({paths, x:e.clientX, y:e.clientY});
-    else if (type === "drop") Array.from(dt.files).forEach(f => p.program.attachFile(f));
+    if (type === "dragover") {
+      e.preventDefault(); e.stopImmediatePropagation(); dt.dropEffect = "copy"; return;
+    }
+    const paths = droppedPaths(e);
+    if (!paths) return;
+    e.preventDefault(); e.stopImmediatePropagation();
+    receivePaths({paths, x:e.clientX, y:e.clientY});
   }, true);
   function receivePaths(d) {
     if (!d || !d.paths || !d.paths.length) return;

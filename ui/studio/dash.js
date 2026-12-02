@@ -119,9 +119,15 @@
   if (window.TSU_I18N && TSU_I18N.onChange) TSU_I18N.onChange(function () { redrawAll(); });
   if (LOC() && !LOC().info() && LOC().ready) LOC().ready.then(function () { redrawAll(); });
   var user = function () { var i = LOC() && LOC().info(); return (i && i.user) || home().split("/").pop() || ""; };
+  const windowsFiles = () => ["win32","windows"].includes(LOC()?.info()?.platform);
+  const diskName = () => windowsFiles() ? tr("此电脑","This PC") : "Macintosh HD";
   function fsPath(arg) {
     var path = String(arg || "~");
     if (path === "~" || path.startsWith("~/")) path = (home() || "/") + path.slice(1);
+    if (windowsFiles()) {
+      path = path.replace(/\\/g, "/").replace(/^\/?([a-z]):(?:\/|$)/i, (_, d) => "/" + d.toLowerCase() + "/");
+      if (path.startsWith("//")) return path.replace(/\/$/, "");
+    }
     return "/" + path.split("/").filter(part => part && part !== ".").join("/");
   }
   function argOf(p) { var h = home(); if (!p || p === "/") return "/"; if (h && p === h) return "~"; if (h && p.indexOf(h + "/") === 0) return "~" + p.slice(h.length); return p.replace(/^\/+/, ""); }
@@ -132,7 +138,8 @@
   function glyphOf(p) { var h = home(); if (p === "/") return "disk"; if (h && p === h) return "home"; if (p === "/Applications") return "apps"; var s = h && parentOf(p) === h && SPECIAL[p.slice(h.length + 1)]; return s ? s[0] : ""; }
   function nameOf(p, name) {
     var h = home();
-    if (p === "/") return "Macintosh HD";
+    if (p === "/") return diskName();
+    if (windowsFiles() && /^\/[a-z]$/i.test(p)) return p.slice(1).toUpperCase() + ":";
     if (h && p === h) return user() || name;
     if (en()) return name;
     if (p === "/Applications") return "应用程序";
@@ -140,7 +147,12 @@
     var s = h && parentOf(p) === h && SPECIAL[name];
     return s ? s[1] : name;
   }
-  var PLACES = function () { var h = home(); return h ? [["home", h], ["desktop", h + "/Desktop"], ["docs", h + "/Documents"], ["downloads", h + "/Downloads"], ["apps", "/Applications"]] : []; };
+  var PLACES = function () {
+    const h = home(), places = LOC()?.info()?.places || {};
+    if (!h) return [];
+    return [["home", h], ["desktop", places.desktop || h + "/Desktop"], ["docs", places.documents || h + "/Documents"],
+      ["downloads", places.downloads || h + "/Downloads"], ["apps", places.apps || (windowsFiles() ? h.split("/").slice(0,2).join("/") + "/Program Files" : "/Applications")]];
+  };
 
   // ---- Agent 的「卷」（同访达的宗卷）：agent 住在哪——这台 Mac（Local）、Cloud、别的 Mac；卷里是任意多层的文件夹，文件夹里是 agent 的包（名字.agent）。
   // 地址：agents.local.paimon/Cloud/工作/Teyvat/paimon-01.agent/sessions；老的 agents.local.paimon/<id>/… 也认 ----
@@ -499,7 +511,7 @@
     var seg = function (go, label, icon) { return '<span class="xp-pb" data-go="' + esc(go) + '">' + (icon || "") + "<span>" + esc(label) + "</span></span>"; }, out = [];
     if (w.fs) {
       var acc = "";
-      out.push(seg("/", "Macintosh HD", pbIcon("disk")));
+      out.push(seg("/", diskName(), pbIcon("disk")));
       w.path.split("/").filter(Boolean).forEach(function (s0) { acc += "/" + s0; out.push(seg(argOf(acc), nameOf(acc, s0), pbIcon(glyphOf(acc) || "dir"))); });
     } else {
       out.push(seg("agents", "Agent", pbIcon("agents")));
@@ -532,7 +544,7 @@
     if (w.fs) {
       var h = home(), p = w.path, acc, segs;
       if (h && (p === h || p.indexOf(h + "/") === 0)) { out.push(cr("~", user() || tr("主目录", "Home"))); acc = h; segs = p.slice(h.length).split("/").filter(Boolean); }
-      else { out.push(cr("/", "Macintosh HD")); acc = ""; segs = p.split("/").filter(Boolean); }
+      else { out.push(cr("/", diskName())); acc = ""; segs = p.split("/").filter(Boolean); }
       var all = segs.map(function (s) { acc += "/" + s; return [argOf(acc), nameOf(acc, s)]; });
       if (all.length > 4) { out.push('<span class="xp-cr xp-crmore" data-hidden="' + esc(JSON.stringify(all.slice(0, -3))) + '">…</span>'); all = all.slice(-3); }
       all.forEach(function (x) { out.push(cr(x[0], x[1])); });
@@ -587,7 +599,7 @@
       return nav(sec("afav", tr("个人收藏", "Favorites"), [recent]) + (pins.length ? sec("pins", tr("置顶", "Pinned"), pins) : "") + sec("vols", tr("位置", "Locations"), vols));
     }
     var fav = PLACES().map(function (p) { return row(p[1], argOf(p[1]), glyphSvg(p[0]), nameOf(p[1], p[1].split("/").pop())); });
-    var locs = LOC() ? [row("/", "/", glyphSvg("disk"), "Macintosh HD")] : []; // 不再列「Agent 工作目录」：Paimon 的 agent 没有工作目录，它们在 Agent 那边
+    var locs = LOC() ? [row("/", "/", glyphSvg("disk"), diskName())] : []; // 不再列「Agent 工作目录」：Paimon 的 agent 没有工作目录，它们在 Agent 那边
     return nav((fav.length ? sec("fav", tr("个人收藏", "Favorites"), fav) : "") + (locs.length ? sec("loc", tr("位置", "Locations"), locs) : ""));
   }
 

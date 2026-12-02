@@ -175,7 +175,7 @@
       S.openFile(tw, path);
       if (dup && dup !== tw.ws.active && !(dup.program && dup.program.pty)) tw.ws.closePane(dup);
     }
-    function revealFinder(path) { if (N && N.platform === "windows") return N.call("fs.reveal", { path: path }).catch(function (e) { window.alert(e.message); }); sh("open -R " + shq(path)).catch(function () {}); }
+    function revealFinder(path) { return window.STUDIO.revealFile(path); }
     function inTerminal(tw, dir) { if (S.panelOpen && !S.panelOpen() && S.togglePanel) S.togglePanel(tw, true); if (S.newTerm) S.newTerm(tw, null, dir); }
 
     // ---- 新建、重命名：树里就地出一个输入框（同 VS Code）；回车定、Esc 算了、点别处也定 ----
@@ -310,7 +310,7 @@
       var mi = MI(), tw = v.tw, root = st.root, it = [];
       if (!r.dir) it.push({ label: "打开", icon: mi.open, sym: "arrow.up.forward.square", run: function () { openFile(tw, r.path, true); } }, { label: "在侧边打开", keys: "⌃↩", icon: mi.splitR, sym: "rectangle.split.2x1", run: function () { openSide(tw, r.path); } }, { sep: true });
       if (r.dir) it.push({ label: "新建文件…", icon: FI.newFile, sym: "doc.badge.plus", run: function () { startNew(v, "newFile", r.path); } }, { label: "新建文件夹…", icon: FI.newFolder, sym: "folder.badge.plus", run: function () { startNew(v, "newFolder", r.path); } }, { sep: true });
-      it.push({ label: "在访达中显示", keys: "⌥⌘R", icon: FI.folder, sym: "folder", run: function () { revealFinder(r.path); } });
+      it.push({ label: window.STUDIO.revealLabel(), keys: "⌥⌘R", icon: FI.folder, sym: "folder", run: function () { revealFinder(r.path); } });
       it.push({ label: "在集成终端中打开", icon: mi.term, sym: "terminal", run: function () { inTerminal(tw, r.dir ? r.path : dirOf(r.path)); } });
       it.push({ sep: true }, { label: "复制路径", keys: "⌥⌘C", icon: FI.copy, sym: "doc.on.doc", run: function () { copy(r.path); } }, { label: "复制相对路径", keys: "⌥⇧⌘C", icon: FI.copy, sym: "doc.on.doc", run: function () { copy(r.path === root ? "." : r.path.slice(root.length + 1)); } });
       if (!r.root) it.push({ sep: true }, { label: "重命名…", keys: "F2", icon: mi.rename, sym: "pencil", run: function () { startRename(v, r); } }, { label: "移到废纸篓", keys: "⌘⌫", icon: FI.trash, sym: "trash", run: function () { trashIt(r); } });
@@ -326,7 +326,7 @@
           { label: "新建文件…", icon: FI.newFile, sym: "doc.badge.plus", run: function () { startNew(v, "newFile"); } },
           { label: "新建文件夹…", icon: FI.newFolder, sym: "folder.badge.plus", run: function () { startNew(v, "newFolder"); } },
           { sep: true },
-          { label: "在访达中显示", icon: FI.folder, sym: "folder", run: function () { revealFinder(st.root); } },
+          { label: window.STUDIO.revealLabel(), icon: FI.folder, sym: "folder", run: function () { revealFinder(st.root); } },
           { label: "在集成终端中打开", icon: mi.term, sym: "terminal", run: function () { inTerminal(tw, st.root); } },
           { sep: true },
           { label: "显示隐藏文件", icon: FI.hidden, sym: "square.dashed", checked: !!st.hidden, run: function () { st.hidden = !st.hidden; save(); repaintAll(); } },

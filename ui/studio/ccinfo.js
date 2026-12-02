@@ -251,7 +251,7 @@
       var c = e.target.closest("[data-copy]");
       if (c) { var s0 = c.dataset.copy; if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(s0).catch(function () {}); else if (window.nadosNative) nadosNative.call("clipboard.write", { text: s0 }).catch(function () {}); c.innerHTML = DONE; setTimeout(function () { c.innerHTML = COPY; }, 1200); return; }
       var rv = e.target.closest("[data-reveal]");
-      if (rv && LOC() && LOC().exec) LOC().exec({ cmd: "open -R " + shq(rv.dataset.reveal) }).catch(function () {});
+      if (rv && LOC() && LOC().exec) window.STUDIO.revealFile(rv.dataset.reveal);
     });
     var c0 = cached(sid);
     paneOf = window.TSU_TABTIME ? TSU_TABTIME.paneFor("cc:" + sid) || P || null : P || null; // 开着这个会话的、现在显示着的那个标签页

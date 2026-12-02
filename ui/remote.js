@@ -249,7 +249,7 @@
   //   那台 Mac：终端、命令、文件、Claude Code 的会话、盯着的记录、认设备；这台：窗口、菜单、剪贴板、通知、内置浏览器、截屏、界面版本……
   var HOST = /^(codex\.rpc$|local\.info|pty\.(open|attach|list|write|resize|pause|resume|close|cwd)|exec\.|proc\.|fs\.(read|write|stat|glob|list|thumb|trash|tags)|cc\.|tail\.|agents\.cfg|auth\.)/;
   var HOST_CMDS = ["codex.rpc", "local.info", "pty.open", "pty.attach", "pty.list", "pty.write", "pty.resize", "pty.pause", "pty.resume", "pty.close", "pty.cwd", "exec.start", "exec.kill", "proc.start", "proc.write", "proc.close", "proc.kill",
-    "fs.read", "fs.write", "fs.stat", "fs.glob", "fs.list", "fs.thumb", "fs.trash", "fs.tags", "cc.sessions", "cc.find", "cc.search", "tail.watch", "tail.unwatch"];
+    "fs.read", "fs.write", "fs.stat", "fs.glob", "fs.list", "fs.thumb", "fs.trash", "fs.reveal", "fs.tags", "cc.sessions", "cc.find", "cc.search", "tail.watch", "tail.unwatch"];
   var LOCAL_ONLY = /^(pty\.gc|statusItem\.set|remote\.(set|revoke|import|cfg|policy|state))$/; // 这台自己的事，连着别的 Mac 的窗口不碰（收拾终端、菜单栏图标、这台当主机的设置）
   var NOT_THERE = /^fs\.(apps|openWith|share|chooseApp)$/; // 用那台 Mac 上的 App 打开、共享：人不在那台 Mac 前，不做
   var lastTitle = "";

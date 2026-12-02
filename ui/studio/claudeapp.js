@@ -1354,7 +1354,7 @@
       a ? (a.archived ? { label: tr("取消归档", "Unarchive"), acc: "A", run: function () { if (A.unarchive) A.unarchive(id); later(w); } }
         : { label: tr("归档", "Archive"), acc: "A", run: function () { A.archive(id); later(w); } }) : null,
       a ? { label: tr("删除", "Delete"), acc: "D", danger: true, run: function () { deleteIt(w, id); } } : null,
-      !a && kind === "pi" && window.TSU_PI && TSU_PI.get(id) ? { label: tr("在访达中显示记录", "Reveal transcript in Finder"), run: function () { var x = TSU_PI.get(id); if (L && L.exec && x && x.path) L.exec({ cmd: "f=" + shq(x.path) + "; if [ \"$(uname)\" = Darwin ]; then open -R \"$f\"; else d=$(dirname \"$f\"); (xdg-open \"$d\" || gio open \"$d\") >/dev/null 2>&1; fi" }).catch(function () {}); } } : null,
+      !a && kind === "pi" && window.TSU_PI && TSU_PI.get(id) ? { label: tr("在访达中显示记录", "Reveal transcript in Finder"), run: function () { var x = TSU_PI.get(id); if (L && L.exec && x && x.path) window.STUDIO.revealFile(x.path); } } : null,
     ]), at);
     // 菜单开着时这一行一直亮着、⋮ 一直在
     if (rowEl && M && M.el) { var t = setInterval(function () { if (!M.el.isConnected) { rowEl.classList.remove("ca-mopen"); clearInterval(t); } }, 150); }

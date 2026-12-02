@@ -15,7 +15,7 @@
   var KEY_POL = "vs-remote-policy";
   var pagePolicy = function () { return localStorage.getItem(KEY_POL) === "first" ? "first" : "auto"; };
   var ALLOW = ["codex.rpc", "local.info", "pty.open", "pty.attach", "pty.list", "pty.write", "pty.resize", "pty.pause", "pty.resume", "pty.close", "pty.cwd",
-    "exec.start", "exec.kill", "proc.start", "proc.write", "proc.close", "proc.kill", "fs.read", "fs.write", "fs.stat", "fs.glob", "fs.list", "fs.trash", "fs.tags",
+    "exec.start", "exec.kill", "proc.start", "proc.write", "proc.close", "proc.kill", "fs.read", "fs.write", "fs.stat", "fs.glob", "fs.list", "fs.trash", "fs.reveal", "fs.tags",
     "cc.sessions", "cc.find", "cc.search"];
   var EVENTS = { "exec.data": 1, "exec.exit": 1, "proc.data": 1, "proc.exit": 1, "pty.data": 1, "pty.exit": 1 };
   var OWNS = { "exec.start": 1, "pty.open": 1, "pty.attach": 1, "proc.start": 1 };
