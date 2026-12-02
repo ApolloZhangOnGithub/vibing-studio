@@ -221,20 +221,27 @@ function createWindow(open, mac, mname) {
   if (WINDOWS) {
     // Let Windows finish its native drag in screen coordinates. Snap the final
     // DIP bounds once, keeping the opposite side stationary at any display DPI.
-    let dragEdge = "";
-    win.on("will-resize", (_event, _bounds, details) => { dragEdge = details.edge; });
-    win.on("resized", () => {
-      const edge = dragEdge;
-      dragEdge = "";
-      const grid = win.studioGrid;
-      if (!edge || !grid || win.isFullScreen() || win.isMaximized()) return;
-      const b = win.getBounds(), [minWidth, minHeight] = win.getMinimumSize();
-      const axis = (n, fixed, step, min) => Math.round(fixed + step * Math.max(Math.ceil((min-fixed)/step), Math.round((n-fixed)/step)));
-      const width = /left|right/.test(edge) ? axis(b.width, grid.w, grid.col, minWidth) : b.width;
-      const height = /top|bottom/.test(edge) ? axis(b.height, grid.h, grid.row, minHeight) : b.height;
-      if (width !== b.width || height !== b.height) win.setBounds({
-        x: b.x + (edge.includes("left") ? b.width-width : 0),
-        y: b.y + (edge.includes("top") ? b.height-height : 0), width, height
+    let sizingEdge = 0, gesture = 0;
+    // Windows captures the border at mouse-down, including for diagonal drags.
+    win.hookWindowMessage(0x0231, () => { ++gesture; sizingEdge = 0; }); // WM_ENTERSIZEMOVE
+    win.hookWindowMessage(0x0214, edge => { sizingEdge = edge.readUInt32LE(0); }); // WM_SIZING
+    win.hookWindowMessage(0x0232, () => { // WM_EXITSIZEMOVE
+      const edge = sizingEdge, finished = gesture;
+      sizingEdge = 0;
+      if (!edge) return;
+      setImmediate(() => {
+        if (win.isDestroyed() || gesture !== finished || win.isFullScreen() || win.isMaximized()) return;
+        const grid = win.studioGrid;
+        if (!grid) return;
+        const b = win.getBounds(), [minWidth, minHeight] = win.getMinimumSize();
+        const axis = (n, fixed, step, min) => Math.round(fixed + step * Math.max(Math.ceil((min-fixed)/step), Math.round((n-fixed)/step)));
+        // WMSZ_LEFT through WMSZ_BOTTOMRIGHT have values 1 through 8.
+        const left = [1, 4, 7].includes(edge), top = [3, 4, 5].includes(edge);
+        const width = edge === 3 || edge === 6 ? b.width : axis(b.width, grid.w, grid.col, minWidth);
+        const height = edge <= 2 ? b.height : axis(b.height, grid.h, grid.row, minHeight);
+        if (width !== b.width || height !== b.height) win.setBounds({
+          x: left ? b.x + b.width - width : b.x, y: top ? b.y + b.height - height : b.y, width, height
+        });
       });
     });
   }
@@ -313,7 +320,11 @@ function attach(win) {
   win.on("enter-full-screen", () => bridge.emit("fullscreen", { on: true, inset: 0 }));
   win.on("leave-full-screen", () => bridge.emit("fullscreen", { on: false, inset: 0 }));
   const keep = () => { if (win.isDestroyed()) return; saveState({ bounds: win.isMaximized() || win.isFullScreen() ? loadState().bounds : win.getBounds(), maximized: win.isMaximized() }); };
-  win.on("resize", keep); win.on("move", keep);
+  // Dragging a top or left edge emits both move and resize while the mouse is held.
+  let saveTimer;
+  const scheduleSave = () => { clearTimeout(saveTimer); saveTimer = setTimeout(keep, 250); };
+  win.on("resize", scheduleSave); win.on("move", scheduleSave);
+  win.on("close", () => { clearTimeout(saveTimer); keep(); });
   // 关窗口前：终端里还有程序在跑（claude、npm run dev……）就问一声（同「终端」）
   win.on("close", (e) => {
     const run = bridge.local.running();
