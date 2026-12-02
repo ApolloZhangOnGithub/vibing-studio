@@ -56,6 +56,17 @@ class CodexServer {
       if (msg.id == null) {
         const p = msg.params || {}, view = this.liveText.get(p.threadId);
         if (view && p.turnId === view.turnId) {
+          const retrying = msg.method === "error" ? p.willRetry === true :
+            /^(item\/started|item\/.+\/delta|item\/completed|turn\/completed)$/.test(msg.method) ? false : view.retrying;
+          const compacting = p.item?.type === "contextCompaction" && msg.method === "item/started" ? true :
+            msg.method === "thread/compacted" || msg.method === "turn/completed" ||
+            (p.item?.type === "contextCompaction" && msg.method === "item/completed") ? false : view.compacting;
+          if (retrying !== view.retrying || compacting !== view.compacting) {
+            view.compacting = compacting;
+            view.retrying = retrying;
+            view.version++;
+            this.events.emit(view.key);
+          }
           if (msg.method === "item/agentMessage/delta" && typeof p.delta === "string") {
             if (view.item !== p.itemId) view.text = "";
             view.item = p.itemId;
@@ -114,7 +125,7 @@ class CodexServer {
       const timer = setTimeout(done, 8000);
       this.events.once(view.key, done);
     });
-    return {version:view.version, item:view.item, text:view.text};
+    return {version:view.version, item:view.item, text:view.text, retrying:!!view.retrying, compacting:!!view.compacting};
   }
   async call({calls, wait, secs, live}) {
     try { await this.ready; } catch (err) {

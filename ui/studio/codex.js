@@ -909,7 +909,8 @@ else:
     rt.fire = emit;
     var reconnectingWrites = new Set();
     var reconnectingTurn = false;
-    rt.reconnectLabel = () => reconnectingWrites.size || reconnectingTurn ? "Reconnecting to server" : "";
+    let journalRetry = "", serverRetry = "", serverCompact = "";
+    rt.reconnectLabel = () => running && (journalRetry === running || serverRetry === running) ? "Reconnecting to server" : reconnectingWrites.size || reconnectingTurn ? "Reconnecting to server" : "";
     async function sessionWrite(request) {
       var token = {};
       try {
@@ -1221,7 +1222,7 @@ else:
     //   最后一条是要它回的（你的话、开始一问、工具的结果）、它还没写出东西（推理、回复、工具调用）——这段时间它在推理。用户 2026-10-28：Codex 以前只写 Working
     var pendingPolls = new Map(), compactSince = 0, compactEnd = 0, compactCheck = 0, checkingCompact = false;
     function phase() {
-      return compactSince ? "Compacting context" : pendingPolls.size ? "Waiting for background terminal" : "";
+      return compactSince || (running && serverCompact === running) ? "Compacting context" : pendingPolls.size ? "Waiting for background terminal" : "";
     }
     function checkCompact() {
       if (!running || checkingCompact || Date.now() < compactCheck || !/^[a-f0-9-]+$/i.test(sid) || !/^[a-f0-9-]+$/i.test(running)) return;
@@ -1229,7 +1230,7 @@ else:
       compactCheck = Date.now() + 2500;
       checkingCompact = true;
       var sql = "SELECT (ts * 1000 + ts_nanos / 1000000) FROM logs WHERE thread_id='" + sid + "' AND ts >= " + Math.floor(runAt / 1000) + " AND instr(feedback_log_body,'run_auto_compact{') > 0 AND instr(feedback_log_body,'" + turn + "') > 0 AND (ts * 1000 + ts_nanos / 1000000) > " + compactEnd + " ORDER BY ts, ts_nanos LIMIT 1";
-      LOC.exec({cmd: '/usr/bin/sqlite3 -readonly "$HOME/.codex/logs_2.sqlite" ' + shq(sql)}).then(function (result) {
+      LOC.exec({cmd: (windowsHost() ? "sqlite3" : "/usr/bin/sqlite3") + ' -readonly "$HOME/.codex/logs_2.sqlite" ' + shq(sql)}).then(function (result) {
         var time = Number(result && result.out);
         if (!compactSince && running === turn && time > compactEnd && time >= runAt) compactSince = time;
       }).finally(function () { checkingCompact = false; });
@@ -1404,6 +1405,15 @@ else:
           delete cur.stats;
         }
         reportedEnd = null;
+      }
+      if (running && (!p.turn_id || p.turn_id === running)) {
+        if (j.type === "event_msg" && (p.type === "stream_error" ||
+            (["warning", "error"].includes(p.type) && /reconnecting|server is busy/i.test(p.message || "")))) {
+          journalRetry = running;
+        } else if (j.type === "response_item" || j.type === "event_msg" &&
+            ["agent_message","agent_reasoning","task_started","task_complete","turn_aborted"].includes(p.type)) {
+          journalRetry = "";
+        }
       }
       if (j.type === "session_meta") { info.cwd = p.cwd || info.cwd; return null; }
       if (j.type === "turn_context") { info.cwd = p.cwd || info.cwd; if (p.model) agent.model = p.model; var cs = p.collaboration_mode && p.collaboration_mode.settings; if (p.effort || (cs && cs.reasoning_effort)) agent.effort = effortSel || p.effort || cs.reasoning_effort; return null; }
@@ -1940,6 +1950,13 @@ else:
         const view = await window.nadosNative.call("codex.rpc", {live:{threadId:sid, turnId, version:liveVersion}});
         if (!view || !Number.isInteger(view.version)) throw new Error("No live text");
         if (running !== turnId || row !== cur || !subs.length) return;
+        const retry = view.retrying ? turnId : "";
+        const compact = view.compacting ? turnId : "";
+        if (serverRetry !== retry || serverCompact !== compact) {
+          serverRetry = retry; serverCompact = compact;
+          if (rt.stream) rt.stream.specialStatus = phase();
+          emit("status"); emit("state");
+        }
         if (view.version !== liveVersion && view.item && view.text &&
             !row.parts.some(p => p.messageId === view.item || p.text === view.text)) {
           row.codexLiveText = {item:view.item, text:view.text};

@@ -11,6 +11,9 @@
   var esc = function (s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); };
   // 日期按真的发布日期写（tools/deploy.sh 每次部署把版本号和时间记进 builds.json）；同一天发的几版并成一段，版本号写那天最后一版
   var LOG = [
+    { date: "2026-12-02", ver: "0.2.8.13", items: { fixed: [
+      ["修正 Codex 重连和 Windows 自动压缩期间的工作状态。", "Recognize Codex retries and Windows context compaction in session status."]
+    ] } },
     { date: "2026-12-02", ver: "0.2.8.12", items: { fixed: [
       ["Windows 调整窗口大小时沿按下的边缘拖动，松手后再按终端整格对齐。", "Windows keeps the initial resize edge throughout the drag and snaps to terminal cells after release."]
     ] } },
