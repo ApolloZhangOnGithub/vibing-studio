@@ -11,6 +11,11 @@
   var esc = function (s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); };
   // 日期按真的发布日期写（tools/deploy.sh 每次部署把版本号和时间记进 builds.json）；同一天发的几版并成一段，版本号写那天最后一版
   var LOG = [
+    { date: "2026-12-02", ver: "0.2.8.7", items: { fixed: [
+      ["Windows 终端表格的各列边线对齐，Working 动画跳过 Windows 字体回退易变形的一帧。悬停说明跟随工作台字体和配色。", "Windows terminal tables align at every column. The Working animation skips a glyph affected by Windows font fallback, and tooltips follow the workbench font and theme."],
+      ["复制成功提示保留两秒。收起的命令输出略去末尾空行，Windows 回到底部按钮贴在可见内容底边。", "Copy feedback lasts two seconds. Collapsed command previews trim trailing blank lines. Jump to bottom aligns with the visible Windows transcript."],
+      ["Windows 工作台接收同一 Codex 会话的流式回复。前台工具计数包含当前轮次跨组并行的调用。", "The Windows workbench receives streamed replies from the shared Codex session. Foreground tool counts include calls still running across groups in the current turn."]
+    ] } },
     { date: "2026-12-02", ver: "0.2.8.6", items: { improved: [
       ["Windows 窗口按终端字符的宽和高调整尺寸，左上角提供关闭、最小化和最大化按钮。展开边栏后，回到底部按钮跟随会话区域居中。", "Windows resizes the workbench in terminal columns and rows. Close, minimize and maximize are at the top left. Jump to bottom stays centered in the conversation."],
       ["收藏显示来源设备，设备详情随窗口宽度排列。Codex 会话隐藏无输出的已完成轮询，并简化命令标题。", "Favorites show their source device. Device details adapt to the window width. Codex hides completed polls with no output and uses shorter command headings."],

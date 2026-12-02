@@ -1623,3 +1623,11 @@ html.windows-app.termapp #win .bar :is(button, input, a, [role="button"], .st-la
 }
 
 .cx-open-request { font: inherit; color: inherit; background: transparent; border: 0; padding: 0; text-decoration: underline; cursor: pointer; }
+
+.st-win-tip {
+  position: fixed; z-index: 2147483647; pointer-events: none; max-width: min(36em, calc(100vw - 8px));
+  padding: 4px 8px; border: 1px solid var(--st-line); border-radius: 5px;
+  color: var(--st-fg); background: var(--st-bg, Canvas); box-shadow: 0 2px 7px #0002;
+  font: 12px/1.45 var(--st-guifont, "Segoe UI", "Microsoft YaHei UI", sans-serif);
+  white-space: pre-line; overflow-wrap: anywhere;
+}

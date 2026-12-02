@@ -11,6 +11,7 @@ class CodexServer {
   constructor(argv, env, cwd, onRequest) {
     this.child = cp.spawn(argv[0], argv.slice(1), { cwd, env, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
     this.pending = new Map();
+    this.liveText = new Map();
     this.events = new EventEmitter();
     this.nextId = 0;
     this.onRequest = onRequest;
@@ -52,7 +53,25 @@ class CodexServer {
     let msg;
     try { msg = JSON.parse(line); } catch { return; }
     if (msg.method) {
-      if (msg.id == null) { this.events.emit("notification", msg); return; }
+      if (msg.id == null) {
+        const p = msg.params || {}, view = this.liveText.get(p.threadId);
+        if (view && p.turnId === view.turnId) {
+          if (msg.method === "item/agentMessage/delta" && typeof p.delta === "string") {
+            if (view.item !== p.itemId) view.text = "";
+            view.item = p.itemId;
+            view.text += p.delta;
+            view.version++;
+            this.events.emit(view.key);
+          } else if (msg.method === "item/completed" && p.item?.type === "agentMessage") {
+            view.item = p.item.id;
+            view.text = p.item.text;
+            view.version++;
+            this.events.emit(view.key);
+          }
+        }
+        this.events.emit("notification", msg);
+        return;
+      }
       try {
         this.send({id:msg.id, result:await this.onRequest(msg)});
       } catch (err) {
@@ -75,11 +94,34 @@ class CodexServer {
       this.send({id, method, params});
     });
   }
-  async call({calls, wait, secs}) {
+  async readLive({threadId, turnId, version}) {
+    if (typeof threadId !== "string" || typeof turnId !== "string") throw new Error("Missing thread or turn");
+    let view = this.liveText.get(threadId);
+    if (!view || view.turnId !== turnId) {
+      if (view) this.events.emit(view.key);
+      view = {turnId, key: Symbol(), version: 0, item: "", text: ""};
+      this.liveText.set(threadId, view);
+      view.ready = this.request("thread/resume", {threadId, excludeTurns:true});
+    }
+    clearTimeout(view.expiry);
+    view.expiry = setTimeout(() => {
+      if (this.liveText.get(threadId) === view) this.liveText.delete(threadId);
+    }, 30000);
+    const reply = await view.ready;
+    if (reply.error) { if (this.liveText.get(threadId) === view) this.liveText.delete(threadId); return reply; }
+    if (version === view.version) await new Promise(resolve => {
+      const done = () => { clearTimeout(timer); this.events.off(view.key, done); resolve(); };
+      const timer = setTimeout(done, 8000);
+      this.events.once(view.key, done);
+    });
+    return {version:view.version, item:view.item, text:view.text};
+  }
+  async call({calls, wait, secs, live}) {
     try { await this.ready; } catch (err) {
       if (err.message === "noconn") return {error:"noconn"};
       throw err;
     }
+    if (live) return this.readLive(live);
     if (!Array.isArray(calls) || !calls.length || calls.length > 10) throw new Error("Expected Codex method and params");
     const last = calls[calls.length - 1];
     const expected = !wait ? [] : last[0] === "thread/compact/start" ? ["thread/compacted", "turn/completed"] : ["turn/completed"];

@@ -874,7 +874,7 @@
     // 停止不占发送键（在跑的时候发送键照样是发送：发的这条排在后面，答完接着发）：这一行最右边淡淡的「■ 停止」（指着底部才看得清）、Esc、对话 ··· 里的「停止」
     var trG = function (x) { return x && window.TSU_TRANSLATE ? TSU_TRANSLATE.text(x, agentId) : x; }; // 任务翻译（translate.js）：运行状态行那一句、任务标题
     // 转着的那个字：同终端界面那一套（· ✢ ✳ ✶ ✻ ✽ 来回换，每 120ms 一帧），不是一颗转圈的星；只在跑着、看得见时走
-    var SPIN_G = ["·", "✢", "✳\uFE0E", "✶", "✻", "✽", "✽", "✻", "✶", "✳\uFE0E", "✢", "·"], spinT = 0, spinN = 0; // ✳ 后面带 U+FE0E（文字样式）：iPad、iPhone 上不带的话它画成绿底的 emoji ✳️
+    var SPIN_G = TSU_TERM.workingFrames, spinT = 0, spinN = 0; // ✳ 后面带 U+FE0E（文字样式）：iPad、iPhone 上不带的话它画成绿底的 emoji ✳️
     // Claude App 风格：左边是这个会话的连接器图标（Claude Code、Codex、Teyvat……）慢慢闪，不用转着的字（用户 2026-10-28：那个字不对、也没对齐）
     var appLogo = function () { return document.documentElement.classList.contains("st-os-claude") && window.TSU_CLAUDEAPP && TSU_CLAUDEAPP.connIcon ? TSU_CLAUDEAPP.connIcon(agentId) : ""; };
     // 闲着：同终端界面输入框下面那行——这一问用了多久、几点做完（Worked for 43s · done 2:45 PM）

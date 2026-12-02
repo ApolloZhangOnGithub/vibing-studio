@@ -1382,6 +1382,7 @@ else:
       text = assistantDisplayText(text);
       if (!text || !text.trim()) return null;
       var t = ensureTurn(at), last = t.parts[t.parts.length - 1];
+      if (t.codexLiveText && (t.codexLiveText.item === id || text.endsWith(t.codexLiveText.text))) delete t.codexLiveText;
       if (last && last.kind === "text" && ((id && last.messageId === id) ||
           (last.text === text && last.source !== source))) return null;
       lastOut = Math.max(lastOut, at);
@@ -1928,7 +1929,28 @@ else:
       reconnectingTurn = v;
       emit("status"); emit("state");
     }
+    let liveRead = false, liveRetry = 0, liveVersion = -1, liveTurn = "";
+    async function readLiveText() {
+      if (liveRead || !subs.length || !running || running === "?" || !cur || historyOnly ||
+          !windowsHost() || Date.now() < liveRetry) return;
+      liveRead = true;
+      const turnId = running, row = cur;
+      if (liveTurn !== turnId) { liveVersion = -1; liveTurn = turnId; }
+      try {
+        const view = await window.nadosNative.call("codex.rpc", {live:{threadId:sid, turnId, version:liveVersion}});
+        if (!view || !Number.isInteger(view.version)) throw new Error("No live text");
+        if (running !== turnId || row !== cur || !subs.length) return;
+        if (view.version !== liveVersion && view.item && view.text &&
+            !row.parts.some(p => p.messageId === view.item || p.text === view.text)) {
+          row.codexLiveText = {item:view.item, text:view.text};
+          emit("turn", row);
+        }
+        liveVersion = view.version;
+      } catch (_) { liveRetry = Date.now() + 10000; }
+      finally { liveRead = false; }
+    }
     function liveBusy() {
+      readLiveText();
       checkCompact();
       if (rt.stream) { rt.stream.specialStatus = phase(); rt.stream.phaseAt = compactSince || pendingPolls.values().next().value || 0; }
       if (proc && proc.alive()) return;

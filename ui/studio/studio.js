@@ -11,6 +11,41 @@
 //   context { tokens, window, model? } · kv { rows: [[键, 值]] } · form { fields: [{ key, label, desc?, kind: "seg" | "toggle", options?: [[值, 名]], value } | { head }] }
 (function () {
   "use strict";
+  // Chromium's native title bubble does not inherit the workbench font or theme.
+  if (/^Win/.test(navigator.platform)) {
+    let anchor, original, tip, timer;
+    function dismissTip() {
+      clearTimeout(timer);
+      if (!anchor) return;
+      if (!anchor.hasAttribute("title")) anchor.setAttribute("title", original);
+      if (tip) tip.remove();
+      anchor = tip = null;
+    }
+    document.addEventListener("pointerover", e => {
+      if (anchor?.contains(e.target)) return;
+      dismissTip();
+      const el = e.target.closest?.("[title]");
+      if (!el?.title || e.pointerType === "touch" || el.closest(".st-ft-name")) return;
+      anchor = el;
+      original = el.title;
+      el.removeAttribute("title");
+      timer = setTimeout(() => {
+        if (!el.isConnected || !el.matches(":hover")) return dismissTip();
+        tip = document.createElement("div");
+        tip.className = "st-win-tip";
+        tip.setAttribute("role", "tooltip");
+        tip.textContent = original;
+        document.body.appendChild(tip);
+        const r = el.getBoundingClientRect();
+        tip.style.left = Math.max(4, Math.min(r.left, innerWidth - tip.offsetWidth - 4)) + "px";
+        tip.style.top = (r.bottom + tip.offsetHeight + 6 <= innerHeight ? r.bottom + 5 : Math.max(4, r.top - tip.offsetHeight - 5)) + "px";
+      }, 500);
+    });
+    document.addEventListener("pointerout", e => { if (anchor && !anchor.contains(e.relatedTarget)) dismissTip(); });
+    for (const event of ["pointerdown", "keydown", "scroll"]) document.addEventListener(event, dismissTip, true);
+    window.addEventListener("blur", dismissTip);
+  }
+
   var root = document.documentElement;
   var LOC = function () { return window.TSU_LOCAL; };
   // 设置文件（~/.paimon/studio.json）用哪一份：iPad 借 Mac 用时（remote.js）不读写 Mac 上那份——iPad 的字号、配色、布局记在 iPad 自己这里（同网页版），不去改 Mac 的
@@ -111,7 +146,7 @@
   }
   // 正在运行（前台）：左边对话里最后那一块工具调用（同一套标题、计数、收起，跟「后台任务」「子 Agent」一样）
   var FG_SKIP = /^(Agent|Task|TodoWrite|TaskCreate|TaskUpdate|TaskGet|TaskList|TaskStop|TaskOutput|SendMessage|ToolSearch|AskUserQuestion)$/;
-  var isFg = function (p) { return !!p && p.kind === "tool" && !p.asyncLaunched && !(p.input && p.input.run_in_background) && !FG_SKIP.test(p.name); };
+  var isFg = function (p) { return !!p && p.kind === "tool" && !p.asyncLaunched && !(p.input && p.input.run_in_background) && (!FG_SKIP.test(p.name) || (p.name === "TaskOutput" && p.status === "running")); };
   var fgKey = function (p) { return p.id || String(p.t0 || ""); };
   // 真的还在跑：状态是 running，而且在正在答的这一问里（会话重读、这一问已经完了还挂着 running 的，算跑完）
   var fgRun = function (p, rt) { if (p.status !== "running" || !rt) return false;
@@ -137,6 +172,10 @@
   // 这一问还没调用过工具（在想、在写话）：留着上一问最后那一块
   function fgBatch(aid, rt) {
     var tt = rt.stream && rt.stream.turn, b = tt && tt.parts ? fgBlock(tt.parts) : [];
+    if (tt && tt.parts) {
+      const active = tt.parts.filter(p => isFg(p) && p.status === "running");
+      if (active.length) b = tt.parts.filter(p => active.includes(p) || b.includes(p));
+    }
     if (!b.length && rt.session) { var ts0 = rt.session().turns || []; for (var i = ts0.length - 1; i >= 0 && !b.length; i--) if (ts0[i] !== tt) b = fgBlock(ts0[i].parts); }
     return b;
   }
