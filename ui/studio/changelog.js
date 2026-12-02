@@ -11,6 +11,9 @@
   var esc = function (s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); };
   // 日期按真的发布日期写（tools/deploy.sh 每次部署把版本号和时间记进 builds.json）；同一天发的几版并成一段，版本号写那天最后一版
   var LOG = [
+    { date: "2026-12-02", ver: "0.2.8.2", items: { fixed: [
+      ["Codex 等待授权或回答时，会话显示等待原因。点「打开 Codex 确认页」可在 Studio 终端处理同一会话的请求。", "Codex sessions show when approval or input is required. Open the Codex prompt in Studio’s terminal to respond in the same session."]
+    ] } },
     { date: "2026-12-02", ver: "0.2.8.1", items: { improved: [
       ["Windows 的布局按钮和系统窗口按钮共用顶栏。底部显示 CPU、内存和磁盘余量，中文界面与终端按 Windows 字体显示。", "On Windows, layout and window controls share a title bar. The status bar shows CPU, memory and free disk space. Interface and terminal text use Windows font families."]
     ] } },

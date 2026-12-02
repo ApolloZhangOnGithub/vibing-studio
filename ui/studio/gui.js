@@ -303,6 +303,7 @@
     V.reconnectLabel = () => rt.reconnectLabel?.() || "";
     V.errorLabel = () => rt.interruptedLabel?.() || "";
     V.waitingLabel = function () {
+      if (rt.inputWait?.()) return rt.inputWait();
       if (V.reconnectLabel()) return V.reconnectLabel();
       if (rt.stream?.wait) return "Waiting for API response";
       if (/^Waiting for\b/i.test(rt.stream?.specialStatus || "")) return rt.stream.specialStatus;
@@ -923,15 +924,22 @@
         var timeout = waiting === "Waiting for background terminal" && rt.backgroundWaitTimeout?.();
         var dh = waiting ? '<div class="gv-spin gv-wait">✳ ' + esc(waiting) + (since ? ' · ' + A.fmt.ccDur(Math.max(0, Date.now() - since)) + (timeout ? '/' + A.fmt.ccDur(timeout * 1000) : '') : '') + '</div>' : doneHtml(); liveEl.hidden = !dh; if (liveEl.dataset.h !== dh) { liveEl.dataset.h = dh; liveEl.innerHTML = dh; } }
       var reconnect = V.reconnectLabel() || V.errorLabel();
-      if (reconnect && wl !== "hidden") {
+      if (rt.inputWait?.()) {
+        liveEl.hidden = false;
+        var request = '<div class="gv-spin gv-wait">' + esc(rt.inputWait()) + ' <button type="button" class="cx-open-request">' + esc(rt.inputActionLabel()) + '</button></div>';
+        if (liveEl.dataset.h !== request) {
+          liveEl.dataset.h = request; liveEl.innerHTML = request;
+          liveEl.querySelector("button").onclick = () => rt.openInput(P.win);
+        }
+      } else if (reconnect && wl !== "hidden") {
         liveEl.hidden = false;
         var notice = '<div class="gv-spin gv-reconnect">' + esc(reconnect) + '</div>';
         if (liveEl.dataset.h !== notice) { liveEl.dataset.h = notice; liveEl.innerHTML = notice; }
       }
       var elapsedFrom = s?.specialStatus === "Waiting for background terminal" ? s.phaseAt : s?.t0;
       var lg = s ? appLogo() : "", ic0 = lg ? '<i class="gv-logo">' + lg + "</i>" : "<i>·</i>";
-      if (!reconnect && s && wl === "brief") { var hb = '<div class="gv-spin brief' + (waiting ? ' gv-wait' : '') + '">' + ic0 + '<span class="gv-dim">' + (s.wait ? "等待重试 · " : "") + (elapsedFrom ? A.fmt.ccDur(Math.max(0, Date.now() - elapsedFrom)) : "") + "</span>" + STOPB + "</div>"; if (liveEl.dataset.h !== hb) { liveEl.dataset.h = hb; liveEl.innerHTML = hb; } spinGo(); }
-      else if (!reconnect && s && wl !== "hidden") {
+      if (!rt.inputWait?.() && !reconnect && s && wl === "brief") { var hb = '<div class="gv-spin brief' + (waiting ? ' gv-wait' : '') + '">' + ic0 + '<span class="gv-dim">' + (s.wait ? "等待重试 · " : "") + (elapsedFrom ? A.fmt.ccDur(Math.max(0, Date.now() - elapsedFrom)) : "") + "</span>" + STOPB + "</div>"; if (liveEl.dataset.h !== hb) { liveEl.dataset.h = hb; liveEl.innerHTML = hb; } spinGo(); }
+      else if (!rt.inputWait?.() && !reconnect && s && wl !== "hidden") {
         var act = (rt.todo ? rt.todo() : []).filter(function (x) { return x.status === "in_progress" && x.activeForm; })[0];
         // 同终端界面（Claude Code）：在做的任务的 activeForm，没有就是这一问随机的那个词（Concocting… Swirling…）；等模型、思考中写在后面淡的那段
         var label = s.wait ? "等待重试" : s.specialStatus ? s.specialStatus : act ? trG(act.activeForm) : s.verb || "Working", phase = s.wait || s.specialStatus ? "" : !s.firstAt ? "等待模型" : s.thinking ? "思考中" : "";

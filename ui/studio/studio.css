@@ -1621,3 +1621,5 @@ html.windows-app.termapp #win .bar > i[data-act] { display: none !important; }
 html.windows-app.termapp #win .bar :is(button, input, a, [role="button"], .st-lay, .ts-addr:not(.empty), .ca-nav, .ca-acts) {
   -webkit-app-region: no-drag;
 }
+
+.cx-open-request { font: inherit; color: inherit; background: transparent; border: 0; padding: 0; text-decoration: underline; cursor: pointer; }

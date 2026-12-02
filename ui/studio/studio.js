@@ -1727,7 +1727,12 @@
     var S = parts(tw);
     if (!window.Terminal || !LOC()) return;
     var P = tw.ws.active, cwd = cwd0 || (P && P.shell && P.shell.cwd ? P.shell.cwd() : "");
-    if (noPanel() && !attach) { var i1 = LOC().info ? LOC().info() : null; return tw.ws.newTab({ sh: { cwd: cwd || (i1 && i1.home) || "", pty: true } }); } // 没有面板的风格：新终端是一个标签页
+    if (noPanel() && !attach) {
+      const dir = cwd || LOC().info?.()?.home || "";
+      const pane = tw.ws.newTab({sh:{cwd:dir, pty:true}});
+      if (cmd) pane?.shell?.type(cmd + "\r");
+      return pane;
+    }
     var host = document.createElement("div");
     host.className = "st-term";
     S.panel.querySelector(".st-pbody").appendChild(host);
