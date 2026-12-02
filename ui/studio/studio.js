@@ -6288,6 +6288,7 @@ else:
     clock: MIc('<circle cx="8" cy="8" r="5.8"/><path d="M8 4.8V8l2.2 1.4"/>'), // 时间戳
     stop: MIc('<rect x="3.6" y="3.6" width="8.8" height="8.8" rx="1.6"/>'), // 停止
     workline: MIc('<path d="M4.6 2.5h6.8M4.6 13.5h6.8M5.3 2.5c0 2.9 5.4 3.3 5.4 5.5s-5.4 2.6-5.4 5.5M10.7 2.5c0 2.9-5.4 3.3-5.4 5.5s5.4 2.6 5.4 5.5"/>'), // 运行状态行（在跑的那一行：沙漏）
+    target: MIc('<circle cx="8" cy="8" r="6.25"/><circle cx="8" cy="8" r="3.5"/><circle cx="8" cy="8" r=".8" fill="currentColor" stroke="none"/>'),
     checklist: MIc('<path d="M2.4 4.2l1.1 1.1 1.9-2M2.4 9.2l1.1 1.1 1.9-2M7.4 4.4h6.2M7.4 9.4h6.2M7.4 13h4"/>'), // 任务清单（勾着的清单）
     fork: MIc('<circle cx="5" cy="3.6" r="1.5"/><circle cx="11" cy="3.6" r="1.5"/><circle cx="8" cy="12.4" r="1.5"/><path d="M5 5.1v1.2c0 .9.7 1.6 1.6 1.6h2.8c.9 0 1.6-.7 1.6-1.6V5.1M8 7.9v3"/>'), // 子 Agent（同对话里子 Agent 那个分叉图标）
     open: MIc('<path d="M9.5 2.5h4v4M13.5 2.5L8 8M12 9.5v3.5H3V4h3.5"/>'),

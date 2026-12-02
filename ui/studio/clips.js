@@ -40,7 +40,7 @@
   // 收：type = "msg"（一整条消息）/ "flag"（一处标记）/ "clip"（以前摘录本里的一段字）；src = 出处（见上）；md = 按 Markdown 排（agent 的回答）
   function add(type, text, src, note, md) {
     var ty = type === "flag" ? "flag" : type === "msg" ? "msg" : "clip";
-    return put({ id: rid(), type: ty, text: String(text || "").replace(/\s+$/, ""), md: !!md, note: note || "", src: src || {}, created: Date.now(), dev: devName() });
+    return put({ id: rid(), type: ty, text: String(text || "").replace(/\s+$/, ""), md: !!md, note: note || "", src: src || {}, created: Date.now(), dev: window.nadosNative?.remote ? (window.TSU_REMOTE?.name?.() || window.TSU_LOCAL?.info?.()?.host || "") : (devName() || window.TSU_LOCAL?.info?.()?.host || "") });
   }
   function list() { return Object.keys(all).map(function (k) { return all[k]; }).sort(function (a, b) { return (b.created || 0) - (a.created || 0); }); }
   var sameMsg = function (a, b) { return !!a && !!b && a.agent === b.agent && (a.uuid ? a.uuid === b.uuid : !!a.at && a.at === b.at) && (a.role || "") === (b.role || ""); };
@@ -132,7 +132,7 @@
       var s = r.src || {};
       if (Q.f === "user" || Q.f === "reply" || Q.f === "flag") { if (roleOf(r) !== Q.f) return false; }
       else if (/^kind:/.test(Q.f)) { var k = Q.f.slice(5); if (k === "other") { if (!s.kind || KINDS.indexOf(s.kind) >= 0) return false; } else if (s.kind !== k) return false; }
-      return !q || [r.text, r.note, s.title, s.cwd, s.label].join(" ").toLowerCase().indexOf(q) >= 0;
+      return !q || [r.text, r.note, s.title, s.cwd, s.label, savedDevice(r)].join(" ").toLowerCase().indexOf(q) >= 0;
     });
   }
   function navHtml() {
@@ -147,12 +147,13 @@
       (kinds ? '<div class="fv-nvh">' + esc(t("来源", "Sources")) + "</div>" + kinds : "");
   }
   var kindName = function (s) { return KIND[s.kind] || (s.kind ? s.kind : t("其他", "Other")); };
+  function savedDevice(r) { return r.dev || t("未知设备", "Unknown device"); }
   function cardHtml(r) {
     var s = r.src || {}, ro = roleOf(r), preview = (r.text || "").slice(0, 600);
     var body = ro === "flag" ? '<div class="fv-flag"><i>' + FLAG + "</i><span>" + esc(preview || s.label || t("一处标记", "A flag")) + "</span></div>" :
       ro === "user" ? termAsk(preview) : '<div class="fv-term" data-preview><pre class="term terminal-style-ui"></pre></div>' ;
     return '<article class="fv-card' + (Q.sel === r.id ? " on" : "") + '" data-id="' + esc(r.id) + '" tabindex="-1">' +
-      '<header><span class="fv-lg">' + (logoOf(s.kind) || "") + '</span><b>' + esc(s.title || kindName(s)) + "</b><time>" + esc(when(r.created)) + "</time></header>" +
+      '<header><span class="fv-lg">' + (logoOf(s.kind) || "") + '</span><b>' + esc(s.title || kindName(s)) + '</b><span class="fv-device" title="' + esc(savedDevice(r)) + '">' + esc(savedDevice(r)) + "</span><time>" + esc(when(r.created)) + "</time></header>" +
       '<div class="fv-prev">' + body + "</div>" +
       (r.note ? '<div class="fv-cnote">' + esc(r.note) + "</div>" : "") + "</article>";
   }
@@ -168,7 +169,7 @@
     }
     return '<div class="fv-dt"><button type="button" class="fv-back" data-a="back">' + IC.back + "<span>" + esc(t("收藏", "Favorites")) + "</span></button>" +
       '<header class="fv-dh"><span class="fv-lg">' + (logoOf(s.kind) || "") + '</span><div class="fv-heading"><b>' + esc(s.title || kindName(s)) + "</b><span>" +
-      esc([kindName(s), s.at ? when(s.at) : ""].filter(Boolean).join(" · ")) + '</span></div><div class="fv-acts">' +
+      esc([kindName(s), savedDevice(r), s.at ? when(s.at) : ""].filter(Boolean).join(" · ")) + '</span></div><div class="fv-acts">' +
       action("jump", t("跳到原处", "Go to source"), IC.jump) +
       action("ref", t("复制为引用", "Copy as quote"), '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M6 4H3v5h3V7H4m9-3h-3v5h3V7h-2"/></svg>') +
       action("copy", t("复制", "Copy"), '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="5" y="5" width="8" height="9" rx="1.3"/><path d="M10.5 3.5v-1h-8v9H4"/></svg>') + action("del", ro === "flag" ? t("取消标记", "Remove flag") : t("取消收藏", "Remove"), mi.bookmark) +

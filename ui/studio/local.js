@@ -90,7 +90,8 @@
   // 命令常装在登录 shell 的 PATH 之外：Claude Code 的原生版在 ~/.local/bin，安装时把它写进 ~/.zshrc——原生那边读 PATH 用的是非交互的登录 shell，读不到 .zshrc，
   //   于是新装的 Mac 上「检测不到 claude」、起不了会话（Codex 装在 Homebrew 里，所以找得到）。跑命令、起程序时把这几个常见的位置补在后面
   var EXTRA_PATH = "$HOME/.local/bin:$HOME/.claude/local:$HOME/.npm-global/bin:$HOME/.bun/bin:$HOME/.cargo/bin:$HOME/.volta/bin:/opt/homebrew/bin:/usr/local/bin";
-  var PATH_PFX = N.platform === "windows" ? '' : 'PATH="$PATH:' + EXTRA_PATH + '"; ';
+  const windowsHost = () => N.remote ? info?.platform === "win32" : N.platform === "windows";
+  const pathPrefix = () => windowsHost() ? '' : 'PATH="$PATH:' + EXTRA_PATH + '"; ';
   function exec(o, signal, onChunk) {
     return new Promise(function (resolve, reject) {
       var id = nid("x"), out = "", err = "";
@@ -111,7 +112,7 @@
         reject(new DOMException("命令已超时或中止", "AbortError"));
       }
       if (signal) { if (signal.aborted) { cleanup(); return reject(new DOMException("命令已中止", "AbortError")); } signal.addEventListener("abort", kill); }
-      N.call("exec.start", { id: id, cmd: PATH_PFX + o.cmd, cwd: o.cwd || "", access: o.access || "user", workdir: o.workdir || "", extra: o.extra || [] }).catch(function (e) { cleanup(); reject(e); });
+      N.call("exec.start", { id: id, cmd: pathPrefix() + o.cmd, cwd: o.cwd || "", access: o.access || "user", workdir: o.workdir || "", extra: o.extra || [] }).catch(function (e) { cleanup(); reject(e); });
     });
   }
 
@@ -131,7 +132,7 @@
     var offD = N.on("proc.data", function (d) { if (d && d.id === id) { if (d.o) onOut(d.o, false); if (d.e) onOut(d.e, true); } });
     var offX = N.on("proc.exit", function (d) { if (!d || d.id !== id) return; dead = true; offD(); offX(); if (onExit) onExit(d.code); });
     // 程序名不带路径的（claude、codex）：经 sh 补上那几个位置再 exec（进程号不变，停它照旧整组停）
-    var argv0 = N.platform !== "windows" && Array.isArray(o.argv) && o.argv.length && !/\//.test(String(o.argv[0])) ? ["/bin/sh", "-c", PATH_PFX + 'exec "$0" "$@"'].concat(o.argv) : o.argv;
+    var argv0 = !windowsHost() && Array.isArray(o.argv) && o.argv.length && !/\//.test(String(o.argv[0])) ? ["/bin/sh", "-c", pathPrefix() + 'exec "$0" "$@"'].concat(o.argv) : o.argv;
     var started = N.call("proc.start", { id: id, argv: argv0, cwd: o.cwd || "", env: o.env || {} }).catch(function (e) { dead = true; offD(); offX(); if (onExit) onExit(-1, e.message); throw e; });
     return {
       id: id, started: started, alive: function () { return !dead; },
