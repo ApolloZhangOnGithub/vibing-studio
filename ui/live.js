@@ -2647,8 +2647,7 @@
     return "Ran " + items.length + " command" + (items.length === 1 ? "" : "s");
   }
   function toolInterruptionLabel(tool) {
-    const label = enLang() ? "Interrupted" : "已中断";
-    return Number.isFinite(tool.secs) ? label + " " + Number(tool.secs.toFixed(1)) + "s" : label;
+    return Number.isFinite(tool.secs) ? Number(tool.secs.toFixed(1)) + "s" : "";
   }
   function isInterruptedTurn(turn) {
     return turn?.error === "Interrupted by user" || turn?.error?.startsWith?.("Interrupted · ");
@@ -4383,7 +4382,6 @@
       }
       // 一次工具调用 = 调用 + 结果：每类按设置的档位画（完整 / 预览 / 只看调用 / 隐藏）；点调用那一行在「完整」和「只看调用」之间切（open 里记着，没点过就跟设置）
       var merge = vflag("mergeReads") !== false, readM = vmode("toolRead"), lastTool = -1;
-      let showedToolInterruption = false;
       parts.forEach(function (p, i) { if (p.kind === "tool") lastTool = i; });
       var lvlOf = function (key, m) { return verbose ? "full" : key in open ? (open[key] ? "full" : "call") : m === "hidden" ? "call" : m; };
       var gIdx = []; // 并在一组里的每一条是第几块（只有一条命令的组：照常画成一条）
@@ -4400,7 +4398,6 @@
           const full = lvlOf(pk, m) === "full";
           r.text([""]); mark(p.t0);
           r.block('<span class="grp' + (full ? ' open' : '') + '" data-key="' + pk + '" data-def="' + (m === "full" ? "full" : "preview") + '"><span class="hot">' + P.toHtml(toolRows(p, full ? "full" : "preview")) + '</span></span>');
-          if (i === lastTool) showedToolInterruption = true;
           return;
         }
         if (p.input?.collaboration) {
@@ -4502,7 +4499,7 @@
         if (!turn.error || em === "hidden") return;
         const error = String(turn.error);
         const interrupted = isInterruptedTurn(turn);
-        if (showedToolInterruption && (error === "Interrupted by user" || error === "Interrupted · Codex")) return;
+        if (error === "Interrupted by user" || error === "Interrupted · Codex") return;
         if (P.textFilter && !interrupted) r.text([""]);
         mark(turn.stats?.at || lastEnd);
         if (interrupted) {
@@ -4524,7 +4521,6 @@
               var key = ti + ":tool-history";
               r.text([""]);
               var expanded = historyTop.has(turn);
-              if (expanded && turn.beforeCompaction && part.status === "interrupted") showedToolInterruption = true;
               var summary = hotHtml(["  " + HOT + D + toolHistoryTitle(earlier) + RESET + HOT_END]);
               var details = expanded ? earlier.map(function (item) {
                 return P.toHtml(toolRows(item, "full"));
@@ -4542,7 +4538,6 @@
             }
             if (!earlier.length || part.status !== "interrupted") r.text([""]);
             mark(part.t0);
-            if (part.status === "interrupted") showedToolInterruption = true;
             var reserveRows = part.status === "running" && !parts.slice(lastTool + 1).some(item => item.kind === "text" && item.text?.trim());
             r.block('<span class="grp dense-latest' + (reserveRows ? ' running-tail' : '') + (full ? ' open' : '') + '" data-key="' + latestKey + '" data-def="preview"><span class="hot">' +
               P.toHtml(full ? latestRows : latestRows.slice(0, 5)) + '</span></span>');

@@ -11,6 +11,9 @@
   var esc = function (s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); };
   // 日期按真的发布日期写（tools/deploy.sh 每次部署把版本号和时间记进 builds.json）；同一天发的几版并成一段，版本号写那天最后一版
   var LOG = [
+    { date: "2026-12-02", ver: "0.2.8.3", items: { fixed: [
+      ["会话正文省去单独的中断提示。Mac 上的 Codex 工具授权可直接在工作台处理。Windows 的检查更新会等到应用版本清单返回，支持在正常退出后自动安装。", "Removed the extra interruption line. Review Codex tool permissions directly in the Mac workbench. Windows checks the app manifest before reporting the result and can apply a verified update after exit."]
+    ] } },
     { date: "2026-12-02", ver: "0.2.8.2", items: { fixed: [
       ["Codex 等待授权或回答时，会话显示等待原因。点「打开 Codex 确认页」可在 Studio 终端处理同一会话的请求。", "Codex sessions show when approval or input is required. Open the Codex prompt in Studio’s terminal to respond in the same session."]
     ] } },

@@ -1247,7 +1247,7 @@
     S.statsVisible = showStats;
     var updates = [];
       if (updateReady && !appUpd) updates.push('<span class="st-item st-update" data-st="reload" title="重新载入以使用新版本">新版本</span>');
-      if (nagUpd()) updates.push('<span class="st-item st-update" data-st="app-update" title="' + esc(appUpd.installer ? L2("下载安装包", "Download installer") + " " + appUpd.ver : "换上 Vibing Studio " + appUpd.ver + " 并重新打开：标签页、会话都会接回去；旧版留在 Application Support/Vibing Studio/previous") + '">' + esc(appUpd.installer ? L2("有新版本 · 下载安装包", "Update available · Download installer") : updFetch ? (remoteDl ? "正在下载最新的 App，下好就重启" : "正在准备重启…") : updWait === "idle" ? "会话停下来以后自动重启以更新" : updWait ? "按 ⌘Q 退出后自动换上新版本并重新打开" : "App 有新版本 · 重启以更新") + "</span>");
+      if (nagUpd()) updates.push('<span class="st-item st-update" data-st="app-update" title="' + esc(appUpd.platform === "windows" ? "Windows 应用更新 · " + appUpd.ver : appUpd.installer ? L2("下载安装包", "Download installer") + " " + appUpd.ver : "换上 Vibing Studio " + appUpd.ver + " 并重新打开：标签页、会话都会接回去；旧版留在 Application Support/Vibing Studio/previous") + '">' + esc(appUpd.platform === "windows" ? (windowsScheduled ? "退出后更新" : updFetch ? "正在准备 Windows 更新…" : "Windows 有更新") : appUpd.installer ? L2("有新版本 · 下载安装包", "Update available · Download installer") : updFetch ? (remoteDl ? "正在下载最新的 App，下好就重启" : "正在准备重启…") : updWait === "idle" ? "会话停下来以后自动重启以更新" : updWait ? "按 ⌘Q 退出后自动换上新版本并重新打开" : "App 有新版本 · 重启以更新") + "</span>");
     var topHtml = S.status.hidden && hasUnseenUpdate() ? '<span class="st-item st-update" data-st="' + (appUpd ? "app-update" : "reload") + '">新版本</span>' : "";
     if (topHtml !== (S.topUpdateHtml || "")) {
       var bar = tw.el.querySelector(".bar");
@@ -1604,9 +1604,70 @@
     return out;
   }
   // Linux 版（linux/main.js 的 updater）：AppImage 装的已经把新版换上了（重开就是新的），deb 装的只给下载地址
+  let windowsCheck, windowsScheduled = "";
+  async function windowsUpdateManifest() {
+    const response = await fetch("downloads/windows.json", {cache:"no-store", credentials:"same-origin"});
+    if (!response.ok) throw new Error("Windows 更新清单 · HTTP " + response.status);
+    const index = await response.json(), entry = index[appInfo.arch];
+    if (!/^\d+(?:\.\d+){2,4}$/.test(index.version)) throw new Error("无效的 Windows 版本号");
+    if (index.version.localeCompare(appInfo.version, "en", {numeric:true}) <= 0) return null;
+    if (!entry || !/^[a-f0-9]{64}$/.test(entry.sha256) || !entry.parts?.length || entry.parts.length > 128 ||
+        !entry.parts.every(p => /^downloads\/windows\.nosync\/[\d.]+\/[a-z0-9.-]+\.part$/.test(p))) throw new Error("无效的 Windows 更新清单");
+    return {platform:"windows",kind:"native",ver:index.version,build:0,entry};
+  }
+  async function stageWindowsUpdate(update) {
+    const {entry} = update, dir = LOC().info().home + "/.vibing-studio/updates/" + entry.sha256;
+    const script = await fetch("studio/windows-update.ps1", {cache:"no-store"});
+    if (!script.ok) throw new Error("无法加载 Windows 更新程序");
+    const helper = await script.text();
+    await LOC().write(dir + "/apply.ps1", helper);
+    if (!(await LOC().stat(dir + "/update.exe").catch(() => null))?.size) {
+      for (const [i,part] of entry.parts.entries()) {
+        const response = await fetch(part,{credentials:"same-origin"});
+        if (!response.ok) throw new Error("下载 Windows 更新 · HTTP " + response.status);
+        await LOC().write(dir + "/" + i + ".part",new Uint8Array(await response.arrayBuffer()));
+      }
+    }
+    const args = " -Digest " + entry.sha256 + " -Parts " + entry.parts.length;
+    const source = "$ErrorActionPreference='Stop'; $dir=Join-Path $env:USERPROFILE '.vibing-studio/updates/" + entry.sha256 + "'; $file=Join-Path $dir 'apply.ps1'; & $file" + args;
+    const powershell = text => "powershell.exe -NoProfile -NonInteractive -EncodedCommand " + btoa(Array.from(new Uint8Array(new Uint16Array(Array.from(text,c=>c.charCodeAt(0))).buffer),b=>String.fromCharCode(b)).join(""));
+    async function run(text) {
+      const result = await LOC().exec({cmd:powershell(text)});
+      if (result.code) throw new Error(result.err.trim() || "Windows 更新失败");
+    }
+    await run(source);
+    return async () => {
+      if (windowsScheduled === entry.sha256) return;
+      await run(source + `; $proc=Get-CimInstance Win32_Process -Filter ('ProcessId='+$PID)
+        while($proc -and $proc.Name -ne 'Vibing Studio.exe'){ $proc=Get-CimInstance Win32_Process -Filter ('ProcessId='+$proc.ParentProcessId) }
+        if(!$proc){throw 'Studio process unavailable'}
+        Start-Process powershell.exe -WindowStyle Hidden -ArgumentList ('-NoProfile -NonInteractive -File "'+$file+'" ${args} -Apply -StudioPid '+$proc.ProcessId)`);
+      windowsScheduled = entry.sha256;
+      toast("将在退出 Studio 后自动更新");
+    };
+  }
+  async function windowsUpdateNow(update) {
+    if (updFetch || windowsScheduled === update.entry.sha256) return;
+    updFetch = true;
+    try {
+      toast("正在准备 Windows 更新 " + update.ver);
+      const schedule = await stageWindowsUpdate(update);
+      window.TSU_DESK.alert({title:"Windows 更新已就绪 · " + update.ver, message:"正常退出 Studio 后自动安装，下次打开即使用新版。", buttons:[
+        {label:"稍后",role:"cancel"}, {label:"退出后更新",run:()=>schedule().catch(e=>toast(e.message))}]});
+    } catch (e) { window.TSU_DESK.alert({title:"无法准备 Windows 更新", message:e.message}); }
+    finally { updFetch = false; }
+  }
   function checkDesktopUpdate(force) {
     var N = window.nadosNative, cmds = (appInfo && appInfo.commands) || [];
     if (!N || !N.call || N.remote || !appInfo || !["linux", "windows"].includes(appInfo.platform) || cmds.indexOf("app.update") < 0) return;
+    if (appInfo.platform === "windows") {
+      if (!windowsCheck) windowsCheck = windowsUpdateManifest().then(update => {
+        appUpd = update;
+        allWins().forEach(w=>{ renderSoon(w); syncAct(w); });
+        return {state:update ? "available" : "none"};
+      }).catch(e=>({state:"error",error:e.message})).finally(()=>{ windowsCheck=null; });
+      return windowsCheck;
+    }
     return N.call("app.update", force ? { check: true } : {}).then(function (u) {
       var nu = u && (u.state === "ready" || u.state === "available") ? { build: +(String(u.version).split(".")[3] || 0), ver: u.version, kind: "native", platform: appInfo.platform, installer: u.state === "available", url: u.url || "" } : null;
       if (JSON.stringify(nu) !== JSON.stringify(appUpd)) { appUpd = nu; allWins().forEach(function (w) { renderSoon(w); syncAct(w); }); }
@@ -1622,9 +1683,7 @@
   function appUpdateNow() {
     acknowledgeUpdates();
     if (appUpd && appUpd.platform === "windows") {
-      return window.nadosNative.call("app.downloadUpdate").catch(function (e) {
-        if (window.TSU_DESK) TSU_DESK.alert({ title: L2("下载失败", "Download failed"), message: String(e.message || e) });
-      });
+      return windowsUpdateNow(appUpd);
     }
     if (appUpd && appUpd.platform === "linux") { var NL = window.nadosNative; if (appUpd.installer) return NL.call("openExternal", { url: appUpd.url }).catch(function () {}); return NL.call("app.restartToUpdate").catch(function () {}); }
     if (!appUpd || !UPD_DIR() || !LOC() || !LOC().exec || updFetch) return;
@@ -6271,7 +6330,7 @@ else:
   // ⚙ 菜单最后那一项（只有一项）：App 有新版、下好了（重启时界面也一起换上）→「重启以更新（v…）」；正在下载 →「正在下载更新…」；只有界面的新版 →「重新载入以更新（v…）」
   function updItem(mi) {
     var v = function (x) { return x ? "（v" + String(x).replace(/^v/, "") + "）" : ""; };
-    if (appUpd) return [{ sep: true }, mi((appUpd.installer ? L2("下载更新", "Download update") : "重启以更新") + v(appUpd.ver), "", function () { appUpdateNow(); }, { icon: MI.update, sym: "arrow.down.circle.fill" })];
+    if (appUpd) return [{ sep: true }, mi((appUpd.platform === "windows" ? (windowsScheduled ? "退出后更新" : "准备 Windows 更新") : appUpd.installer ? L2("下载更新", "Download update") : "重启以更新") + v(appUpd.ver), "", function () { appUpdateNow(); }, { icon: MI.update, sym: "arrow.down.circle.fill" })];
     if (remoteDl) return [{ sep: true }, mi("正在下载更新" + v(remoteDl) + "…", "", null, { icon: MI.update, sym: "arrow.down.circle", disabled: true })];
     if (updateReady) return [{ sep: true }, mi("重新载入以更新" + v(uiVer.next), "", function () { location.reload(); }, { icon: MI.update, sym: "arrow.down.circle.fill" })];
     return [];
@@ -6283,12 +6342,14 @@ else:
     if (!A0) { checkVersion(true); checkRemoteApp(true); return; }
     checkVersion(true);
     var slow = setTimeout(function () { A0({ title: "正在检查和下载更新…", message: "下载好后 ⚙ 菜单最下面会出现「重启以更新」。", icon: "none", buttons: [{ label: "好", role: "default" }] }); }, 1500);
-    Promise.all([checkDesktopUpdate(true) || checkRemoteApp(true), checkSite()]).then(function (rs) {
+    Promise.all([nativeInfo().then(()=>checkDesktopUpdate(true) || checkRemoteApp(true)), checkSite()]).then(function (rs) {
       var r = rs[0];
       clearTimeout(slow);
       redrawSettings();
       return readVer().then(function (nv) {
         if (updateReady) uiVer.next = nv || uiVer.next;
+        if (r?.state === "error" && appInfo?.platform === "windows") return A0({title:"检查 Windows 更新失败",message:r.error});
+        if (appUpd?.platform === "windows") return A0({title:"Windows 应用有更新 · " + appUpd.ver, buttons:[{label:"稍后",role:"cancel"},{label:"准备更新",run:appUpdateNow}]});
         if (appUpd && appUpd.installer) return A0({ title: L2("有新版本", "Update available") + v(appUpd.ver), buttons: [{ label: L2("稍后", "Later"), role: "cancel" }, { label: L2("下载安装包", "Download installer"), role: "default", run: appUpdateNow }] });
         if (appUpd) return A0({ title: "有新版本" + v(appUpd.ver) + "，已经下载好。", message: "重启以更新：标签页、会话都会接回去；旧版本留在「Application Support / Vibing Studio / previous」。", icon: "none", buttons: [{ label: "稍后", role: "cancel" }, { label: "重启以更新", role: "default", run: function () { appUpdateNow(); } }] });
         if (r && r.state === "error") return A0({ title: "检查更新没有成功。", message: r.error + "。稍后再试，或者到 GitHub 的发行版页面下载。", icon: "none", buttons: [{ label: "好", role: "default" }] });
@@ -6319,6 +6380,7 @@ else:
   }
   function updState(L2) {
     var vv = function (x) { return x ? " " + String(x).replace(/^v/, "") : ""; }, when = function (t) { return new Date(t).toLocaleTimeString(L2("zh-CN", "en-US"), { hour: "numeric", minute: "2-digit" }); };
+    if (appUpd?.platform === "windows") return {text:"Windows 应用有更新 · " + appUpd.ver,btn:"准备更新",act:"appUpdate"};
     if (appUpd && appUpd.installer) return { text: L2("有新版本", "Update available") + vv(appUpd.ver), btn: L2("下载安装包", "Download installer"), act: "appUpdate" };
     if (appUpd && !nagUpd()) return { text: L2("App 新版本" + vv(appUpd.ver) + " 已下载好：只改了随附的" + (appUpd.kind === "ui" ? "界面" : "小工具") + "，下次退出 App 时自动换上，不用专门重启", "App" + vv(appUpd.ver) + " is downloaded. It only changes bundled " + (appUpd.kind === "ui" ? "interface files" : "helpers") + ", so it’s applied the next time you quit — no restart needed"), btn: "现在重启", act: "appUpdate" };
     if (appUpd) return { text: L2("App 新版本" + vv(appUpd.ver) + " 已下载好，重启后换上（标签页、会话都会接回去）", "App" + vv(appUpd.ver) + " is downloaded; restart to update (tabs and sessions come back)"), btn: "重启以更新", act: "appUpdate" };
