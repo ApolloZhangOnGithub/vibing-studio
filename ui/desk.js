@@ -641,7 +641,7 @@
   function helpMenu() {
     return [
       item("快捷键", "", function () { if (window.TSU_APP && TSU_APP.help) TSU_APP.help(); }),
-      item("terminal-style-ui（GitHub）", "", function () { var u = "https://github.com/ApolloZhangOnGithub/terminal-style-ui"; if (window.TSU_SAFARI) TSU_SAFARI.open(u); else open(u, "_blank", "noopener"); }),
+      item("在 GitHub 查找 terminal-style-ui", "", function () { var u = "https://github.com/search?q=terminal-style-ui+in%3Aname&type=repositories"; if (window.TSU_SAFARI) TSU_SAFARI.open(u); else open(u, "_blank", "noopener"); }),
     ];
   }
   // 没有窗口在前台时同 macOS：前台是「访达」

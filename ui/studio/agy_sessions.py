@@ -4,8 +4,10 @@ import asyncio
 import difflib
 import gzip
 import hashlib
+import heapq
 import fcntl
 import os
+import select
 import signal
 import pty
 import shlex
@@ -281,6 +283,7 @@ def step_times(path):
     current = None
     times = {}
     durations = {}
+    errors = []
     context_limit = None
     try:
         with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=0.2)) as db:
@@ -297,6 +300,17 @@ def step_times(path):
                     pass
                 branch[idx] = stamp
             current = branch
+            for idx, payload in db.execute("SELECT idx, step_payload FROM steps WHERE step_type=17 ORDER BY idx"):
+                try:
+                    envelope = dict(wire_fields(dict(wire_fields(payload))[24]))
+                    detail = dict(wire_fields(envelope[3]))
+                    message = next((detail[k].decode() for k in (9, 2, 1) if detail.get(k)), "")
+                    if message:
+                        identifier = detail.get(6, b"").decode()
+                        errors.append({"type": "STUDIO_API_ERROR", "step_index": idx,
+                                       "content": message + (" · Error ID: " + identifier if identifier else "")})
+                except (KeyError, AttributeError, TypeError, ValueError, IndexError):
+                    continue
             for idx, kind, blob, payload in db.execute("SELECT idx, step_type, metadata, step_payload FROM steps WHERE step_type IN (14,15) AND status=3"):
                 # Field 1 is creation. Field 8 on a completed planner response is its end.
                 wanted = 1 if kind == 14 else 8
@@ -329,7 +343,7 @@ def step_times(path):
                     context_limit = field
     except (sqlite3.Error, KeyError, TypeError, ValueError, IndexError):
         pass
-    return times, durations, context_limit, current
+    return times, durations, context_limit, current, errors
 
 
 def log_revision(path):
@@ -341,7 +355,7 @@ def log_revision(path):
 
 
 def history(path, known_prefix=None, known_turns=None, known_last=None, known_source=None, *, owner_start=None):
-    times, durations, context_limit, current = step_times(path)
+    times, durations, context_limit, current, errors = step_times(path)
     events = []
     model = ""
     tools = deque()
@@ -360,14 +374,14 @@ def history(path, known_prefix=None, known_turns=None, known_last=None, known_so
     logs = (path, path.with_name("transcript_full.jsonl"))
     revisions = [log_revision(p) for p in logs]
     working = summary_working(path)
-    inputs = [current, working, revisions, times, durations, context_limit, owner_start, settings.get("model"), settings.get("mode")]
+    inputs = ["planner-steps-v3", errors, current, working, revisions, times, durations, context_limit, owner_start, settings.get("model"), settings.get("mode")]
     source = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
     if known_source == source:
         return {"unchanged": True, "source": source}
     owner_iso = datetime.fromtimestamp(owner_start / 1000, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
     final_at = 0
     context_tokens = None
-    for row in history_rows(path, current):
+    for row in heapq.merge(history_rows(path, current), errors, key=lambda r: r["step_index"]):
         if isinstance(row.get("input_tokens"), int):
             context_tokens = row["input_tokens"] + (row.get("cache_read_tokens") or 0)
         if row.get("model"):
@@ -391,16 +405,19 @@ def history(path, known_prefix=None, known_turns=None, known_last=None, known_so
             assignment = re.search(r"<SYSTEM_MESSAGE>\s*\[Message\] timestamp=\S+ sender=[0-9a-fA-F-]{36} priority=\S+ content=(.*?)\s*</SYSTEM_MESSAGE>\s*$", text, re.S)
             if assignment:
                 kind, text = "USER_INPUT", assignment[1]
-        if kind == "USER_INPUT":
+        if kind == "STUDIO_API_ERROR":
+            events.append(dict(role="system_error", text=text))
+        elif kind == "USER_INPUT":
             tools.clear()
-            events.append(dict(role="user_message_chunk", text=user_text(text), start_ms=times.get(row.get("step_index")), created_at=row.get("created_at")))
+            events.append(dict(role="user_message_chunk", step=row.get("step_index"), text=user_text(text), start_ms=times.get(row.get("step_index")), created_at=row.get("created_at")))
         elif kind == "PLANNER_RESPONSE":
             thinking = row.get("thinking")
             seconds = durations.get(row.get("step_index"))
             if thinking or seconds:
-                events.append(dict(role="thinking", text=thinking or "", seconds=seconds))
+                events.append(dict(role="thinking", step=row.get("step_index"), text=thinking or "", seconds=seconds))
             if text:
                 events.append(dict(role="agent_message_chunk", step=row.get("step_index"), text=text, end_ms=times.get(row.get("step_index"))))
+            spawn_group = None
             for call in row.get("tool_calls", []):
                 args = call.get("args") or {}
                 action = call.get("name") or "tool"
@@ -459,7 +476,13 @@ def history(path, known_prefix=None, known_turns=None, known_last=None, known_so
                     tool["schedule"] = schedule
                 if action == "run_command" and isinstance(args.get("toolSummary"), str):
                     tool["commandSummary"] = args["toolSummary"].strip()
-                events.append(tool)
+                if action == "invoke_subagent":
+                    if spawn_group is None:
+                        spawn_group = dict(tool, children=[])
+                        events.append(spawn_group)
+                    spawn_group["children"].append(tool)
+                else:
+                    events.append(tool)
                 tools.append(tool)
         elif kind == "GENERIC" and tools:
             tool = tools.popleft()
@@ -489,12 +512,45 @@ def history(path, known_prefix=None, known_turns=None, known_last=None, known_so
                     target["endedAt"] = completed[1] if completed else row.get("created_at")
                     target["status"] = "cancelled" if cancelled else states[status[1]]
             tool.update(status="failed" if row.get("error") else "completed", output=text, error=row.get("error"))
+            if tool["action"] == "ask_question" and not row.get("error"):
+                answers = re.findall(r"^A\d+: ([\s\S]*?)(?=^A\d+: |\Z)", text, re.M)
+                answers = list(dict.fromkeys(answer.strip() for answer in answers if answer.strip()))
+                if answers:
+                    completed = re.search(r"^Completed At: (\S+)", text, re.M)
+                    events.append(dict(role="user_message_chunk", step=row["step_index"],
+                                       text="\n".join(answers),
+                                       created_at=completed[1] if completed else row.get("created_at")))
     # A conditional one-shot can end silently when its watched task finishes.
     for timer in background.values():
         if timer.get("once") and timer["status"] == "running":
             watched = background.get(timer.get("condition"))
             if watched and watched["status"] in ("done", "cancelled", "error"):
                 timer.update(status="cancelled", endedAt=watched.get("endedAt"))
+    for event in events:
+        if event.get("action") != "invoke_subagent":
+            continue
+        children = []
+        for call in event["children"]:
+            args = call["taskArgs"]
+            prompt = args.get("Prompt") or ""
+            if isinstance(prompt, str) and prompt.startswith('"'):
+                try:
+                    decoded = json.loads(prompt)
+                    if isinstance(decoded, str):
+                        prompt = decoded
+                except ValueError:
+                    pass
+            title = args.get("Role") or args.get("toolSummary") or args.get("TypeName") or "Subagent"
+            if isinstance(title, str) and title.startswith('"'):
+                try:
+                    title = json.loads(title)
+                except ValueError:
+                    pass
+            children.append(dict(title=str(title).strip().split("\n", 1)[0], prompt=prompt, status=call.get("status", "running"), error=call.get("error")))
+        event["children"] = children
+        event.pop("taskArgs", None)
+        states = {child["status"] for child in children}
+        event["status"] = "running" if "running" in states else "failed" if "failed" in states else "completed"
     hashes = []
     starts = []
     for index, event in enumerate(events):
@@ -787,13 +843,15 @@ def apply_rewind(sid, index, key, conversation_only):
     return {"text": rows[0]["text"]}
 
 
-def send_message(sid, message, model=None, configure=False, slash_command=False):
+def send_message(sid, message, model=None, configure=False, slash_command=False, *, peer=False):
     if not message.strip() and not (configure and model):
         sys.exit("消息为空")
     marker_path = connection_for_send(sid)
     if configure and active_since(sid) and marker_path.read_text().splitlines()[1:] != ["acp", agy_acp.OWNER_VERSION]:
         sys.exit("当前回合使用旧版连接，结束后可切换模型")
     request = {"message": message, "model": model, "configure": configure}
+    if peer:
+        request["peer"] = True
     if slash_command and message.strip() == "/rewind":
         return send_terminal(sid, "/rewind", slash_command=True)
     result = agy_acp.exchange(marker_path, request)
@@ -956,6 +1014,44 @@ end run"""
     return {"sent": True}
 
 
+def watch_planner(sid):
+    path = session_transcript(sid)
+    if not path:
+        return
+    database = path.parents[4] / "conversations" / (sid + ".db")
+    with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db, closing(select.kqueue()) as queue:
+        # Keep the connection open so SQLite retains the WAL while subscribed.
+        db.execute("SELECT idx FROM steps LIMIT 1").fetchone()
+        with open(str(database) + "-wal", "rb") as wal:
+            event = select.kevent(wal, filter=select.KQ_FILTER_VNODE,
+                                  flags=select.KQ_EV_ADD | select.KQ_EV_CLEAR,
+                                  fflags=select.KQ_NOTE_WRITE | select.KQ_NOTE_DELETE | select.KQ_NOTE_RENAME)
+            queue.control([event], 0, 0)
+            previous = None
+            while True:
+                row = db.execute("SELECT idx,step_type,status,step_payload FROM steps ORDER BY idx DESC LIMIT 1").fetchone()
+                frame = {}
+                if row and row[1] == 15 and (row[2] != 3 or previous and previous.get("step") == row[0]):
+                    payload = dict(wire_fields(row[3] or b"")).get(20, b"")
+                    planner = dict(wire_fields(payload))
+                    user_step = db.execute("SELECT max(idx) FROM steps WHERE step_type=14 AND idx<?", (row[0],)).fetchone()[0]
+                    frame = {"step": row[0], "userStep": user_step, "done": row[2] == 3, "thought": planner.get(3, b"").decode(),
+                             "answer": planner.get(1, b"").decode()}
+                if frame != previous:
+                    update = dict(frame)
+                    for field in ("thought", "answer"):
+                        if field not in frame:
+                            continue
+                        old = (previous or {}).get(field, "") if previous and previous.get("step") == frame["step"] else ""
+                        if frame[field].startswith(old):
+                            update[field + "Delta"] = update.pop(field)[len(old):]
+                    print(json.dumps(update, ensure_ascii=False), flush=True)
+                    previous = frame
+                change = queue.control(None, 1)[0]
+                if change.fflags & (select.KQ_NOTE_DELETE | select.KQ_NOTE_RENAME):
+                    return
+
+
 def screen_status(sid):
     tty = terminal_sessions().get(sid)
     if not tty or not re.fullmatch(r"ttys[0-9]+", tty):
@@ -1040,11 +1136,9 @@ def terminal_screen(tty):
         if busy or spinner:
             status = re.sub(r"(?i)\b\d+\s+(?:lines?|turns?)\b", "", spinner)
             status = re.sub(r"\s*[·•|,]\s*(?=[·•|,)]|$)", "", status).strip()
-            preview = [] if spinner else [line for line in recent[-4:] if not line.startswith(("└ Tip:", ">"))]
         else:
             status = ""
-            preview = []
-        return {"tasks": tasks, "working": bool(busy or spinner), "status": status, "footer": footer.group().strip(), "preview": preview}
+        return {"tasks": tasks, "working": bool(busy or spinner), "status": status, "footer": footer.group().strip()}
     return {}
 
 
@@ -1066,6 +1160,7 @@ def main():
     parser.add_argument("--screen", type=UUID)
     parser.add_argument("--send", type=UUID)
     parser.add_argument("--send-iterm", type=UUID)
+    parser.add_argument("--watch-planner", type=UUID)
     parser.add_argument("--models", action="store_true")
     parser.add_argument("--weekly", action="store_true")
     parser.add_argument("--configure", type=UUID)
@@ -1093,6 +1188,9 @@ def main():
         return {}
     if args.weekly:
         return weekly_quota()
+    if args.watch_planner:
+        watch_planner(str(args.watch_planner))
+        return {}
     if args.models:
         output = subprocess.check_output(["agy", "models"], text=True, timeout=30)
         return [dict(id=key, name=name) for row in output.splitlines() if "\t" in row

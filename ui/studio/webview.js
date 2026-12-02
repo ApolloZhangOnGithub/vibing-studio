@@ -9,8 +9,10 @@
   if (!S || !S.pages) return;
   var esc = function (s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); };
   var cmds = [];
+  var paneCutouts = false;
+  function readInfo(i) { cmds = i?.commands || []; paneCutouts = i?.paneCutouts === true; }
   var native = function () { return !!N && cmds.indexOf("web.open") >= 0; };
-  if (N) N.call("info").then(function (i) { cmds = (i && i.commands) || []; }).catch(function () {});
+  if (N) N.call("info").then(readInfo).catch(function () {});
   var views = {}; // id → V
   var seq = 0;
   const ownerKey = "studio-native-web-panes";
@@ -47,14 +49,21 @@
   function place(V) {
     if (!native() || !V.host || views[V.id] !== V) return;
     var r = V.box ? V.box.getBoundingClientRect() : null, vis = !!(r && V.box.isConnected && r.width > 0 && r.height > 0 && V.shown() && (!V.want || V.want()) && !covered(r, V.box) && V.box.offsetParent && !(window.TSU_MACOS && TSU_MACOS.covers && TSU_MACOS.covers(V.box, r))); // macOS 风格：被别的窗口、程序坞盖住也藏
-    const preview = vis && !V.frameCmd && document.querySelector(".tov-hover, .tov-live-hover");
-    const q = preview && !preview.contains(V.box) && preview.getBoundingClientRect();
-    const cut = q && q.left < r.right && q.right > r.left && q.top < r.bottom && q.bottom > r.top
-      ? [q.left, q.top, q.width, q.height] : [];
-    var k = r ? [cut.join(":"), Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height), vis].join(",") : "";
+    const cuts = [];
+    if (vis) {
+      for (const popup of document.querySelectorAll(".tov-hover, .tov-live-hover, .tov-hover-name, .vs-path-hint, .st-imgpeek.on")) {
+        if (popup.contains(V.box)) continue;
+        const q = popup.getBoundingClientRect();
+        if (q.width && q.height && q.left < r.right && q.right > r.left && q.top < r.bottom && q.bottom > r.top && getComputedStyle(popup).visibility !== "hidden") {
+          if (!paneCutouts || V.frameCmd) { vis = false; break; }
+          cuts.push([q.left, q.top, q.width, q.height]);
+        }
+      }
+    }
+    var k = r ? [cuts.join(":"), r.left, r.top, r.width, r.height, vis].join(",") : "";
     if (k === V.lastFrame) return;
     V.lastFrame = k;
-    N.call(V.frameCmd || "web.frame", { id: V.id, x: r ? r.left : 0, y: r ? r.top : 0, w: r ? r.width : 0, h: r ? r.height : 0, visible: vis, cut }).catch(function () {});
+    N.call(V.frameCmd || "web.frame", { id: V.id, x: r ? r.left : 0, y: r ? r.top : 0, w: r ? r.width : 0, h: r ? r.height : 0, visible: vis, cuts }).catch(function () {});
   }
   // 页面上盖着的东西（菜单、命令面板、浮层、快速查看、设置的浮动窗口）和这一块重叠：原生的先藏起来
   var OVER = ".st-menu, .st-pop, .st-palette, .st-float, .st-modal, .xp-ql, .gv-pop, .ts-sug:not([hidden]), .drag-ghost:not([hidden]), .ov-wrap, .st-pv-drop, .ca-dlgdim"; // .st-modal：模态层盖住整个窗口——原生的网页都藏
@@ -166,7 +175,7 @@
         host.addEventListener("click", function (e) { var b = e.target.closest("[data-act]"); if (b && b.dataset.act === "reload") nav(V, "reload"); });
         // 原生的：开一个（第一次 render 时原生那边的命令表可能还没回来：等一下）
         var start = function () { if (native()) { N.call("web.open", { id: V.id, url: arg ? normalize(arg) : "" }).then(function () { place(V); }).catch(function () {}); } else if (arg) { var f = host.querySelector("iframe"); if (f) f.src = normalize(arg); } };
-        if (N && !cmds.length) N.call("info").then(function (i) { cmds = (i && i.commands) || []; if (!host.querySelector("iframe") && !native()) host.querySelector(".wb-box").insertAdjacentHTML("afterbegin", '<iframe class="wb-frame" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads"></iframe>'); start(); }).catch(start);
+        if (N && !cmds.length) N.call("info").then(function (i) { readInfo(i); if (!host.querySelector("iframe") && !native()) host.querySelector(".wb-box").insertAdjacentHTML("afterbegin", '<iframe class="wb-frame" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads"></iframe>'); start(); }).catch(start);
         else start();
       }
       var blank = host.querySelector(".wb-blank");
@@ -205,7 +214,7 @@
     covered: covered,
     // 别的页面也在一块地方叠一个原生的网页视图（文件：PDF、Office 的快速查看预览、很大的图片——原生直接读文件，不经过页面，几百 MB 也不卡）：
     //   位置跟着那一块、被菜单 / 浮层盖住时藏起来、那一块没了（标签页关了）就关掉释放，都同上。shown()：现在该不该露出来。没有原生 → null
-    localVideo: () => !N?.remote && cmds.includes("video.snapshot"),
+    localVideo: () => paneCutouts && !N?.remote && cmds.includes("video.snapshot"),
     overlay: function (box, url, shown, videoPath) {
       if (!native()) return null;
       var id = "wo" + (++seq).toString(36) + Date.now().toString(36), V = { id: id, host: box, box: box, lastFrame: "", arg: url };

@@ -2666,14 +2666,14 @@
     return (r.tasks || []).filter(function (x) { return x.kind === "agent" && x.id !== t.id && !(t.toolUseId && x.toolUseId === t.toolUseId) && !up[x.id]; });
   }
   // 进去看一个子 agent（t：主会话 rt.tasks 里的那一条；prt：主会话）：开一个标签页，标题是它的说明（「↳ 说明」），已经开着就跳过去
-  function openSub(t, prt, tw) {
+  function openSub(t, prt, tw, source) {
     if (!t || !t.id || !t.transcript) return null;
     var sid = "sub-" + t.id, name = t.desc || t.type || t.id;
     var x = { path: t.transcript, title: "↳ " + name, agentName: name, cwd: (prt && prt.info && prt.info.cwd) || "", parent: prt ? prt.sid : "", sub: true, custom: true };
     subKeep(sid, x);
     ensure(sid, x);
     tw = tw || (window.TSU_TERM && TSU_TERM.front ? TSU_TERM.front() : null);
-    return tw && tw.side && tw.side.viewCC ? tw.side.viewCC(sid, x) : null;
+    return tw && tw.side && tw.side.viewCC ? tw.side.viewCC(sid, x, source) : null;
   }
   // 每段会话选的模型（记在这台设备上：刷新后下一句还用它）
   var modelMap = function () { try { return JSON.parse(localStorage.getItem("tsu-cc-model") || "{}") || {}; } catch (e) { return {}; } };

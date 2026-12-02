@@ -113,7 +113,7 @@
   //   | "…/<名字>.agent/sessions" | "…/memory/…" | "…/home/…"（它的文件）；老的 "<agent id>/…" 也认
   var store = function (k, d) { try { var v = JSON.parse(localStorage.getItem(k)); return v && typeof v === "object" ? v : d; } catch (e) { return d; } };
   var XV = { view: localStorage.getItem("st-xp-view") || "grid", pane: localStorage.getItem("st-xp-pane") !== "0", hidden: localStorage.getItem("st-xp-hidden") === "1",
-    more: localStorage.getItem("st-xp-more") === "1", fold: store("st-xp-side", {}), sidew: +localStorage.getItem("st-xp-sidew") || 0, panew: +localStorage.getItem("st-xp-panew") || 0 }; // sidew / panew：左边一栏、预览栏拖过的宽度（0：默认）
+    sidebarCollapsed: localStorage.getItem("st-xp-sidebar-collapsed") === "1", more: localStorage.getItem("st-xp-more") === "1", fold: store("st-xp-side", {}), sidew: +localStorage.getItem("st-xp-sidew") || 0, panew: +localStorage.getItem("st-xp-panew") || 0 }; // sidew / panew：左边一栏、预览栏拖过的宽度（0：默认）
   var en = function () { return !!(window.TSU_I18N && TSU_I18N.lang && TSU_I18N.lang() === "en"); };
   var tr = function (zh, e) { return en() ? e : zh; };
   if (window.TSU_I18N && TSU_I18N.onChange) TSU_I18N.onChange(function () { redrawAll(); });
@@ -571,7 +571,10 @@
     var foot = showFinderSideSwitcher && LOC() ? '<div class="xs-foot"><div class="xs-seg st-seg" data-seg-key="finder-side" role="tablist">' + [["files", FINDER_ICON, tr("文件", "Files"), "File Finder"], ["agents", AGENTS_ICON, "Agent", "Agent Finder"]].map(function (x) {
       return '<button data-fside="' + x[0] + '" role="tab" title="' + x[3] + '"' + (side === x[0] ? ' class="on" aria-selected="true"' : "") + ">" + x[1] + "<span>" + esc(x[2]) + "</span></button>";
     }).join("") + "</div></div>" : ""; // 没有这台 Mac 的文件（网页里）：只有 Agent 这一边，不用切换
-    var nav = function (inner) { return '<nav class="xs" tabindex="-1"><div class="xs-scroll">' + inner + "</div>" + foot + "</nav>"; };
+    var nav = function (inner) {
+      var label = XV.sidebarCollapsed ? tr("展开边栏", "Show Sidebar") : tr("折叠边栏", "Hide Sidebar");
+      return '<nav class="xs' + (XV.sidebarCollapsed ? ' xs-collapsed' : '') + '" tabindex="-1"><button type="button" class="xs-toggle" aria-expanded="' + !XV.sidebarCollapsed + '" aria-label="' + label + '" title="' + label + '">' + S.menuIcons().sideL + '</button><div class="xs-scroll">' + inner + '</div>' + foot + '</nav>';
+    };
     if (!w.fs) { // Agent Finder：同访达的「位置」——几个卷（Paimon Code）、Claude Code、Codex（连接器开着的）；置顶的 agent 放上面
       var curVol = w.a ? A.volOf(w.a.id) : w.vol || "";
       var vols = (pmVols() && A.volumes ? A.volumes() : []).map(function (v) {
@@ -931,7 +934,7 @@
     if (onI >= 0 && onI < first) first = onI; // 窄得只放得下一栏：选中的在前一栏里（文件夹本身）时，露出的是它那一栏
     cols.scrollLeft = first * cw;
   }
-  function toolH(host) { var xp = host.querySelector(".xp"), tb = host.querySelector(".xp-tool"); if (xp && tb && tb.offsetHeight) xp.style.setProperty("--xp-toolh", tb.offsetHeight + "px"); }
+  function toolH(host) { var xp = host.querySelector(".xp"), tb = host.querySelector(".xp-tool"); var height = tb && tb.getBoundingClientRect().height; if (xp && height) xp.style.setProperty("--xp-toolh", height + "px"); }
   function fitMinis(host) {
     host.querySelectorAll(".xp-mini").forEach(function (m) {
       var w = m.clientWidth;
@@ -1306,7 +1309,7 @@
         '<div class="xp-title">' + esc(w.root ? tr("最近", "Recents") : titleOf(w)) + "</div><span class=\"xp-grow\"></span>" +
         (false ? '<div class="xp-seg">' + [["all", "全部"], ["running", "运行中"], ["archived", "已归档"]].map(function (x) { return '<button data-filter="' + x[0] + '"' + ((V.filter || "all") === x[0] ? ' class="on"' : "") + ">" + x[1] + "</button>"; }).join("") + "</div>" : "") +
         '<div class="xp-seg st-seg" data-seg-key="xp-view">' + VIEWS.map(function (x) { return '<button data-view="' + x[0] + '" title="' + esc(tr(x[1], x[2])) + " (⌘" + x[4] + ')"' + (view === x[0] ? ' class="on"' : "") + ">" + x[3] + "</button>"; }).join("") + "</div>" +
-        '<button class="xp-tb' + (XV.pane ? " on" : "") + '" data-act="pane" title="' + esc(tr("预览", "Preview")) + '"><svg viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M10 3v10"/></svg></button>' +
+        '<button class="xp-tb' + (XV.pane ? " on" : "") + '" data-act="pane" title="' + esc(tr("预览", "Preview")) + '">' + S.icons.preview + '</button>' +
         '<input class="xp-q" type="search" placeholder="搜索" spellcheck="false" autocomplete="off" value="' + esc(V.q || "") + '"></div>';
       var body;
       if (view === "columns") body = columnsHtml(w, V, list); // 分栏：空的、正在读的、出错的都在最后一栏里说，不换看法（Agent Finder 也有）
@@ -1863,6 +1866,13 @@
         window.addEventListener("pointermove", mv, true); window.addEventListener("pointerup", upF, true);
       }, true);
       host.addEventListener("click", function (e) {
+        if (e.target.closest(".xs-toggle")) {
+          XV.sidebarCollapsed = !XV.sidebarCollapsed;
+          localStorage.setItem("st-xp-sidebar-collapsed", XV.sidebarCollapsed ? "1" : "0");
+          redrawAll();
+          host.querySelector(".xs-toggle").focus({ preventScroll: true });
+          return;
+        }
         var sh = e.target.closest(".xp-thc[data-sort]");
         if (sh && !e.target.closest(".xp-colgrip") && sh.textContent.trim()) { var st = XV.sort || { k: "name", d: 1 }; XV.sort = st.k === sh.dataset.sort ? { k: st.k, d: -st.d } : { k: sh.dataset.sort, d: sh.dataset.sort === "time" || sh.dataset.sort === "size" ? -1 : 1 }; localStorage.setItem("st-xp-sort", JSON.stringify(XV.sort)); V.sel = -1; return redrawAll(); }
         var cc = e.target.closest(".xp-crow[data-cin]");

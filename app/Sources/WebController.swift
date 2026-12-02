@@ -171,11 +171,10 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownl
         let cookie = jar.map { $0.name + "=" + $0.value }.joined(separator: "; ")
         if !jar.isEmpty { req.setValue(cookie, forHTTPHeaderField: "Cookie") }
         req.setValue("text/html", forHTTPHeaderField: "Accept")
-        // 界面来源是 auto（默认）、用的不是 App 带的那份：同时问一下网站上的界面是第几版——本机那份比它旧（iCloud 没同步过来、以前装的一份）就用网站上的，
-        //   不再一直停在旧的那一版（别的 Mac 上以前就是这样：一直是几天前的界面，也不提示更新）
+        // 自动模式下并行取网站构建号，防止首次启动的安装包被较旧的网站界面覆盖。
         let join = VerJoin()
         var verReq: URLRequest? = nil
-        if LocalUI.source == "auto" && !LocalUI.bundledOnly, var vc = URLComponents(url: page, resolvingAgainstBaseURL: false) {
+        if LocalUI.source == "auto", var vc = URLComponents(url: page, resolvingAgainstBaseURL: false) {
           vc.path = "/version.json"; vc.query = nil; vc.fragment = nil
           if let vu = vc.url {
             var vr = URLRequest(url: vu, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 5)
@@ -198,11 +197,10 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownl
             MainActor.assumeIsolated {
               if let inj {
                 UserDefaults.standard.set(inj, forKey: key)
-                if LocalUI.bundledOnly { self.trace("online, bundled UI only: load the site (latest UI)"); self.bypassOnce = true; self.webView.load(URLRequest(url: page)); return } // 别的 Mac：界面跟网站走，不停在打包时的那一版
                 if LocalUI.source == "site" { self.trace("ui source: site"); self.bypassOnce = true; self.webView.load(URLRequest(url: page)); return }
                 let go = {
                   let lb = LocalUI.localBuild(), sb = join.site ?? 0
-                  if wantVer && sb > lb { self.trace("local UI build \(lb) is older than the site's \(sb): load the site"); self.bypassOnce = true; self.webView.load(URLRequest(url: page)); return }
+                  if wantVer && (sb > lb || (sb > 0 && sb == lb && LocalUI.bundledOnly)) { self.trace("load site UI build \(sb), local build \(lb)"); self.bypassOnce = true; self.webView.load(URLRequest(url: page)); return }
                   self.showLocal(page, inj)
                 }
                 if wantVer && join.site == nil { join.go = go } else { go() } // 网站的版本号还没回来：等它（最多 5 秒）
@@ -298,7 +296,7 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownl
   }
 
   func windowDidBecomeKey(_ notification: Notification) { emitActive(); menus.reapply() } // 菜单栏跟着前面那个窗口
-  func windowWillClose(_ notification: Notification) { bridge.rdp?.closeAll(); if winId > 1 { (NSApp.delegate as? AppDelegate)?.closed(self) } } // 关窗口：这个窗口里的远程桌面都断开
+  func windowWillClose(_ notification: Notification) { bridge.local?.dockTerminals(); bridge.rdp?.closeAll(); if winId > 1 { (NSApp.delegate as? AppDelegate)?.closed(self) } } // 关窗口：这个窗口里的远程桌面都断开
   func windowDidResignKey(_ notification: Notification) { emitActive() }
   func windowDidEnterFullScreen(_ notification: Notification) { emit("fullscreen", ["on": true, "inset": 0]) }
   func windowDidExitFullScreen(_ notification: Notification) { emit("fullscreen", ["on": false, "inset": buttonsInset]) }

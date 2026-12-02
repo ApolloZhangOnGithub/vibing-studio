@@ -175,7 +175,7 @@
       S.openFile(tw, path);
       if (dup && dup !== tw.ws.active && !(dup.program && dup.program.pty)) tw.ws.closePane(dup);
     }
-    function revealFinder(path) { sh("open -R " + shq(path)).catch(function () {}); }
+    function revealFinder(path) { if (N && N.platform === "windows") return N.call("fs.reveal", { path: path }).catch(function (e) { window.alert(e.message); }); sh("open -R " + shq(path)).catch(function () {}); }
     function inTerminal(tw, dir) { if (S.panelOpen && !S.panelOpen() && S.togglePanel) S.togglePanel(tw, true); if (S.newTerm) S.newTerm(tw, null, dir); }
 
     // ---- 新建、重命名：树里就地出一个输入框（同 VS Code）；回车定、Esc 算了、点别处也定 ----
@@ -205,9 +205,14 @@
         if (edit !== e) return;
         if (yes) { e.err = en() ? "A file or folder \u201c" + v0 + "\u201d already exists at this location. Please choose a different name." : "此位置已存在文件或文件夹「" + v0 + "」。请选择其他名称。"; return repaintAll(); }
         edit = null;
-        var job = e.kind === "newFolder" ? sh("mkdir -p " + shq(target))
+        var job;
+        if (N && N.platform === "windows") {
+          job = N.call(e.kind === "rename" ? "fs.rename" : e.kind === "newFolder" ? "fs.mkdir" : "fs.create", {path: target, from: e.path});
+        } else {
+          job = e.kind === "newFolder" ? sh("mkdir -p " + shq(target))
           : e.kind === "newFile" ? (v0.indexOf("/") >= 0 ? sh("mkdir -p " + shq(dirOf(target))) : Promise.resolve()).then(function () { return L.write(target, ""); })
           : sh("mv -n " + shq(e.path) + " " + shq(target));
+        }
         job.then(function () {
           if (e.kind === "rename") {
             Object.keys(st.open).forEach(function (k) { if (under(k, e.path)) { st.open[target + k.slice(e.path.length)] = st.open[k]; delete st.open[k]; } });
@@ -228,7 +233,7 @@
     function trashIt(r) {
       if (!r || r.root) return;
       if (!confirm(en() ? "Are you sure you want to move \u201c" + r.name + "\u201d to the Trash?\nYou can restore this " + (r.dir ? "folder" : "file") + " from the Trash." : "确定要将「" + r.name + "」移到废纸篓吗？\n可以从废纸篓中恢复此" + (r.dir ? "文件夹" : "文件") + "。")) return;
-      sh("/usr/bin/trash " + shq(r.path)).then(function () {
+      (N && N.platform === "windows" ? N.call("fs.trash", {path: r.path}) : sh("/usr/bin/trash " + shq(r.path))).then(function () {
         if (st.sel === r.path) st.sel = dirOf(r.path);
         delete st.open[r.path];
         save();

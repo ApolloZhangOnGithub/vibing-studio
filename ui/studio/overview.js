@@ -192,7 +192,7 @@
   function dismissTabPreview() {
     stopPreviewUpdates?.();
     stopPreviewUpdates = null;
-    hoverPane?.classList.remove("tov-live-hover");
+    hoverPane?.classList.remove("tov-live-hover", "tov-captioned");
     hoverPane?.style.removeProperty("--tov-transform");
     hoverPane = null;
     hoverName?.remove();
@@ -208,16 +208,6 @@
     hoverTab = tab;
     const P = tab._p, pane = P.el, group = pane.parentElement;
     const rect = tab.getBoundingClientRect();
-    let captionHeight = 0;
-    if (P.tabPinned) {
-      hoverName = document.createElement("div");
-      hoverName.className = "tov-hover-name";
-      hoverName.textContent = titleOf(P);
-      hoverName.style.top = rect.bottom + 4 + "px";
-      document.body.append(hoverName);
-      hoverName.style.left = Math.max(4, Math.min(rect.left, innerWidth - hoverName.offsetWidth - 4)) + "px";
-      captionHeight = hoverName.offsetHeight + 2;
-    }
     const width = pane.clientWidth, height = pane.clientHeight;
     if (!group || !width || !height) return;
     const area = group.getBoundingClientRect();
@@ -225,8 +215,23 @@
     const scale = Math.min(1, available / width, Math.min(340, innerHeight * 0.42) / height) * Math.SQRT1_2;
 
     const left = Math.max(4, Math.min(rect.left, innerWidth - width * scale - 4));
-    const top = captionHeight ? rect.bottom + 4 + captionHeight : rect.bottom <= area.top + 2 ? area.top + 4 :
+    let top = rect.bottom <= area.top + 2 ? area.top + 4 :
       Math.max(area.top, Math.min(rect.bottom + 4, area.bottom - height * scale - 4));
+    if (P.tabPinned) {
+      hoverName = document.createElement("div");
+      hoverName.className = "tov-hover-name";
+      hoverName.textContent = titleOf(P);
+      hoverName.style.width = width * scale + "px";
+      hoverName.style.visibility = "hidden";
+      document.body.append(hoverName);
+      top = Math.max(4, Math.min(top, innerHeight - height * scale - hoverName.offsetHeight - 6));
+    }
+    function attachCaption(preview) {
+      if (!hoverName) return;
+      preview.classList.add("tov-captioned");
+      const bounds = preview.getBoundingClientRect();
+      Object.assign(hoverName.style, {left: bounds.left + "px", top: bounds.bottom + "px", width: bounds.width + "px", visibility: "visible"});
+    }
     const fileBody = nativeFileBody(P);
     if (!fileBody && pane.classList.contains("tpoff") && P.program?.page !== "web") {
       hoverPane = pane;
@@ -248,6 +253,7 @@
       const unsubscribe = rt?.on?.(schedule);
       stopPreviewUpdates = () => { cancelAnimationFrame(frame); unsubscribe?.(); };
       pane.classList.add("tov-live-hover");
+      attachCaption(pane);
       schedule();
       return;
     }
@@ -255,7 +261,10 @@
     card.className = "tov-hover";
     card.setAttribute("inert", "");
     Object.assign(card.style, {width:width * scale + "px", height:height * scale + "px", left:left + "px", top:top + "px"});
-    const mount = () => (pane.closest(".termwin") || document.body).append(card);
+    const mount = () => {
+      (pane.closest(".termwin") || document.body).append(card);
+      attachCaption(card);
+    };
     const setImage = url => {
       if (!url || hoverCard !== card) return false;
       const img = new Image();

@@ -53,6 +53,7 @@
     "固定标签页": "Pin Tab", "取消固定标签页": "Unpin Tab", "关闭其他": "Close Others", "关闭此组": "Close Group", "新建标签页 (⌥⌘T)": "New Tab (⌥⌘T)", "＋ 新建面板": "＋ New Pane", "终端外观": "Terminal Appearance",
     "终端输入": "Terminal input", "拖动以移动面板（或按住 ⌥⌘ 拖动面板任意位置）": "Drag the pane (or hold ⌥⌘ and drag anywhere in it)",
     "移到编辑区": "Move into Editor Area", "还原": "Restore", "放大": "Zoom In", "缩小": "Zoom Out", "实际大小": "Actual Size",
+    "预览网页": "Preview webpage", "查看源码": "View source",
     "关闭 (Esc)": "Close (Esc)", "保存 (⌘S)": "Save (⌘S)", "保存 ⌘S": "Save ⌘S", "在访达中显示": "Reveal in Finder", "读取中…": "Loading…",
     "二进制文件，无法预览": "Binary file, can't be previewed", "（空文件）": "(Empty file)", "无法保存": "Couldn't Save",
     "文件已在外部被修改": "The File Changed on Disk", "覆盖": "Overwrite",
@@ -271,6 +272,7 @@
     [/^(.+)（在此应用风格下不可用）$/, function (m) { return (WORDS.get(m[1]) || m[1]) + " — Not Available in This Application Style"; }],
     [/^(.+)（暂停开发）$/, function (m) { return (WORDS.get(m[1]) || m[1]) + " (Development Paused)"; }],
     [/^任务 · (\d+) 完成 · (\d+) 进行中 · (\d+) 待办$/, function (m) { return "Tasks · " + m[1] + " done · " + m[2] + " in progress · " + m[3] + " open"; }],
+    [/^子 Agent · (\d+) 运行中 · (\d+) 已结束 · (\d+) 状态未知$/, "Subagents · $1 running · $2 finished · $3 unknown"],
     [/^(后台任务|子 Agent)( · (\d+) 运行中)? · (\d+) 已结束$/, function (m) { return (m[1] === "后台任务" ? "Background tasks" : "Subagents") + (m[3] ? " · " + m[3] + " running" : "") + " · " + m[4] + " finished"; }],
     [/^(\d+) 个已结束$/, function (m) { return m[1] + " finished"; }],
     [/^正在运行 · (\d+)$/, "Running · $1"],
@@ -682,7 +684,7 @@
   // 对话里显示什么（··· 菜单、设置 › 对话）：工具按类，每类一个档位
   words({"读取与搜索": "Read & Search", "命令": "Commands", "文件更改": "File Changes", "网页": "Web", "子 Agent": "Subagents", "任务清单": "Task List", "其他工具": "Other Tools",
     "完整结果": "Full Result", "结果预览": "Result Preview", "仅调用": "Call Only", "完整": "Full", "预览": "Preview", "前几行": "First Lines", "一行": "One Line", "展开": "Expanded", "隐藏": "Hidden",
-    "工具": "Tools", "系统": "System", "你用 ! 运行的命令": "Commands You Run with !", "合并连续的读取与搜索": "Combine Consecutive Reads & Searches", "出错的结果总是完整显示": "Always Show Failed Results in Full",
+    "工具": "Tools", "系统": "System", "你用 ! 运行的命令": "Commands You Run with !", "合并连续的工具调用": "Group Consecutive Tool Calls", "出错的结果总是完整显示": "Always Show Failed Results in Full",
     "工具（调用与结果）": "Tools (Calls & Results)", "对话": "Conversation", "位置": "Placement", "正在读取与搜索": "Reading & searching", "显示方式与内容": "Display & Content",
     "系统错误": "System Errors", "运行状态行": "Working Status", "简洁": "Brief", "Agent 的回答": "The agent's answers", "等待重试 · ": "Waiting to retry · ",
     "时间戳": "Timestamps", "悬停时显示": "On Hover", "始终显示": "Always", "跟随编辑区": "Follow Editor",
@@ -698,7 +700,7 @@
     "Read、Glob、Grep、LS": "Read, Glob, Grep, LS", "Bash、后台命令的输出": "Bash, background command output", "Edit、Write 的改动": "Edit and Write changes", "网页搜索、网页抓取": "Web search and fetch",
     "子 Agent、给别的 Agent 发消息": "Subagents, messages to other agents", "TodoWrite 与任务": "TodoWrite and tasks", "MCP 与其他工具": "MCP and other tools",
     "你发送的消息和斜杠命令": "Your messages and / commands", "Agent 的回答和出错信息": "The agent's answers and errors", "在输入框中以 ! 开头运行的命令": "Commands you run with ! in the input box",
-    "将连续的读取和搜索合并为一行（如 Read 3 files, searched for 2 patterns），点按可展开每一项": "Consecutive reads and searches become one line (Read 3 files, searched for 2 patterns); click to see each",
+    "读取与搜索、创建子 Agent、查询 Agent 状态等连续操作分别成组，点按可展开详情。": "Group consecutive reads and searches, subagent spawns, or agent status checks. Select a group to see its details.",
     "无论所属类别如何设置，失败的调用始终完整显示（红色）": "Failed calls are shown in full (in red), whatever their category is set to",
     "设置对话中显示的内容：消息、思考，以及各类工具的调用与结果": "What the conversation shows: messages, thinking, and each tool category's calls and results"});
   words({"上下文窗口的用量明细": "Context window breakdown: how much each part takes", "上下文明细": "Context breakdown"}); // ctxmap.js（/context）
@@ -718,6 +720,8 @@
   PATTERNS.push([/^醒来后：([\s\S]+)$/, "After waking: $1"]);
   PATTERNS.push([/^到 (.+) 醒来$/, "Wakes at $1"]);
   PATTERNS.push([/^(\d+) 待办 · (\d+) 完成$/, "$1 to do · $2 done"], [/^(\d+) 待办$/, "$1 to do"], [/^(\d+) 完成$/, "$1 done"]);
+  words({ "状态未知": "Status unknown", "已中断": "Interrupted",
+    "分叉子 Agent（继承父上下文）": "Forked subagent (inherits parent context)", "子 Agent（独立上下文）": "Subagent (independent context)" });
   PATTERNS.push([/^后台命令 · (\d+) 运行中 · (\d+) 已结束$/, "Background Commands · $1 running · $2 finished"]);
   PATTERNS.push([/^(后台运行|在终端里运行（前台）|没有在运行) · (.+)$/, function (m) { return ({ "后台运行": "Running in background", "在终端里运行（前台）": "In a terminal (foreground)", "没有在运行": "Not running" })[m[1]] + " · " + m[2]; }]);
   PATTERNS.push([/^图片 × (\d+)$/, "Images × $1"]);

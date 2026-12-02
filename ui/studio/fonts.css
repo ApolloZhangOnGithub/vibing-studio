@@ -49,3 +49,7 @@ html.termapp.st-os-vscode :is(.xterm, .st-term, .td-det pre) { font-family: var(
 .ts-list.ts-dom .ts-rhead .ts-act.ts-btn2 { width: 22px; height: 22px; margin-left: 0; }
 .ts-list.ts-dom .ts-rhead .ts-act.ts-btn2 .ts-ic { width: 16px; height: 16px; }
 .ts-list.ts-dom .ts-it { padding-right: 3px; }
+
+/* Align origin markers with the root heading's icon slot after its disclosure. */
+.ts-list.ts-dom .ts-origin-pin { left: 19px; width: 16px; height: 16px; align-items: center; justify-content: center; }
+.ts-list.ts-dom .ts-origin-pin :is(svg, img) { width: 15px; height: 15px; }

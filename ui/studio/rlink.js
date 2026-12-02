@@ -47,7 +47,7 @@
     if (!dev) return null;
     if (links[dev]) return links[dev];
     var cid = cidOf(), sess = rnd(12), pid = "rl" + rnd(5), seq = 0, ws = null, up = false, outQ = [], pend = {}, parts = {}, subs = {}, retry = 0, lastNonce = "";
-    var cname = localStorage.getItem("tsu-device-auto") || (/Linux/.test(navigator.userAgent) ? "Linux" : "Mac");
+    var cname = localStorage.getItem("tsu-device-auto") || (/Windows/.test(navigator.userAgent) ? "Windows" : /Linux/.test(navigator.userAgent) ? "Linux" : "Mac");
     var L = { dev: dev, state: "connecting", auth: "" };
     var emit = function (type, d) { (subs[type] || []).slice().forEach(function (f) { try { f(d); } catch (e) { console.error(e); } }); };
     var setState = function (s) { if (L.state === s) return; L.state = s; emit("state", s); };

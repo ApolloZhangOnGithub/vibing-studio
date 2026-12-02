@@ -10,9 +10,9 @@ if [ "$(uname)" = Darwin ]; then DEF="$HOME/Library/Caches/VibingStudio/linux"; 
 WORK="${VS_LINUX_WORK:-$DEF}"
 APP="$WORK/app"
 mkdir -p "$APP/ui"
-# 源码、界面：只加、只覆盖（不删缓存里多出来的旧文件）
+# 同步到独立的打包目录。界面镜像随源码移除旧文件。
 rsync -a --exclude node_modules --exclude dist --exclude build.sh "$HERE/" "$APP/"
-rsync -a --exclude downloads "$ROOT/ui/" "$APP/ui/" # downloads/：发出去的 macOS App，不带进 Linux 版
+rsync -a --delete --exclude downloads --exclude __pycache__ --exclude '*.py[co]' "$ROOT/ui/" "$APP/ui/" # downloads/：发出去的 macOS App，不带进 Linux 版
 # electron-builder 使用 x.y.z-release[.alpha]，显示和文件名保留完整版本号。
 UIV=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$ROOT/ui/version.json" 2>/dev/null || echo 0.2.1.0)
 export VS_VERSION="$UIV"

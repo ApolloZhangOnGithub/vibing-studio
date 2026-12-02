@@ -567,14 +567,16 @@
     }
     var ready = !!program?.agentId && !program.loadingSession && program.tabLightReady?.() !== false;
     if (!ready && cache.value) return cache.value;
+    var error = program?.errorLabel?.() || "";
     var reconnect = program?.reconnectLabel?.() || "";
     var wait = program?.waitingLabel?.() || "";
     var working = !wait && !!program?.working?.(), needs = !!program?.needsYou?.();
+    var compact = !!program?.compacting?.();
     var previous = cache.value;
-    if (previous && (previous.reconnect || "") === reconnect && previous.wait === wait && previous.working === working && previous.needs === needs) return previous;
-    var current = {wait, working, needs, reconnect};
+    if (previous && (previous.error || "") === error && !!previous.compact === compact && (previous.reconnect || "") === reconnect && previous.wait === wait && previous.working === working && previous.needs === needs) return previous;
+    var current = {wait, working, needs, reconnect, compact, error};
     if (!ready) return current;
-    if (working || wait || needs) {
+    if (error || working || wait || needs) {
       cache.value = current;
       try { localStorage.setItem(key, JSON.stringify(current)); } catch (_) {}
     } else if (previous) {
@@ -599,11 +601,12 @@
         }
         return true;
       });
-      var conversation = false, workingPane = null, reconnect = "", waits = [], nyou = false;
+      var conversation = false, workingPane = null, compact = false, reconnect = "", waits = [], nyou = false;
       (panes || [P]).forEach(function (pane) {
         var light = tabLight(pane);
         if (!light) return;
-        reconnect ||= light.reconnect;
+        reconnect ||= light.error || light.reconnect;
+        compact ||= light.compact;
         nyou ||= light.needs;
         conversation = true;
         var wait = light.wait;
@@ -614,16 +617,17 @@
         }
       });
       if (P.tabPinned && unread) span.insertAdjacentHTML("afterend", '<b class="st-pin-unread" aria-label="已完成，有未读消息"></b>');
+      if (P.program?.tmuxLight) span.insertAdjacentHTML("afterend", P.program.tmuxLight());
       if (reconnect) {
         var warning = document.createElement("b");
         warning.className = "tab-finished-dot tab-reconnect-dot";
         warning.title = reconnect;
         warning.setAttribute("aria-label", reconnect);
         span.after(warning);
-      } else if (workingPane) {
+      } else if (compact || workingPane) {
         var indicator = document.createElement("b");
-        indicator.className = "tab-finished-dot tab-working-dot";
-        indicator.setAttribute("aria-label", "运行中");
+        indicator.className = "tab-finished-dot " + (compact ? "tab-compact-dot" : "tab-working-dot");
+        indicator.setAttribute("aria-label", compact ? "压缩上下文" : "运行中");
         span.after(indicator);
         if (animateWorkingLights) pulseWorkingDot(indicator);
       }

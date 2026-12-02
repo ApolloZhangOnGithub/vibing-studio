@@ -10,6 +10,7 @@ const path = require("path");
 const http = require("http");
 const crypto = require("crypto");
 const { Bridge } = require("./native/bridge");
+const { WINDOWS, platform, viewPath } = require("./native/paths");
 
 const PKG = JSON.parse(fs.readFileSync(path.join(__dirname, "package.json"), "utf8"));
 const VS_VER = PKG.vsVersion || PKG.version; // 四段的版本号（x.y.z.构建号，同 macOS 版、界面）
@@ -27,6 +28,7 @@ const LINUX = process.platform === "linux";
 app.commandLine.appendSwitch("enable-gpu-rasterization");
 app.commandLine.appendSwitch("enable-zero-copy");
 app.setName("Vibing Studio");
+if (WINDOWS) app.setAppUserModelId("beer.paimon.terminal");
 if (process.platform === "linux") app.setDesktopName("vibing-studio.desktop");
 
 // ======== 界面文件：App 里带的一份（打包后在 resources/ui；开发时是仓库里的 ../ui）========
@@ -47,7 +49,7 @@ function uiStamp() {
 }
 // 网站给的页面里那一段（账号 id、有没有真沙盒）：<script>window.TSU_UID = 1; window.TSU_SBX = false;</script>——本地页面插上它
 let lastInjection = "";
-// 装好的 App（界面只有 App 里带的那一份）：联网时整页用网站上的（总是最新的，部署了就生效、出「重新载入以更新」），断网才用带的这份——同 macOS 版（LocalUI.swift 的 bundledOnly）。
+// 装好的 App 比较本机和网站的界面构建号，网站版本相同或更新时使用网站。
 //   开发时（仓库里的 ../ui、VS_UI_DIR）照旧读本地文件，改了就生效
 const BUNDLED_ONLY = !!UI_DIR && !process.env.VS_UI_DIR && app.isPackaged && path.resolve(UI_DIR) === path.resolve(path.join(process.resourcesPath || "", "ui"));
 let siteMode = false;
@@ -58,6 +60,9 @@ function buildLocal(inj) {
   return new Response(page, { status: 200, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
 }
 async function localPage(req) {
+  const siteBuild = BUNDLED_ONLY && net.fetch(new URL("/version.json", req.url).href, {
+    bypassCustomProtocolHandlers: true, credentials: "include", cache: "no-store", signal: AbortSignal.timeout(5000),
+  }).then(r => r.ok ? r.json() : null).then(v => Number(v?.build) || 0).catch(() => 0);
   let r;
   try { r = await net.fetch(req, { bypassCustomProtocolHandlers: true }); }
   catch (e) { siteMode = false; if (lastInjection) return buildLocal(lastInjection); return new Response("Vibing Studio: can't reach " + SERVICE, { status: 503, headers: { "content-type": "text/plain; charset=utf-8" } }); } // 断网：用上次那一段照样打开本地界面
@@ -65,7 +70,12 @@ async function localPage(req) {
   const m = /<script>window\.TSU_UID = [^<]*<\/script>/.exec(html);
   if (!m) return new Response(html, { status: r.status, headers: { "content-type": r.headers.get("content-type") || "text/html; charset=utf-8", "cache-control": "no-store" } }); // 没登录（给的是登录页）、网站出错：照旧给网站的
   lastInjection = m[0];
-  siteMode = BUNDLED_ONLY && r.ok;
+  siteMode = false;
+  if (BUNDLED_ONLY && r.ok) {
+    const remoteBuild = await siteBuild;
+    const bundledBuild = JSON.parse(fs.readFileSync(path.join(UI_DIR, "version.json"), "utf8")).build;
+    siteMode = remoteBuild > 0 && remoteBuild >= bundledBuild;
+  }
   if (siteMode) return new Response(html, { status: 200, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } }); // 联网：网站上最新的那一份
   return buildLocal(lastInjection);
 }
@@ -93,18 +103,25 @@ function setupLocalUI() {
 //   AppImage 装的：下载这台芯片的那一份，换掉自己那个文件（Linux 上换掉正在跑的文件没事：跑着的照旧用原来那份），下次打开就是新的；
 //     页面上「重启以更新」点一下就用新的那份重开。
 //   deb 装的（在 /opt 里，要 root 才能换）：只告诉页面有新版本、下载地址（自己装）。一小时看一次；页面也能叫它马上看
-const UPD = { state: "none", version: "", url: "", kind: process.env.APPIMAGE ? "appimage" : "deb", err: "", busy: false, at: 0 };
+const UPD = { state: "none", version: "", url: "", kind: WINDOWS ? "installer" : process.env.APPIMAGE ? "appimage" : "deb", err: "", busy: false, at: 0 };
 const versionOrder = new Intl.Collator("en", { numeric: true });
 function updEmit() { for (const w of wins.values()) { try { w.bridge.emit("app.update", Object.assign({}, UPD)); } catch (e) { /* 窗口关了 */ } } }
 async function checkUpdate() {
   if (UPD.busy || HEADLESS) return;
   UPD.busy = true; UPD.at = Date.now();
   try {
-    const r = await net.fetch(SERVICE + "/downloads/linux.json", { cache: "no-store" });
-    if (!r.ok) throw new Error("linux.json: HTTP " + r.status); // 没登录（下载要登录）、还没发过
+    const manifest = WINDOWS ? "windows.json" : "linux.json";
+    const r = await net.fetch(SERVICE + "/downloads/" + manifest, { cache: "no-store", credentials: "include" });
+    if (!r.ok) throw new Error(manifest + ": HTTP " + r.status); // 没登录（下载要登录）、还没发过
     const m = await r.json(), arch = process.arch === "arm64" ? "arm64" : "x64";
     if (!/^\d+(?:\.\d+){2,4}$/.test(m.version) || versionOrder.compare(m.version, VS_VER) <= 0) { UPD.state = "none"; UPD.err = ""; return; }
-    if (UPD.kind === "appimage") {
+    if (WINDOWS) {
+      const entry = m[arch], value = entry && (entry.url || entry);
+      if (typeof value !== "string" || !value) throw new Error("No Windows installer for " + arch);
+      const url = new URL(value, SERVICE + "/");
+      if (url.origin !== new URL(SERVICE).origin) throw new Error("Unexpected installer origin");
+      UPD.state = "available"; UPD.version = m.version; UPD.url = url.href;
+    } else if (UPD.kind === "appimage") {
       if (UPD.state === "ready" && UPD.version === m.version) return;
       // 网站上一个文件最多 25 MB：AppImage 切成几段放（tools/release-linux.sh），这里一段段下、接起来、核对 sha256 再换
       const rel = m[arch], parts = rel && Array.isArray(rel.parts) ? rel.parts : rel ? [String(rel)] : [];
@@ -125,13 +142,17 @@ async function checkUpdate() {
       fs.renameSync(tmp, dst); // 原子地换掉：正在跑的这个照旧
       UPD.state = "ready";
     } else {
-      UPD.state = "available"; UPD.version = m.version; UPD.url = /^https?:/.test(String(m.deb || "")) ? String(m.deb) : SERVICE; // deb：发行版页面（GitHub，下载 .deb 自己装）
+      UPD.state = "available"; UPD.version = m.version; UPD.url = /^https?:/.test(String(m.deb || "")) ? String(m.deb) : SERVICE; // deb：打开项目下载页，选择对应架构的安装包
     }
     UPD.err = "";
   } catch (e) { UPD.err = String((e && e.message) || e); if (UPD.state === "downloading") UPD.state = "none"; }
   finally { UPD.busy = false; updEmit(); }
 }
 const updater = {
+  download(win) {
+    if (!WINDOWS || UPD.state !== "available" || !UPD.url) throw new Error("No Windows update available");
+    win.webContents.downloadURL(UPD.url);
+  },
   state: (check) => { if (check || Date.now() - UPD.at > 3600e3) checkUpdate(); return Object.assign({}, UPD); },
   // 换好的那一份重开：AppImage 用它自己那个文件（正在跑的是挂载出来的旧的那份）
   relaunch: () => { if (UPD.state !== "ready") return; app.relaunch(process.env.APPIMAGE ? { execPath: process.env.APPIMAGE, args: process.argv.slice(1) } : undefined); app.quit(); },
@@ -160,7 +181,10 @@ function setAutostart(on) {
   } catch (e) { console.error("autostart:", e.message); }
   return autostartOn();
 }
-const autostart = process.platform === "linux" ? { on: autostartOn, set: setAutostart } : null; // 只在 Linux 上（在 Mac 上开发、测试时不碰）
+const autostart = LINUX ? { on: autostartOn, set: setAutostart } : WINDOWS ? {
+  on: () => app.getLoginItemSettings().openAtLogin,
+  set(on) { app.setLoginItemSettings({ openAtLogin: !!on }); return this.on(); },
+} : null; // 只在 Linux 上（在 Mac 上开发、测试时不碰）
 app.whenReady().then(() => {
   if (process.platform !== "linux" || process.env.VS_HEADLESS === "1" || process.env.VS_TESTJS) return; // 自动测试：不动这台的自动启动
   // 第一次（没关过）：加上；AppImage 换了地方（更新、挪了文件夹）：写成现在这一份
@@ -300,7 +324,7 @@ const bridgeOf = (wc) => { const w = wins.get(wc.id); return w ? w.bridge : null
 // ======== 桥 ========
 ipcMain.on("nados:boot", (e) => {
   const b = bridgeOf(e.sender);
-  e.returnValue = { allowed: ALLOWED, info: { platform: "linux", app: "Vibing Studio", version: VS_VER, protocol: 1, local: !!b } };
+  e.returnValue = { allowed: ALLOWED, info: { platform, app: "Vibing Studio", version: VS_VER, protocol: 1, local: !!b } };
 });
 ipcMain.handle("nados:call", async (e, cmd, args) => {
   const f = e.senderFrame;
@@ -313,7 +337,7 @@ ipcMain.handle("nados:call", async (e, cmd, args) => {
 // ======== App ========
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) app.quit();
-const pathsIn = (argv) => argv.slice(1).filter((a) => a && !a.startsWith("-") && a !== "." && path.isAbsolute(a) && fs.existsSync(a));
+const pathsIn = (argv) => argv.slice(1).filter((a) => a && !a.startsWith("-") && a !== "." && path.isAbsolute(a) && fs.existsSync(a)).map(viewPath);
 app.on("second-instance", (_e, argv) => {
   const ps = pathsIn(argv);
   const w = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0];

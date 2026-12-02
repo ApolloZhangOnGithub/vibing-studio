@@ -7,6 +7,7 @@ main = "src/index.js"
 compatibility_date = "2026-07-29"
 workers_dev = false   # 只在自己的域名上（不另开 *.workers.dev 的地址）
 preview_urls = false
+keep_vars = true  # Preserve the access lists configured directly on the deployed Worker.
 # 自定义域名（Cloudflare 自动在 paimon.beer 区域建 DNS 记录与证书；网页不经过源站）。要放在任何 [表] 之前，不然会被当成那张表里的字段
 routes = [{ pattern = "code.paimon.beer", custom_domain = true }]
 
@@ -29,10 +30,9 @@ preview_database_id = "00000000-0000-0000-0000-000000000000"  # 本地开发（w
 
 
 [vars]
+# Configure ONLY_IDS, ALLOW_IDS and ADMIN_IDS on the deployed Worker.
+PRIVATE_SITE = "1"
 GITHUB_CLIENT_ID = "Ov23litCoJXIUBeA7plg"          # GitHub OAuth App 的 Client ID（不是秘密；回调 https://code.paimon.beer/auth/callback）
-ONLY_IDS = "120164259"                      # 私人站点：只有这些 GitHub 账号（数字 id，登录名改了也不变）能登录；想开放给别人用就清空，改走下面的邀请制
-ALLOW_IDS = "120164259"                     # 邀请制：这些 GitHub id 首次登录自动放行（逗号分隔）；其余要管理员放行
-ADMIN_IDS = "120164259"                     # 能加额度、放行别人的账号（GitHub id）
 NEW_USER_CREDIT = "5000000"                  # 放行时送的额度，微元（5 000 000 = ¥5）
 RATE_PER_MIN = "60"                          # 每个账号每分钟最多几次模型调用（agent 一轮里会调很多次）
 MAX_TOKENS = "64000"                         # 单次回答的 max_tokens 上限（按实际用量扣费，放宽不多花钱）

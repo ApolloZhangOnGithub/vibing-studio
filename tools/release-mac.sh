@@ -5,6 +5,7 @@
 #   GH=1 tools/release-mac.sh       顺便在 GitHub 上发一个 Release（同样两个 zip）
 # 产物在 ~/Library/Caches/VibingStudio/release.noindex/<构建号>/（不进 iCloud）；ui/downloads/ 不进仓库、不进 App 里带的界面
 set -e
+set -o pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 B=${BUILD:-$(( $(cat "$HERE/tools/app-build.txt" 2>/dev/null || echo 289) + 1 ))}
 V="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$HERE/ui/version.json")" # 同界面的版本号（tools/deploy.sh 每次 +1）；构建号 $B 另记
@@ -22,8 +23,9 @@ for A in arm64 x86_64; do
   if /usr/sbin/spctl -a -t exec -vv "$OUT/$A/Vibing Studio.app" 2>&1 | grep -q REVOKED; then echo "签名证书已被吊销：$OUT/$A，不发" >&2; exit 1; fi
 done
 AS="Vibing-Studio-$V-macOS-AppleSilicon.zip"; IN="Vibing-Studio-$V-macOS-Intel.zip"
-ditto -c -k --sequesterRsrc --keepParent "$OUT/arm64/Vibing Studio.app" "$OUT/$AS"
-ditto -c -k --sequesterRsrc --keepParent "$OUT/x86_64/Vibing Studio.app" "$OUT/$IN"
+ditto -c -k --norsrc --keepParent "$OUT/arm64/Vibing Studio.app" "$OUT/$AS"
+ditto -c -k --norsrc --keepParent "$OUT/x86_64/Vibing Studio.app" "$OUT/$IN"
+python3 "$HERE/tools/check-mac-archive.py" "$OUT/$AS" "$OUT/$IN"
 cp "$OUT/$AS" "$OUT/$IN" "$DL/"
 # 这一版比上一版改了什么（别的 Mac 上照这个决定怎么换）：native——App 本身的代码（Sources、bridge.js、build.sh……）变了，要重启才生效，状态栏出「重启以更新」；
 #   files——只有带的小工具（bin/、vs-rdp.c）、图标变了；ui——只有带的界面变了。后两种不打扰：退出 App 时换上（App 301 起，见 AppUpdate.swift）。

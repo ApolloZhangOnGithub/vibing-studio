@@ -217,15 +217,30 @@
     if (MD_MEMO.size > MD_MAX) MD_MEMO.delete(MD_MEMO.keys().next().value);
     return lines.slice();
   };
+  function fileReferenceHref(path) {
+    return location.origin + location.pathname + "#vs-file:" + encodeURIComponent(path);
+  }
+  function fileReferencePath(a) {
+    if (!a || a.origin !== location.origin || a.pathname !== location.pathname || !a.hash.startsWith("#vs-file:")) return "";
+    try { return decodeURIComponent(a.hash.slice(9)); } catch (_) { return ""; }
+  }
+  function openFileReference(event, win) {
+    const path = fileReferencePath(event.target.closest?.("a[href]"));
+    if (!path) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    window.STUDIO?.openFile(win, path);
+    return true;
+  }
   function localMarkdownLinks(line) {
     return line.replace(/\x1b\]8;;((?:file:\/\/(?:localhost)?)?\/(?!\/)[^\x00-\x1f]*)(?=\x07|\x1b\\)/g, function (original, target) {
       var path;
       target = target.replace(/^file:\/\/(?:localhost)?/i, "");
       try { path = decodeURIComponent(target); } catch (e) { path = target; }
-      return "\x1b]8;;" + location.origin + location.pathname + "#vs-file:" + encodeURIComponent(path);
+      return "\x1b]8;;" + fileReferenceHref(path);
     });
   }
-  window.TSU_MD = { lines: mdLines, cjkEm: cjkEm }; // 别的文件（翻译、GUI）要同样的修正时用
+  window.TSU_MD = { lines: mdLines, cjkEm: cjkEm, fileReferenceHref, openFileReference }; // 别的文件（翻译、GUI）要同样的修正时用
   // 这是 App 的第几个窗口（原生开的新窗口带 ?win=2…）：各窗口的布局各记各的；?open=<标签页的 spec（JSON）> 开一个只有这一页的窗口（拖出去的标签页）
   //   App 里连着另一台 Mac 的窗口（remote.js 的 hybrid）：按那台 Mac 记（关了再打开它，还是上次那几个标签页）
   var WIN_Q = new URLSearchParams(location.search), WIN_ID = Math.max(1, parseInt(WIN_Q.get("win") || "1", 10) || 1), RWIN = window.nadosNative && nadosNative.hybrid ? String(nadosNative.mac || "") : "";
@@ -1050,44 +1065,54 @@
     P.check = check;
     observeResize(el, check);
     observeResize(screen, check); // 对话区自己变窄 / 变宽（右边出了缩略图、分屏）而面板没变：也要按新宽度重排，不然右边被裁掉
-    observeResize(term, function () { P.stick(); }); // 内容长高了 → 跟随中就贴底
+    observeResize(term, function () { P.stick(); P.refreshSelection?.(); }); // 内容长高了 → 跟随中就贴底
     screen.addEventListener("contextmenu", function (e) { transcriptCtx(e, P); }); // 对话上右键：对话里显示什么（agent 的对话才有）
 
     // ---- 选区：自己画（同博客页：浅蓝底、黑字），与选中文字同帧 ----
-    var marked = new Set(), lastSelHtml = "", selectionInTerm = false;
+    var marked = new Set(), lastSelHtml = "";
     function paintSelection() {
       var blocks = [], sel = document.getSelection();
       const active = !!(sel && !sel.isCollapsed && sel.rangeCount && term.contains(sel.anchorNode));
-      if (active !== selectionInTerm) {
-        selectionInTerm = active;
-        // Short conversations are bottom-aligned. Keep their first row at the
-        // same height when streamed lines arrive beneath a selection.
-        if (active && screen.classList.contains("transcript-at-end")) P.page.style.marginTop = getComputedStyle(P.page).marginTop;
-        else P.page.style.removeProperty("margin-top");
-      }
       if (active) {
-        var bx = term.getBoundingClientRect(), rows = new Map();
-        var put = function (row, c0, c1) { var cur = rows.get(row); rows.set(row, cur ? [Math.min(cur[0], c0), Math.max(cur[1], c1)] : [c0, c1]); };
-        Array.prototype.forEach.call(sel.getRangeAt(0).getClientRects(), function (r) {
-          if (r.width < 1 || r.height < 1 || r.bottom < bx.top || r.top > bx.bottom) return;
-          var c0 = Math.round((r.left - bx.left - P.padL) / P.chPx), c1 = Math.round((r.right - bx.left - P.padL) / P.chPx);
-          if (r.height > P.rowH * 1.5) { // 整块都选中的元素：它占的每一行
-            for (var rw = Math.max(0, Math.round((r.top - bx.top) / P.rowH)), rEnd = Math.round((r.bottom - bx.top) / P.rowH); rw < rEnd; rw++) put(rw, c0, c1);
-            return;
+        // Text, images and folded blocks need not start on a common cell grid.
+        // Keep endpoint coordinates in the selection layer's local CSS pixels.
+        const origin = selLayer.getBoundingClientRect();
+        let first = null, last = null;
+        const lineHeight = P.rowH;
+        const include = (top, left, right) => {
+          if (!first || top < first.top - lineHeight / 2) first = {top, left};
+          else if (Math.abs(top - first.top) < lineHeight / 2) first.left = Math.min(first.left, left);
+          if (!last || top > last.top + lineHeight / 2) last = {top, right};
+          else if (Math.abs(top - last.top) < lineHeight / 2) last.right = Math.max(last.right, right);
+        };
+        const selected = sel.getRangeAt(0).cloneRange();
+        if (!term.contains(selected.startContainer)) selected.setStartAfter(selLayer);
+        if (!term.contains(selected.endContainer)) selected.setEnd(term, term.childNodes.length);
+        if (origin.width && origin.height) {
+          for (const rect of selected.getClientRects()) {
+            if (!rect.width || !rect.height) continue;
+            const left = (rect.left - origin.left) / origin.width;
+            const right = (rect.right - origin.left) / origin.width;
+            const top = (rect.top - origin.top) / origin.height;
+            const height = rect.height / origin.height;
+            if (height > lineHeight * 1.5) {
+              include(top, left, right);
+              include(top + height - lineHeight, left, right);
+            } else include(top + (height - lineHeight) / 2, left, right);
           }
-          put(Math.floor(((r.top + r.bottom) / 2 - bx.top) / P.rowH), c0, c1);
-        });
-        // 同终端（iTerm）：跨行选时第一行从选的地方到行尾、中间每一行整行（空行也是）、最后一行从行首到选的地方——
-        //   中间那些行不再靠浏览器一行一行给框（整段选中的给一个大框、远处没画的给不出框，以前那几行就只剩黑字）
-        var keys = Array.from(rows.keys()).sort(function (a2, b2) { return a2 - b2; }), r0 = keys[0], r1 = keys[keys.length - 1], full = P.cols || 80;
-        var bar = function (row, c0, c1) { if (c1 > c0) blocks.push('<div style="top:' + row * P.rowH + "px;left:" + (P.padL + c0 * P.chPx) + "px;width:" + (c1 - c0) * P.chPx + "px;height:" + P.rowH + 'px"></div>'); };
-        if (keys.length) {
-          if (r0 === r1) bar(r0, rows.get(r0)[0], rows.get(r0)[1]);
+        }
+        const bar = (top, bottom, left, right) => {
+          if (right > left && bottom > top) blocks.push('<div style="top:' + top + "px;left:" + left + "px;width:" + (right - left) + "px;height:" + (bottom - top) + 'px"></div>');
+        };
+        if (first && last) {
+          const end = last.top + lineHeight;
+          if (last.top - first.top < lineHeight / 2) bar(first.top, end, first.left, last.right);
           else {
-            bar(r0, rows.get(r0)[0], full);
-            // 中间那些行：一整块（以前一行一个框，选一大段时上千个）
-            if (r1 - r0 > 1) { blocks.push('<div style="top:' + (r0 + 1) * P.rowH + "px;left:" + P.padL + "px;width:" + full * P.chPx + "px;height:" + (r1 - r0 - 1) * P.rowH + 'px"></div>'); }
-            bar(r1, 0, Math.min(full, rows.get(r1)[1]));
+            const right = P.padL + P.cols * P.chPx;
+            const firstEnd = Math.min(first.top + lineHeight, last.top);
+            bar(first.top, firstEnd, first.left, right);
+            bar(firstEnd, last.top, P.padL, right);
+            bar(last.top, end, P.padL, last.right);
           }
         }
       }
@@ -1290,7 +1315,7 @@
   var pathHint, hintAnchor;
   var pathTarget = 'a[href],[data-file-path-hint]';
   function webLink(a) {
-    return a && /^https?:$/i.test(a.protocol) && a.href.split("#")[0] !== location.href.split("#")[0];
+    return a && /^https?:$/i.test(a.protocol) && !fileReferencePath(a) && a.href.split("#")[0] !== location.href.split("#")[0];
   }
   function hidePathHint() { if (pathHint) { pathHint.remove(); if (pathHint.dataset.blob) URL.revokeObjectURL(pathHint.dataset.blob); } pathHint = hintAnchor = null; }
   function fileLinkHint(event) {
@@ -1298,7 +1323,7 @@
     if (!a || a === hintAnchor) return;
     var value = a.dataset.filePathHint;
     if (!value && webLink(a)) value = a.href;
-    if (!value && a.hash?.startsWith("#vs-file:")) { try { value = decodeURIComponent(a.hash.slice(9)); } catch (_) { return; } }
+    if (!value) value = fileReferencePath(a);
     if (!value) return hidePathHint();
     hidePathHint();
     hintAnchor = a;
@@ -1329,7 +1354,7 @@
       document.body.append(hint);
       place();
     }
-    if (a.hash?.startsWith("#vs-file:") && window.STUDIO?.isImagePath?.(value)) {
+    if (!webLink(a) && a.hash?.startsWith("#vs-file:") && window.STUDIO?.isImagePath?.(value)) {
       STUDIO.referencedImageUrl(value, () => hint !== pathHint).then(async url => {
         if (!url) { display(); return; }
         if (hint !== pathHint) { URL.revokeObjectURL(url); return; }
@@ -1365,12 +1390,8 @@
     const a = event.target.closest?.("a[href], .st-imgref");
     if (!a?.closest(".tpane, .tside, .st-fam, .st-panel")) return;
     if (a.matches('.st-imgref, a[href*="#vs-img:"]')) return () => a.click();
-    if (a.hash?.startsWith("#vs-file:") && window.TSU_REFERENCE_PREVIEW) {
-      try {
-        const path = decodeURIComponent(a.hash.slice(9));
-        return () => TSU_REFERENCE_PREVIEW(path);
-      } catch (_) { return; }
-    }
+    const path = fileReferencePath(a);
+    if (path && window.TSU_REFERENCE_PREVIEW) return () => TSU_REFERENCE_PREVIEW(path);
     if (webLink(a) && window.TSU_REFERENCE_PREVIEW) return () => TSU_REFERENCE_PREVIEW(a.href);
   }
   let forceTarget;
@@ -1416,7 +1437,7 @@
   document.addEventListener("click", function (e) {
     var a = e.target && e.target.closest && e.target.closest('a[href^="http"]');
     if (!a || e.defaultPrevented || !a.closest(".tpane, .tside, .st-fam, .st-panel")) return;
-    if (/#vs-file:/.test(a.getAttribute("href") || "")) return; // 文件路径（界面从 https 载入时也是 https 开头）：交给对话自己的处理（在右侧打开文件），不当网址开——不然内置浏览器里又开一个 Vibing Studio，一层套一层
+    if (fileReferencePath(a)) return;
     e.preventDefault(); e.stopPropagation();
     openUrl(a.href);
   }, true);
@@ -1458,8 +1479,29 @@
     // 标题：程序自己设的（OSC 0 / 2）优先，没有就是「目录 — shell」；程序退了、它设的标题没被别人换掉，就回到「目录 — shell」
     // 有名字的终端（terms.js，同 tmux 的会话）：标题就是它的名字——不再是「~ — -zsh」
     var TERMS = function () { return LOC && !RDEV && window.TSU_TERMS; }, termName = function () { var t = V.termId && TERMS() ? TERMS().get(V.termId) : null; return t ? t.name : ""; };
-    var retitle = function () { title = termName() || osc || (RDEV ? remoteTitle(cwd) : LOC ? macTitle(cwd) : title); P.win.syncTitles(); };
-    var offTerms = TERMS() ? TERMS().on(function () { if (V.termId && termName() !== title) retitle(); }) : null;
+    var retitle = function () { var next = termName() || osc || (RDEV ? remoteTitle(cwd) : LOC ? macTitle(cwd) : title); if (title !== next) { title = next; P.win.syncTitles(); } };
+    let priorStatus = "";
+    V.tmuxButton = () => {
+      const binding = TERMS()?.get(V.termId)?.tmux;
+      if (!binding) return "";
+      const on = binding.status !== "off", label = uiT(on ? "隐藏 tmux 状态栏" : "显示 tmux 状态栏");
+      return '<button data-t="tmux-status" aria-pressed="' + on + '" aria-label="' + label + '" title="' + label + '">' + '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor"><rect x="2" y="3" width="12" height="10" rx="1.5"/>' + (on ? '<path d="M2.5 6h11"/>' : '<path d="M4 6h8" stroke-dasharray="1 2"/>') + '</svg>' + '</button>';
+    };
+    V.tmuxLight = () => {
+      const busy = TERMS()?.get(V.termId)?.tmux?.busy;
+      if (typeof busy !== "boolean") return "";
+      const label = busy ? uiT("忙碌") : uiT("空闲");
+      return '<b class="tmux-light tab-finished-dot ' + (busy ? 'tab-schedule-dot' : 'tmux-idle-dot') + '" role="img" aria-label="' + label + '"></b>';
+    };
+    V.toggleTmux = () => TERMS()?.toggleStatus(V.termId).catch(err => P.flash(err.message));
+    var offTerms = TERMS() ? TERMS().on(function () {
+      if (V.termId && termName() !== title) retitle();
+      const status = V.tmuxButton() + V.tmuxLight();
+      if (status === priorStatus) return;
+      priorStatus = status;
+      if (P.el.classList.contains("pty-away")) V.syncCompact?.();
+      else P.win.ws.syncTitles();
+    }) : null;
     if (reattach) LOC.want(reattach);
     V.shell = true; V.pty = true;
     host.className = "xt";
@@ -1469,10 +1511,70 @@
     V.spec = function () {
       var bk = backLines(), sh = { cwd: cwd, pty: true }, id = ws && ws.id && ws.readyState <= 1 ? ws.id : reattach;
       if (RDEV) { sh.dev = RDEV; sh.devName = RNAME; }
+      const registered = TERMS()?.get?.(id);
+      if (registered?.name || spec.name) sh.name = registered?.name || spec.name;
+      if (registered?.tmux || (!registered && spec.tmux)) sh.tmux = registered?.tmux || spec.tmux;
       if (bk) sh.back = bk;
       if (id) sh.pid = id;
       return { sh: sh };
     };
+    if (LOC && !RDEV && window.nadosNative) {
+      let docked;
+      function appearance() {
+        const styles = getComputedStyle(P.el), color = key => styles.getPropertyValue("--st-" + key).trim();
+        const theme = xtermTheme(termLight());
+        if (color("bg")) theme.background = theme.cursorAccent = color("bg");
+        if (color("fg")) theme.foreground = color("fg");
+        const vars = {};
+        for (const key of ["bg", "bg2", "fg", "hi", "dim", "blue", "line", "hover2", "fs", "font", "tab-selected"]) vars["--st-" + key] = color(key);
+        return {theme, light: termLight(), vars, tmuxButton: V.tmuxButton(), tmuxLight: V.tmuxLight()};
+      }
+      function updateAppearance() {
+        if (ws && docked) nadosNative.call("pty.compactAppearance", {id: ws.id, appearance: appearance()}).catch(() => {});
+      }
+      V.syncCompact = updateAppearance;
+      let offStatus;
+      V.popOut = async function () {
+        if (!ws || ws.readyState !== 1 || !term) return;
+        const id = ws.id;
+        if (!offStatus) offStatus = nadosNative.on("pty.compactToggleStatus", detail => { if (detail.id === id) V.toggleTmux(); });
+        if (!docked) docked = nadosNative.on("pty.docked", detail => {
+          if (detail.id !== id) return;
+          clearCompact();
+          if (!V.disposed) { P.win.ws.show(P, true); V.fitted(); ws.resize(term.cols, term.rows); }
+        });
+        try {
+          const tab = P.win.ws.editorTab(P);
+          tab.classList.remove("st-pinned-tab");
+          tab.classList.add("on");
+          tab.querySelector(".tx")?.remove();
+          const icons = STUDIO.menuIcons();
+          document.addEventListener("st-theme", updateAppearance);
+          await nadosNative.call("pty.compact", {id, title, cols: term.cols, rows: term.rows,
+            appearance: appearance(),
+            options: {tab: tab.outerHTML, pin: icons.pin, theme: term.options.theme, fontFamily: term.options.fontFamily, fontSize: term.options.fontSize, lineHeight: term.options.lineHeight}});
+          if (docked && !P.el.classList.contains("pty-away")) {
+            P.el.classList.add("pty-away");
+            const layout = P.win.ws, group = layout.groupOf(P);
+            const sibling = group?.editors.find(p => p !== P && !p.el.classList.contains("pty-away"));
+            const next = sibling || layout.groups().find(g => g !== group && !g.active?.el.classList.contains("pty-away"))?.active;
+            if (next && layout.active === P) layout.show(next);
+            layout.syncTitles();
+          }
+        } catch (error) { clearCompact(); P.flash(error.message); }
+      };
+      function clearCompact() {
+        P.el.classList.remove("pty-away");
+        document.removeEventListener("st-theme", updateAppearance);
+        offStatus?.(); offStatus = null;
+        if (docked) docked();
+        docked = null;
+      }
+      V.dockCompact = function () {
+        if (docked && ws) nadosNative.call("pty.dock", {id: ws.id}).catch(() => {});
+        clearCompact();
+      };
+    }
     V.oscTitle = function () { return osc; }; // 程序自己设的标题（Claude Code：「✳ 会话名」）
     V.cwd = function () { return cwd || (LOC && LOC.info() ? LOC.info().home : "/home/user"); }; // 分屏、新标签页从这里开始
     // 刷新不丢屏幕上的字：最后 200 行（16 KB 以内）的纯文字，刷新后先写回去再接新的 shell（同 macOS 终端恢复窗口）
@@ -1494,7 +1596,7 @@
     V.key = function () {};
     V.focus = function () { if (term) term.focus(); };
     V.detach = function () { host.style.display = "none"; shown = false; };
-    V.dispose = function () { V.disposed = true; ended = true; clearInterval(V.cwdT); if (offTerms) offTerms(); var keep = !!(V.termId && TERMS() && TERMS().get(V.termId)); try { if (ws) { if (keep && ws.detach) ws.detach(); else ws.close(); } } catch (e) { /* 已关 */ } if (reattach && !ws && !(TERMS() && TERMS().get(reattach))) LOC.drop(reattach); if (glh) glh.dispose(); if (term) term.dispose(); host.remove(); };
+    V.dispose = function () { V.disposed = true; V.dockCompact?.(); ended = true; clearInterval(V.cwdT); if (offTerms) offTerms(); var keep = !!(V.termId && TERMS() && TERMS().get(V.termId)); try { if (ws) { if (keep && ws.detach) ws.detach(); else ws.close(); } } catch (e) { /* 已关 */ } if (reattach && !ws && !(TERMS() && TERMS().get(reattach))) LOC.drop(reattach); if (glh) glh.dispose(); if (term) term.dispose(); host.remove(); };
     V.paste = function (text) { if (term) term.paste(text); }; // 拖进来的文件路径等：同粘贴（程序开了括号粘贴就包上）
     V.interrupt = function () { if (ws && ws.readyState === 1) ws.send("\x03"); };
     // 替用户敲一段（访达的「在终端中运行」等）：shell 出了第一个提示符（第一次 OSC 7）才发，早了会被 shell 的初始化吃掉
@@ -1594,7 +1696,7 @@
         else typed += d;
         return false;
       };
-      term.onData(function (d) { if (ccConfig(d)) return; if (ws && ws.readyState === 1) { noteErase(d); ws.send(d); } else if (ended || !alive) connect(); });
+      term.onData(function (d) { if (P.el.classList.contains("pty-away")) return; if (ccConfig(d)) return; if (ws && ws.readyState === 1) { noteErase(d); ws.send(d); } else if (ended || !alive) connect(); });
       term.onResize(function (sz) { if (ws && ws.readyState === 1) { if (ws.resize) ws.resize(sz.cols, sz.rows); else ws.send(JSON.stringify({ resize: [sz.cols, sz.rows] })); } });
       host.addEventListener("mousedown", function () { P.win.ws.activate(P); }, true);
       term.textarea && term.textarea.addEventListener("focus", function () { P.win.ws.activate(P); });
@@ -1635,15 +1737,17 @@
       ended = false;
       // 起始目录：访达、编辑器那边给的是它们的路径（/home/user/…），换成真沙盒里的（macOS 的 seatbelt 在 /Users/Shared/tsu/… 下；OSC 7 报回来的本来就是真的）
       var start = !LOC && cwd && window.SANDBOX && SANDBOX.toReal ? SANDBOX.toReal(cwd) : cwd;
-      if (LOC) { ws = LOC.pty({ cols: term.cols, rows: term.rows, cwd: start, attach: reattach }); reattach = null; } // Paimon Terminal：伪终端在这台 Mac 上（原生的桥），不走服务器
+      const binding = !RDEV && reattach && (TERMS()?.get?.(reattach)?.tmux || spec.tmux);
+      const argv = binding?.socket && binding.name ? ["tmux", "-S", binding.socket, "attach-session", ...(binding.readonly ? ["-r"] : []), "-t", "=" + binding.name] : null;
+      if (LOC) { ws = LOC.pty({ argv, keepId: !!argv, cols: term.cols, rows: term.rows, cwd: start, attach: reattach }); reattach = null; } // Paimon Terminal：伪终端在这台 Mac 上（原生的桥），不走服务器
       else ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/api/sbx/pty?as=user&cols=" + term.cols + "&rows=" + term.rows + (start ? "&cwd=" + encodeURIComponent(start) : ""));
       prompted = false; // 新的 shell：等它的第一个提示符
       ws.binaryType = "arraybuffer";
       ws.onopen = function () {
         if (V.disposed) return;
         alive = true;
-        if (TERMS() && ws.id) { if (!TERMS().get(ws.id)) TERMS().add({ id: ws.id, name: spec.name || "", cwd: cwd }); V.termId = ws.id; retitle(); }
-        if (LOC && spec.back && !ws.attached) { writeBack(); spec.back = null; } // 原来的 shell 没了：留着的字写回去，下面接新的
+        if (TERMS() && ws.id) { if (!TERMS().get(ws.id)) TERMS().add({ id: ws.id, name: spec.name || "", cwd: cwd, tmux: binding || undefined }); V.termId = ws.id; retitle(); }
+        if (LOC && spec.back && !ws.attached && !argv) { writeBack(); spec.back = null; } // 原来的 shell 没了：留着的字写回去，下面接新的
         if (ws.attached) prompted = true;
         if (LOC) P.win.persist(); // 记下这个 shell 的 id：页面刷新后接回来
         if (LOC && !V.cwdT) V.cwdT = setInterval(function () {
@@ -1652,6 +1756,7 @@
             if (V.disposed) return;
             if (d && d !== cwd) { cwd = d; retitle(); P.win.persist(); }
             var f = ws.fg && ws.lastFg ? ws.lastFg() : null, had = V.fg;
+            if (TERMS() && ws.id) TERMS().observeForeground(ws.id, f);
             V.fg = f; // 前台在跑什么（侧栏据此标出哪个标签页在跑 Claude Code）
             if (f) fgTitle = osc; else if (had && osc && osc === fgTitle) { osc = ""; retitle(); } // 程序退了：它设的标题换回「目录 — shell」
             if (window.STUDIO && (had && had.pid) !== (f && f.pid)) STUDIO.fgChanged(P, f); // 前台换了程序：上一个交的元素收掉
@@ -1670,6 +1775,7 @@
       };
     }
     V.render = function () {
+      if (P.el.classList.contains("pty-away")) return;
       host.style.display = "";
       if (!term) { make(); }
       term.options.theme = xtermTheme(termLight());
@@ -1678,7 +1784,7 @@
       if (!ws) connect();
       shown = true;
     };
-    V.fitted = function () { try { if (term) fit.fit(); } catch (e) { /* 忽略 */ } };
+    V.fitted = function () { try { if (term && !P.el.classList.contains("pty-away")) fit.fit(); } catch (e) { /* 忽略 */ } };
     V.xterm = function () { return term; }; // 测试、调试用
     V.afterScroll = function () {};
     // 在 xterm 里写几行（不经过 shell）：先清掉当前这行，写完敲一个回车过去——paimon 帮手脚本在等它（等到了才退出，shell 只画一次提示符）；
@@ -2540,6 +2646,13 @@
     if (searches) return items.length + " tool calls";
     return "Ran " + items.length + " command" + (items.length === 1 ? "" : "s");
   }
+  function toolInterruptionLabel(tool) {
+    const label = enLang() ? "Interrupted" : "已中断";
+    return Number.isFinite(tool.secs) ? label + " " + Number(tool.secs.toFixed(1)) + "s" : label;
+  }
+  function isInterruptedTurn(turn) {
+    return turn?.error === "Interrupted by user" || turn?.error?.startsWith?.("Interrupted · ");
+  }
   function runningPreview(tool) {
     var input = tool.input || {};
     var output = (tool.detail || []).flatMap(function (line) { return String(line).split("\n").map(currentTerminalLine); }).filter(function (line) { return line.trim(); });
@@ -2563,14 +2676,47 @@
     }
     return null;
   }
-  function showAgentQuota(P, rt, button) {
-    var old = P.el.querySelector(".agy-quota-popup");
-    if (old && old.matches(":popover-open")) { old.hidePopover(); old.remove(); return; }
-    if (old) old.remove();
-    var box = document.createElement("div");
-    box.className = "agy-quota-popup st-footer-popover";
+  function footerPopover(P, button, kind) {
+    const old = P.el.querySelector(".connector-footer-pop");
+    if (old) {
+      const same = old.classList.contains(kind);
+      old.hidePopover();
+      old.remove();
+      if (same) return null;
+    }
+    const box = document.createElement("div");
+    box.className = "connector-footer-pop st-footer-popover " + kind;
     box.setAttribute("popover", "manual");
     box.style.cssText = "position:fixed;inset:auto;margin:0;white-space:pre;font:" + getComputedStyle(button).font;
+    const triggerKey = button.dataset.footerChoice;
+    const events = new AbortController();
+    function close() { events.abort(); box.hidePopover(); box.remove(); }
+    function place(anchor, column, centered = false) {
+      const rect = anchor.getBoundingClientRect();
+      const bottom = composerRuleY(anchor) ?? rect.top - 5;
+      box.style.maxHeight = Math.max(1, bottom - 4) + "px";
+      const offset = centered ? (box.offsetWidth - rect.width) / 2 : column ? column.getBoundingClientRect().left - box.getBoundingClientRect().left : 0;
+      box.style.left = Math.max(4, Math.min(rect.left - offset, innerWidth - box.offsetWidth - 4)) + "px";
+      box.style.bottom = innerHeight - bottom + "px";
+    }
+    function show() {
+      P.el.appendChild(box);
+      box.showPopover({source:button});
+      document.addEventListener("pointerdown", e => {
+        const hit = e.target.closest?.("[data-footer-choice]");
+        if (!box.contains(e.target) && !button.contains(e.target) && !(hit && P.el.contains(hit) && hit.dataset.footerChoice === triggerKey)) close();
+      }, {capture:true, signal:events.signal});
+      document.addEventListener("keydown", e => {
+        if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); }
+      }, {capture:true, signal:events.signal});
+      box.addEventListener("toggle", e => { if (e.newState === "closed") { events.abort(); box.remove(); } });
+    }
+    return {box, show, place, close};
+  }
+  function showAgentQuota(P, rt, button) {
+    const popup = footerPopover(P, button, "agy-quota-popup");
+    if (!popup) return;
+    const {box, close: dismiss} = popup;
     var agyPeriods = {"gemini-5h":"Gemini · 5h", "gemini-weekly":"Gemini · weekly", "3p-5h":"Third-party · 5h", "3p-weekly":"Third-party · weekly"};
 
     box.style.columnGap = "0.65em";
@@ -2618,26 +2764,14 @@
     }
     refreshRows();
     if (!periodAnchor) return;
-    P.el.appendChild(box);
-    box.showPopover({source:button});
+    popup.show();
     box.style.display = "grid";
     var tick = setInterval(() => {
       if (box.isConnected && box.matches(":popover-open")) refreshRows();
       else clearInterval(tick);
     }, 1000);
-    var rect = button.getBoundingClientRect();
-    box.style.left = Math.max(4, Math.min(rect.left - (periodAnchor.getBoundingClientRect().left - box.getBoundingClientRect().left), innerWidth - box.offsetWidth - 4)) + "px";
-    box.style.top = Math.max(4, (composerRuleY(button) ?? rect.top - 5) - box.getBoundingClientRect().height) + "px";
-    var events = new AbortController();
-    function dismiss() { events.abort(); box.hidePopover(); box.remove(); }
-    box.addEventListener("click", dismiss, {signal:events.signal});
-    document.addEventListener("pointerdown", e => {
-      if (!box.contains(e.target) && !button.contains(e.target) && !e.target.closest?.('button[title="查看额度"]')) dismiss();
-    }, {capture:true, signal:events.signal});
-    document.addEventListener("keydown", e => {
-      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); dismiss(); }
-    }, {capture:true, signal:events.signal});
-    box.addEventListener("toggle", e => { if (e.newState === "closed") { events.abort(); box.remove(); } });
+    popup.place(button, periodAnchor);
+    box.addEventListener("click", dismiss);
   }
   function filteredParts(turn, mode, rt) {
     var live = isCurrentToolTurn(turn, rt);
@@ -2650,15 +2784,18 @@
         (p.phase !== "progress" && !live && i > lastTool);
     });
   }
+  function filterLines(count) {
+    var lines = ["M2 4h12", "M2 8h12", "M2 12h8"].map(function (path, i) {
+      return '<path d="' + path + '"' + (i < count ? '' : ' stroke="#999" opacity=".55"') + '/>';
+    }).join("");
+    return '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">' + lines + '</svg>';
+  }
   function filterButton(pane) {
     if (!pane || !pane.program || !pane.program.agentId) return "";
     var mode = pane.textFilter, label = mode === "body" ? "正文" : mode === "final" ? "最终回复" : "完整视图";
     var count = mode === "final" ? 1 : mode === "body" ? 2 : 3;
-    var lines = ["M2 4h12", "M2 8h12", "M2 12h8"].map(function (path, i) {
-      return '<path d="' + path + '"' + (i < count ? '' : ' stroke="#999" opacity=".55"') + '/>';
-    }).join("");
     var title = "会话内容筛选 · " + label;
-    return '<button data-t="text-filter" title="' + title + '" aria-label="' + title + '"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">' + lines + '</svg></button>';
+    return '<button data-t="text-filter" title="' + title + '" aria-label="' + title + '">' + filterLines(count) + '</button>';
   }
   function cycleTextFilter(pane) {
     var next = {"": "body", body: "final", final: ""};
@@ -2730,7 +2867,7 @@
           // 子 Agent：几档之外还能挑显示哪几块——任务说明（交给它的 prompt）、过程（它自己的每一步）、结果（它的报告）
           if (c[0] === "toolAgent") it.items = function () { return base().concat([{ sep: true }, flag("agentPrompt", "任务说明"), flag("agentSteps", "子 Agent 过程"), flag("agentResult", "结果")]); };
           return it;
-        }).concat([{ sep: true }, { label: "按工具", items: function () { return byTool(agentId); } }, { sep: true }, flag("mergeReads", "合并连续的读取与搜索"), flag("errorsFull", "出错的结果总是完整显示")]);
+        }).concat([{ sep: true }, { label: "按工具", items: function () { return byTool(agentId); } }, { sep: true }, flag("mergeReads", "合并连续的工具调用"), flag("errorsFull", "出错的结果总是完整显示")]);
       } },
       agentMsgItem(MI, acc, modes),
       { label: "你用 ! 运行的命令", icon: MI.term, value: nameOf(BASH_MODES, modeNow("bashOut")), items: modes("bashOut", BASH_MODES) },
@@ -2812,7 +2949,7 @@
       { key: "agentSteps", label: "子 Agent：过程", desc: "子 Agent 的执行步骤（如有记录）", kind: "toggle", value: val("agentSteps") !== false },
       { key: "agentResult", label: "子 Agent：结果", desc: "子 Agent 返回的最终报告", kind: "toggle", value: val("agentResult") !== false },
       { key: "toolModes", label: "按工具", desc: "为单个工具设置显示级别，优先于所属类别；仅列出此对话中使用过的工具", kind: "button", act: "bytool", text: tmN ? tmN + " 个单独设置…" : "按工具…" },
-      { key: "mergeReads", label: "合并连续的读取与搜索", desc: "将连续的读取和搜索合并为一行（如 Read 3 files, searched for 2 patterns），点按可展开每一项", kind: "toggle", value: val("mergeReads") !== false },
+      { key: "mergeReads", label: "合并连续的工具调用", desc: "读取与搜索、创建子 Agent、查询 Agent 状态等连续操作分别成组，点按可展开详情。", kind: "toggle", value: val("mergeReads") !== false },
       { key: "errorsFull", label: "出错的结果总是完整显示", desc: "无论所属类别如何设置，失败的调用始终完整显示（红色）", kind: "toggle", value: val("errorsFull") !== false },
       // Agent 消息：全部一档（选了就把下面单独设的都放回继承），收到的 / 发出的 / 子 Agent 报告各自能单独设；启动子 Agent 就是 工具 › 子 Agent 那一档
       { head: "Agent 消息" },
@@ -2989,11 +3126,13 @@
         option("info","状态信息",footerEnabled("info",cfg.footInfo !== false),MI.info || MI.eye), {sep:true}];
       var connector = agent.connector;
       var fields = [["context","上下文"]];
+      if (rt.todo && (rt.weeklyLabel || rt.footerFields || rt.models)) fields.unshift(["tasks","任务清单"]);
+      if (agent.goal?.text || !agent.claude || connector === "codex" || rt.label === "Claude Code") fields.unshift(["goal","Goal"]);
       if (rt.quotaLabel || rt.weeklyLabel || rt.limits) fields.push(["quota","额度"]);
       if (connector === "dsh" || !agent.claude) fields.push(["balance","余额"]);
       if (connector === "agy") fields.push(["mode","运行模式"],["cron","定时任务"]);
       var icons = {context: MI.contextWindow, quota: MI.quotaGauge, balance: MI.wallet, mode: MI.sliders, cron: MI.clock};
-      var symbols = {context: "rectangle.split.3x1", quota: "gauge.medium", balance: "creditcard", mode: "slider.horizontal.3", cron: "clock"};
+      var symbols = {goal: "target", tasks: "checklist", context: "rectangle.split.3x1", quota: "gauge.medium", balance: "creditcard", mode: "slider.horizontal.3", cron: "clock"};
       return items.concat(fields.map(([key,label]) => option(key,label,footerEnabled(key),icons[key],symbols[key])));
     }
     V.claude = !!agent.claude;
@@ -3050,7 +3189,17 @@
     };
     function agyTerminalWait() { return rt.backgroundWaitSince?.() || 0; }
     var terminalWaitLabel = "Waiting for background terminal";
+    V.errorLabel = function () {
+      const interrupted = rt.interruptedLabel?.();
+      if (interrupted) return interrupted;
+      const turn = rt.session().turns.at(-1);
+      return turn?.error && !/^Interrupted(?: by user| · )/.test(turn.error) ? (String(turn.error).match(/^([A-Z][A-Z_0-9]*\s*\(code \d+\))/i)?.[1] || "Error") : "";
+    };
     V.reconnectLabel = () => rt.reconnectLabel?.() || "";
+    function errorStatusText(label) {
+      return label === "Error" || label === "Interrupted" ? label : "Error · " + label;
+    }
+    V.compacting = () => !!rt.compacting || rt.stream?.specialStatus === "Compacting context";
     V.waitingLabel = function () {
       if (V.reconnectLabel()) return V.reconnectLabel();
       var stream = rt.stream;
@@ -3166,7 +3315,7 @@
           var tsw = rt.session().turns, rcT = ldt ? tsw[tsw.indexOf(ldt) + 1] : null; if (rcT && rcT.recap !== undefined && blocks.has(rcT)) drawTurn(rcT); // 跟在它后面的回顾（做完那一行在回顾上面 ↔ 输入框下面）
         }
         renderStatus(); if (!fsash) renderInput();
-        var tabStatus = [V.title(), V.working(), V.waitingLabel(), !!V.needsYou(), P.bell, P.finishedAgent, P._tabWorking].join("|");
+        var tabStatus = [V.title(), V.working(), V.compacting(), V.waitingLabel(), !!V.needsYou(), P.bell, P.finishedAgent, P._tabWorking].join("|");
         if (lastTabStatus !== tabStatus) {
           lastTabStatus = tabStatus;
           if (P.win.syncTitlesSoon) P.win.syncTitlesSoon(); else P.win.syncTitles();
@@ -3376,6 +3525,21 @@
     // 跳到某一问（搜索结果）：滚过去，闪一下
     // 跳到一问（搜索里点的那一处）：给了找到的字就在这一问里找到第 nth 处、滚到它在屏幕上三分之一的地方、亮一下（不是只跳到这一问开头——一问很长时差好几屏）；
     //   折行、行首的缩进不算（照字连起来找），不分大小写；这一问里没画出来（收着的工具输出里）就退回到这一问开头
+    let revealedSpawn;
+    V.revealCodexSpawn = function (turn, childId) {
+      revealedSpawn = turn.parts?.find(p => p.name === "Agent" && p.input?.childThreadId === childId);
+      if (!revealedSpawn) return false;
+      if (!blocks.has(turn) && pendTurns) flushTurns();
+      drawTurn(turn);
+      const row = blocks.get(turn)?.querySelector('[data-spawn-child="' + CSS.escape(childId) + '"]');
+      if (!row) return false;
+      row.scrollIntoView({block:"center"});
+      P.onScroll(true);
+      const range = document.createRange();
+      range.selectNodeContents(row.querySelector(".vs-codex-child") || row);
+      markFound(range);
+      return true;
+    };
     V.reveal = function (turn, needle, nth, ctx) {
       if (!blocks.get(turn) && pendTurns) flushTurns(); // 要跳去的还没补画：先全补上
       var b = blocks.get(turn);
@@ -4033,10 +4197,13 @@
     }
     function* turnRows(turn, live, incremental) {
       groupClocks.delete(turn);
-      var r = new P.Rows().text([""]), D = P.DIM, hdr = null;
+      var r = new P.Rows(), D = P.DIM, hdr = null;
       // 时间戳（设置 › 对话 › 时间戳）：每一块第一行的右边一个时间（绝对定位、字由 ::after 画：不占排版的宽度，也不会被选中、拷走）；
       // 「始终显示」时换天的地方先一条「今天」「昨天」「9月26日」
       var tsm = tsModeOf(P.view), stamps = [], tI = rt.session().turns.indexOf(turn), lastEnd = turn.at || 0;
+      // Codex prompts already have their own top padding.
+      if (!(agent.connector === "codex" && turn.ask && !turn.system && vmode("prompts") && isInterruptedTurn(rt.session().turns[tI - 1]))) r.text([""]);
+      if (tI === 0 && rt.forkOrigin && !rt.more?.()) r.block(STUDIO.forkOriginHtml(rt.forkOrigin));
       var mark = function (t) { if (tsm === "hide" || !t) return; var n = r.rows.length; r.pending.forEach(function (l) { n += String(l).split("\n").length; }); stamps.push([n, t]); };
       // 一块 html（灰底的问、能点开的一组）：时间放进它里面第一行；一行字：放在这一行的最前面
       // 空行只留一行（同 Claude Code：两块之间正好空一行）——什么都没画的那一块不留它前面的空行；这一问末尾的空行不要（下一问开头自己有一行）
@@ -4204,20 +4371,67 @@
         if (tm === "expanded" && turn.thinking) displayThought.trim().split("\n").forEach(function (p) { wrap(p, P.cols - 2).forEach(function (l) { r.text(["  " + D + ITALIC + l + RESET]); }); });
       }
       var parts = turn.parts || [{ kind: "text", text: turn.answer || "" }], group = [], gi = 0, ti = rt.session().turns.indexOf(turn);
+      const frame = rt.plannerFrame;
+      if (frame && turn.agyUserStep === frame.userStep && turn === rt.session().turns.at(-1)) {
+        parts = parts.slice();
+        if (frame.thought && !parts.some(p => p.kind === "agyThinking" && p.step === frame.step))
+          parts.push({kind:"agyThinking", text:frame.thought, streaming:!frame.done && !frame.answer});
+        if (frame.answer && !turn.agyTextSteps?.has(frame.step))
+          parts.push({kind:"text", text:frame.answer, whole:true, phase:"final"});
+      }
       // 一次工具调用 = 调用 + 结果：每类按设置的档位画（完整 / 预览 / 只看调用 / 隐藏）；点调用那一行在「完整」和「只看调用」之间切（open 里记着，没点过就跟设置）
       var merge = vflag("mergeReads") !== false, readM = vmode("toolRead"), lastTool = -1;
+      let showedToolInterruption = false;
       parts.forEach(function (p, i) { if (p.kind === "tool") lastTool = i; });
       var lvlOf = function (key, m) { return verbose ? "full" : key in open ? (open[key] ? "full" : "call") : m === "hidden" ? "call" : m; };
       var gIdx = []; // 并在一组里的每一条是第几块（只有一条命令的组：照常画成一条）
+      function codexChildLink(child, target, width) {
+        const label = escHtml(clip(String(target).replace(/\s+/g, " "), Math.max(5, width)));
+        return child ? '<a class="vs-codex-child" href="#vs-codex-child:' + escHtml(child) + '" data-label="' + escHtml(target) + '">' + label + '</a>' :
+          '<span class="hot">' + label + '</span>';
+      }
       // 一次工具调用：● Tool(参数) + 按档位的结果（点调用那一行在「完整」和「只看调用」之间切）
       var oneTool = function (p, i, m) {
-        if (m === "hidden" && p.status !== "running") return; // 隐藏的类：跑着的时候照样露一行（看得出在做什么），跑完就不显示
+        if (m === "hidden" && p.status !== "running" && p !== revealedSpawn) return; // A jump from a child reveals its creation record even in a filtered view.
         var pk = ti + ":p" + i;
-        if ((p.agyAction === "ask_question" || (agent.connector === "codex" && p.name === "wait")) && p.detail?.length) {
+        if (p.status === "interrupted") {
+          const full = lvlOf(pk, m) === "full";
+          r.text([""]); mark(p.t0);
+          r.block('<span class="grp' + (full ? ' open' : '') + '" data-key="' + pk + '" data-def="' + (m === "full" ? "full" : "preview") + '"><span class="hot">' + P.toHtml(toolRows(p, full ? "full" : "preview")) + '</span></span>');
+          if (i === lastTool) showedToolInterruption = true;
+          return;
+        }
+        if (p.input?.collaboration) {
+          var defaultOpen = verbose || m === "full";
+          var expanded = pk in open ? !!open[pk] : defaultOpen;
+          const spawn = p.name === "Agent", child = p.input.childThreadId, target = p.input.target;
+          var rows = toolRows(p, expanded ? "full" : "call", !!target);
+          r.text([""]); mark(p.t0);
+          var heading = '<span class="hot">' + P.toHtml(rows.slice(0, 1)) + '</span>';
+          if (spawn) heading += " " + STUDIO.subagentIcon(p.input.forked);
+          if (target) heading += " " + codexChildLink(child, target, P.cols - W(rows[0]) - (spawn ? 4 : 2));
+          var detail = rows.length > 1 ? "\n" + P.toHtml(rows.slice(1)) : "";
+          const origin = spawn && child ? ' data-spawn-child="' + escHtml(child) + '"' : '';
+          r.block('<span class="grp' + (expanded ? ' open' : '') + '"' + origin + ' data-key="' + pk + '" data-def="' + (defaultOpen ? "full" : "call") + '">' + heading + (expanded ? detail : '<span class="hot">' + detail + '</span>') + '</span>');
+          return;
+        }
+        if ((p.agyAction === "ask_question" && p.detail?.length) || (agent.connector === "codex" && p.name === "wait")) {
           var expanded = pk in open ? open[pk] : verbose || m === "full";
           var rows = [toolRows(p, "call")[0]];
           if (agent.connector === "codex" && p.name === "wait") {
-            appendCodexOutput(rows, p.detail, expanded, "  ⎿  ", "     ", D);
+            if (p.waitTarget) {
+              rows.push("  ⎿  " + p.waitTarget.label + RESET);
+              if (expanded && p.waitTarget.command && p.waitTarget.command !== p.waitTarget.label) {
+                p.waitTarget.command.split(/\r?\n/).forEach(line => rows.push("     " + D + line + RESET));
+              }
+            }
+            if (p.summary) rows.push((rows.length === 1 ? "  ⎿  " : "     ") + D + p.summary + RESET);
+            if (expanded && p.input) {
+              Object.entries(p.input).forEach(([key, value]) => {
+                rows.push("     " + D + key + ": " + String(value) + RESET);
+              });
+            }
+            appendCodexOutput(rows, p.detail || [], expanded, rows.length === 1 ? "  ⎿  " : "     ", "     ", D);
           }
           var details = p.name === "wait" ? [] : expanded ? p.detail : [p.summary || p.detail[0]];
           details.forEach(function (line) {
@@ -4269,7 +4483,38 @@
         }
         if (p.thumb && /^data:image\//.test(p.thumb) && lvl !== "call") r.block(imageRefs([p.thumb], 5));
       };
-      if (P.textFilter) {
+      var em = vmode("sysErrors");
+      var sysLine = function (text, tone, key) {
+        if (tone === RED && agent.connector === "agy") {
+          const [message, identifier] = String(text).split(/ · (?=Error ID: )/);
+          const width = Math.max(1, P.cols - 2);
+          r.text(wrap(message, width).map((line, i) => RED + (i ? "  " : DOT + " ") + line + RESET));
+          if (identifier) r.text(wrap(identifier, width).map(line => "  " + D + line + RESET));
+          return;
+        }
+        var all = wrap(String(text), P.cols - 6), full = verbose || (key in open ? !!open[key] : P.textFilter || em === "full"), ls = full || all.length < 2 ? all : [clip(String(text).replace(/\s+/g, " "), P.cols - 8)];
+        var rows = ls.map(function (l, i) { return (i ? "     " : "  " + D + "⎿" + RESET + "  " + (all.length > 1 ? HOT : "")) + tone + l + RESET + (!i && all.length > 1 ? HOT_END : ""); });
+        if (all.length < 2) r.text(rows); else r.block('<span class="grp' + (full ? " open" : "") + '" data-key="' + key + '">' + hotHtml(rows) + "</span>");
+      };
+      const renderTurnError = () => {
+        if (!turn.error || em === "hidden") return;
+        const error = String(turn.error);
+        const interrupted = isInterruptedTurn(turn);
+        if (showedToolInterruption && (error === "Interrupted by user" || error === "Interrupted · Codex")) return;
+        if (P.textFilter && !interrupted) r.text([""]);
+        mark(turn.stats?.at || lastEnd);
+        if (interrupted) {
+          const reason = error !== "Interrupted · Codex" && error.startsWith("Interrupted · ") ? error.slice("Interrupted · ".length) : "";
+          const label = (enLang() ? "Interrupted" : "已中断") + (reason ? " · " + reason : "");
+          r.text(wrap(label, Math.max(1, P.cols - 2)).map(line => "  " + D + line + RESET));
+        } else if (agent.connector === "codex" && !P.textFilter) {
+          const key = ti + ":err", expanded = open[key] === true;
+          const lines = [HOT + RED + "Error" + RESET + HOT_END];
+          if (expanded) lines.push(...wrap(error, P.cols - 6));
+          r.block('<span class="grp' + (expanded ? " open" : "") + '" data-key="' + key + '" data-def="call">' + hotHtml(lines) + "</span>");
+        } else sysLine(error, RED, ti + ":err");
+      };
+      if (P.textFilter && !(revealedSpawn && parts.includes(revealedSpawn))) {
         filteredParts(turn, P.textFilter, rt).forEach(function (part) {
           if (part.kind === "tool") {
             var earlier = parts.slice(0, turn.beforeCompaction ? lastTool + 1 : lastTool).filter(function (item) { return item.kind === "tool"; });
@@ -4277,6 +4522,7 @@
               var key = ti + ":tool-history";
               r.text([""]);
               var expanded = historyTop.has(turn);
+              if (expanded && turn.beforeCompaction && part.status === "interrupted") showedToolInterruption = true;
               var summary = hotHtml(["  " + HOT + D + toolHistoryTitle(earlier) + RESET + HOT_END]);
               var details = expanded ? earlier.map(function (item) {
                 return P.toHtml(toolRows(item, "full"));
@@ -4292,7 +4538,9 @@
                 return (i ? "     " : "  ⎿  ") + D + clip(line, Math.max(1, P.cols - 6)) + RESET;
               }));
             }
-            r.text([""]); mark(part.t0);
+            if (!earlier.length || part.status !== "interrupted") r.text([""]);
+            mark(part.t0);
+            if (part.status === "interrupted") showedToolInterruption = true;
             var reserveRows = part.status === "running" && !parts.slice(lastTool + 1).some(item => item.kind === "text" && item.text?.trim());
             r.block('<span class="grp dense-latest' + (reserveRows ? ' running-tail' : '') + (full ? ' open' : '') + '" data-key="' + latestKey + '" data-def="preview"><span class="hot">' +
               P.toHtml(full ? latestRows : latestRows.slice(0, 5)) + '</span></span>');
@@ -4306,6 +4554,7 @@
             else r.text(answer(translated || part.text));
           }
         });
+        renderTurnError();
         return done();
       }
       // Claude Code 的提问（AskUserQuestion）答完了（同 2.1.281）：空一行，「⏺ User answered Claude's questions:」，下面每题「⎿  · 问题 → 回答」（inactive 灰）；
@@ -4381,6 +4630,66 @@
         }
         group = []; gIdx = []; gThink = null;
       };
+      const isCodexSpawn = p => p?.kind === "tool" && p.status !== "interrupted" && p.name === "Agent" && p.input?.collaboration;
+      const visibleSpawn = p => toolMode(p) !== "hidden" || p.status === "running" || p === revealedSpawn;
+      let spawnThrough = -1;
+      function renderCodexSpawns(first, start, mode) {
+        if (start <= spawnThrough || !visibleSpawn(first)) return;
+        flushGroup();
+        if (!merge || (vflag("toolModes") || {}).Agent) return oneTool(first, start, mode);
+        let end = start + 1;
+        while (isCodexSpawn(parts[end]) && !parts[end].thinkBefore?.length && visibleSpawn(parts[end])) end++;
+        if (end === start + 1) return oneTool(first, start, mode);
+        spawnThrough = end - 1;
+        const items = parts.slice(start, end);
+        const key = "codex-spawn:" + (first.id || ti + ":" + start);
+        const defaultOpen = verbose || items.some(p => toolMode(p) === "full");
+        const expanded = key in open ? !!open[key] : defaultOpen;
+        const shared = field => items.every(p => p.input[field] === first.input[field]) ? first.input[field] : "";
+        const model = shared("model"), effort = shared("effort");
+        const settings = [model, effort].filter(Boolean).join(" · ");
+        const dot = items.some(p => p.status === "error") ? RED + DOT : items.some(p => p.status === "running") ? D + DOT_RUN : D + DOT;
+        const title = "Spawn " + items.length + " subagents";
+        const html = [hotHtml([dot + RESET + " " + HOT + BOLD + title + RESET + HOT_END +
+          (settings ? D + " · " + clip(settings, Math.max(5, P.cols - W(title) - 5)) + RESET : "")])];
+        items.forEach((p, index) => {
+          const a = p.input, child = a.childThreadId, target = a.target || child || "agent";
+          const state = p.status === "error" ? "Failed" : p.status === "running" ? "Running…" : "";
+          const label = codexChildLink(child, target, P.cols - 8 - (state ? W(state) + 3 : 0));
+          html.push('<span' + (child ? ' data-spawn-child="' + escHtml(child) + '"' : '') + '>' +
+            P.toHtml([index ? "     " : "  " + D + "⎿" + RESET + "  "]) + STUDIO.subagentIcon(a.forked) + " " + label +
+            (state ? P.toHtml([D + " · " + (p.status === "error" ? RED : "") + state + RESET]) : "") + '</span>');
+          if (expanded) {
+            const details = collaborationDetailLines(p, true, Math.max(8, P.cols - 8), [!model && a.model, !effort && a.effort]);
+            if (details.length) html.push(P.toHtml(details.map(line => "       " + D + line + RESET)));
+          }
+        });
+        if (!expanded) html.push(hotHtml(["     " + D + HOT + "+ Show details" + HOT_END + RESET]));
+        r.text([""]); mark(first.t0);
+        r.block('<span class="grp' + (expanded ? ' open' : '') + '" data-key="' + escHtml(key) + '" data-def="' + (defaultOpen ? "full" : "call") + '">' + html.join("\n") + '</span>');
+      }
+      let checkThrough = -1;
+      function renderAgentChecks(first, start, mode) {
+        if (start <= checkThrough) return;
+        flushGroup();
+        if (mode === "hidden" && first.status !== "running") return;
+        const items = [first], overrides = vflag("toolModes") || {};
+        if (merge && !overrides[first.name]) {
+          for (let i = start + 1; i < parts.length; i++) {
+            const next = parts[i];
+            if (!next.agentCheck || next.status === "interrupted" || next.thinkBefore?.length || overrides[next.name] ||
+                (toolMode(next) === "hidden" && next.status !== "running")) break;
+            items.push(next);
+          }
+        }
+        checkThrough = start + items.length - 1;
+        const key = "agent-checks:" + (first.id || ti + ":" + start);
+        const byDefault = verbose || mode === "full" && first.status !== "error";
+        const expanded = key in open ? !!open[key] : byDefault;
+        r.text([""]); mark(first.t0);
+        r.block('<span class="grp agent-checks' + (expanded ? ' open' : '') + '" data-key="' + escHtml(key) + '" data-def="' +
+          (byDefault ? "full" : "call") + '">' + hotHtml(agentCheckRows(items, expanded, true)) + '</span>');
+      }
       var agyThrough = -1;
       function agyHistoryGroup(first, start, mode) {
         var commands = first.name === "Bash" && first.input.command?.includes("\n");
@@ -4458,6 +4767,11 @@
       var firstAgyEvent = agent.connector === "agy" && parts.find(p => p.kind !== "agyThinking" || tm !== "hidden");
       if (turn.ask && vmode("prompts") && firstAgyEvent && ["tool", "agyThinking"].includes(firstAgyEvent.kind)) r.text(["\u00a0"]);
       function renderPart(p, i) {
+        if (p.kind === "agyError") {
+          flushGroup();
+          if (em !== "hidden") sysLine(p.text, RED, ti + ":err" + i);
+          return;
+        }
         if ((agent.connector === "agy" && p.kind === "agyThinking") || p.kind === "thinking") {
           if (p.kind === "thinking" && (tm !== "hidden" || agent.connector !== "dsh")) flushGroup();
           if (tm !== "hidden") {
@@ -4496,6 +4810,9 @@
         if (p.kind === "tool") {
           lastEnd = Math.max(lastEnd, (p.t0 || lastEnd) + (p.secs || 0) * 1000); // 下一段话的时间（没记的时候）：这个工具跑完的时候
           var m = toolMode(p), bg = p.status === "background" || (p.input && p.input.run_in_background);
+          if (p.status === "interrupted") { flushGroup(); oneTool(p, i, m); return; }
+          if (agent.connector === "codex" && isCodexSpawn(p)) { renderCodexSpawns(p, i, m); return; }
+          if (p.agentCheck) { renderAgentChecks(p, i, m); return; }
           if (agent.connector === "codex" && p.status === "error") { flushGroup(); oneTool(p, i, m); return; }
           if (ccs) {
             // 同 Claude Code 2.x：读、搜、列、命令（MCP 也是）连着的并成一组——跑完的一条命令也是（Ran 1 shell command），在跑的、出错的也在组里（出错的在组下面红字）；
@@ -4606,33 +4923,16 @@
         renderPart(parts[i], i);
         if (incremental) yield;
       }
-      if (rt.liveStatus && agyShowsLiveThought() && turn === rt.session().turns.at(-1)) {
-        r.text([D + clip(rt.liveStatus, P.cols) + RESET]);
-      }
       addThink(turn.think);
       flushGroup(true);
       // 系统错误（不是模型说的、也不是工具的）：API 出错（402、429、5xx）、网络、登录、沙盒、中断、模型什么都没回……
       // 同 Claude Code 紧跟一行「⎿  API Error: …」（红；中断、没内容是灰的），不是 ⏺ 开头的一段话（那样像 agent 自己说的）。按「系统错误」的档位：
       // 完整 / 一行（长的截成一行，点一下看全）/ 隐藏；工具自己的失败不在这里（归工具那几类）
-      var em = vmode("sysErrors");
-      var sysLine = function (text, tone, key) {
-        var all = wrap(String(text), P.cols - 6), full = verbose || (key in open ? !!open[key] : em === "full"), ls = full || all.length < 2 ? all : [clip(String(text).replace(/\s+/g, " "), P.cols - 8)];
-        var rows = ls.map(function (l, i) { return (i ? "     " : "  " + D + "⎿" + RESET + "  " + (all.length > 1 ? HOT : "")) + tone + l + RESET + (!i && all.length > 1 ? HOT_END : ""); });
-        if (all.length < 2) r.text(rows); else r.block('<span class="grp' + (full ? " open" : "") + '" data-key="' + key + '">' + hotHtml(rows) + "</span>");
-      };
-      var tErr = (turn.stats && turn.stats.at) || lastEnd;
-      if (em !== "hidden" && (turn.error || (turn.note && turn.ask !== undefined))) mark(tErr);
-      if (em === "hidden") { /* 系统错误不显示 */ }
-      else if (turn.error === "Interrupted by user" && agent.connector === "codex") r.text(["", D + "▪ Conversation interrupted – use /feedback if something went wrong" + RESET]);
-      else if (turn.error === "Interrupted by user") r.text(["  " + D + "⎿" + RESET + "  " + (V.style !== "teyvat" ? D + (agent.connector === "codex" ? "Conversation interrupted · tell the model what to do differently" : "Interrupted · What should Claude do instead?") : RED + "Interrupted" + RESET + D + " · What should " + agent.name + " do instead?") + RESET]);
-      else if (/^Interrupted · /.test(turn.error || "")) r.text(["  " + D + "⎿" + RESET + "  " + RED + "Interrupted" + RESET + D + " · " + turn.error.slice(14) + RESET]);
-      else if (turn.error && agent.connector === "codex") {
-        var errorKey = ti + ":err", errorOpen = open[errorKey] === true;
-        var errorLines = [HOT + RED + "Error" + RESET + HOT_END];
-        if (errorOpen) errorLines.push.apply(errorLines, wrap(String(turn.error), P.cols - 6));
-        r.block('<span class="grp' + (errorOpen ? " open" : "") + '" data-key="' + errorKey + '" data-def="call">' + hotHtml(errorLines) + "</span>");
-      } else if (turn.error) sysLine(turn.error, RED, ti + ":err");
-      if (turn.note && turn.ask !== undefined && em !== "hidden") sysLine(turn.note, D, ti + ":note"); // 「(no content) · stop_reason: …」这类
+      renderTurnError();
+      if (turn.note && turn.ask !== undefined && em !== "hidden") {
+        mark(turn.stats?.at || lastEnd);
+        sysLine(turn.note, D, ti + ":note");
+      }
       // 结尾那行（同 Claude Code）：✻ Brewed for 6m 51s——过去式的词每一问不一样；打开了「时间」再加 done 3:04 PM。
       //   后面紧跟着一条「※ recap」的：这一行挪到 recap 下面（总在最下面），这里不画
       var nxT = rt.session().turns[tI + 1];
@@ -4733,7 +5033,7 @@
       if (slow) {
         rows.push(D + DOT + RESET + " " + describe(running, true) + "…");
         var cur = running[running.length - 1];
-        var what = cur.name === "Bash" ? "$ " + String((cur.input || {}).command || "").replace(/\s*\n\s*/g, " ↵ ") : (TOOL_NAMES[cur.name] || cur.name) + "(" + toolArg(cur) + ")";
+        var what = cur.name === "Bash" ? "$ " + String((cur.input || {}).command || "").replace(/\s*\n\s*/g, " ↵ ") : (TOOL_NAMES[cur.name] || cur.name) + callArgs(cur, toolArg(cur));
         var wl = wrap(what, P.cols - 7), more = wl.length > 3;
         wl.slice(0, 3).forEach(function (l, i) { rows.push((i ? "     " : "  " + D + "⎿" + RESET + "  ") + D + (more && i === 2 ? clip(l, P.cols - 8) + "…" : l) + RESET); });
         if (cur.detach) rows.push("     " + D + "(ctrl+b to run in background)" + RESET);
@@ -4871,14 +5171,14 @@
       }
       return out;
     }
-    function codeRows(text, fp, max) {
+    function codeRows(text, fp, max, indent = "      ") {
       var D = P.DIM, src = String(text).replace(/\r/g, "").replace(/^\t+/gm, function (t) { return "  ".repeat(t.length); }).split("\n");
       if (src.length > 1 && src[src.length - 1] === "") src.pop();
-      var take = src.slice(0, max || 2000), digits = String(take.length).length, hl = hlEach(take, langOf(fp)), rows = [], used = 0, w = Math.max(10, P.cols - 7 - digits);
+      var take = src.slice(0, max || 2000), digits = String(take.length).length, hl = hlEach(take, langOf(fp)), rows = [], used = 0, w = Math.max(1, P.cols - indent.length - digits - 1);
       for (var i = 0; i < take.length && (!max || rows.length < max); i++) {
         var segs = hl ? termLines(hl[i], w) : wrap(take[i], w);
         if (!segs.length) segs = [""];
-        for (var j = 0; j < segs.length && (!max || rows.length < max); j++) rows.push("      " + (j ? " ".repeat(digits) : D + String(i + 1).padStart(digits) + RESET) + " " + segs[j]);
+        for (var j = 0; j < segs.length && (!max || rows.length < max); j++) rows.push(indent + (j ? " ".repeat(digits) : D + String(i + 1).padStart(digits) + RESET) + " " + segs[j]);
         used = i + 1;
       }
       return { rows: rows, more: src.length - used };
@@ -4988,9 +5288,15 @@
       }
       return '<span class="grp ccg' + (isOpen ? " open" : "") + (run.length ? " live" : "") + (act ? "" : " done") + '" data-key="' + key + '"' + (items.length ? ' data-items="' + items.join(",") + '"' : "") + ">" + html + "</span>";
     }
+    function callArgs(p, text) {
+      if (p.name === "wait" || p.name === "sleep") return text ? " " + text : "";
+      return "(" + text + ")";
+    }
     function toolArg(p) {
       var a = p.input || {};
       if (/^mcp__/.test(p.name)) return mcpActionTitle(p) || a.file_path || "";
+      if (p.name === "sleep" && a.duration_ms != null) return a.description || "";
+      if (p.name === "wait") return [a.cell_id, a.yield_time_ms != null ? a.yield_time_ms / 1000 + "s limit" : ""].filter(Boolean).join(" · ");
       if (p.name === "help") return a.name || "";
       if (sysTitle(p)) { var cm = String(a.command || "").trim(); return cm.split(/\s+/)[0] === p.sys ? cm.replace(/^\S+\s*/, "") : cm; } // ⏺ Numbers(write A1:B3 …)：开头的命令名换成标题
       if (p.name === "web_search") return '"' + (a.query || "") + '"';
@@ -5002,6 +5308,7 @@
       if (/^Task(Update|Get)$/.test(p.name)) { var tid = a.taskId || a.task_id || a.id; return (tid ? "#" + tid : "") + (a.status ? " → " + a.status : ""); } // 同 Claude Code：TaskUpdate(#3 → completed)
       if (p.name === "TaskCreate") return a.subject || a.title || a.description || "";
       if (p.name === "Skill") return a.skill || a.command || "";
+      if (p.name === "Edit" && !a.file_path) return a.patchLabel || "";
       if (V.style !== "teyvat" && (a.file_path || a.notebook_path)) return ccPath(a.file_path || a.notebook_path, p.fullPath, p.cwd); // 同 Claude Code：那时所在目录里的写相对路径、家目录下的 ~/…；展开的写全路径
       return a.file_path || "";
     }
@@ -5144,8 +5451,90 @@
       if (p.name === "Read") return {type: "read", img: p.img, path: args.file_path, name: (args.file_path || "").split("/").pop()};
       return null;
     }
-    function toolRows(p, lvl) {
+    function collaborationDetailLines(p, full, width, settingsFields = [p.input.model, p.input.effort]) {
+      const a = p.input, body = a.message || a.summary || "";
+      const status = p.status === "error" ? "Failed" : a.acknowledged ?
+        (p.name === "Agent" ? "Started" : p.name === "Agent completed" ? "Completed" : p.name === "send_message" ? "Sent" : p.name === "followup_task" ? "Submitted" : "") :
+        (p.status === "running" ? "Running…" : "");
+      const settings = settingsFields.filter(Boolean).join(" · ");
+      if (!full) {
+        const summary = p.error || a.summary || body || settings || status;
+        return summary ? [clip(String(summary).replace(/\s+/g, " ").trim(), width)] : [];
+      }
+      const encrypted = enLang() ? "Message encrypted in Codex history" : "Codex 历史仅保存了加密正文";
+      const lines = body || a.protectedMessage ? termLines(body || encrypted, width) : [];
+      if (p.error) termLines(p.error, width).forEach(line => lines.push(line));
+      const meta = [status, settings, p.t0 && timeOf(p.t0)].filter(Boolean).join(" · ");
+      if (meta) lines.push(meta);
+      return lines;
+    }
+    function agentCheckRows(items, expanded, interactive) {
+      const palette = codexShellPalette[P.light ? "light" : "dark"];
+      const pending = items.some(p => p.status === "running"), failed = items.some(p => p.status === "error");
+      const dot = (failed ? RED : palette.muted) + (pending ? DOT_RUN : DOT) + RESET;
+      const waits = items.filter(p => p.agentCheck === "wait").length, lists = items.length - waits;
+      const count = (n, word) => n + " " + word + (n === 1 ? "" : "s");
+      const title = items.length === 1 ? (waits ? "Wait for agents" : "List agents") :
+        (pending ? "Checking agents" : "Checked agents") + RESET + " " + [waits && count(waits, "wait"), lists && count(lists, "list")].filter(Boolean).join(", ");
+      const hot = text => interactive ? HOT + text + HOT_END : text;
+      const rows = [dot + " " + hot(palette.foreground + BOLD + title + RESET)];
+      const width = Math.max(8, P.cols - 6);
+      function summaryRow(line) { rows.push((rows.length === 1 ? "  " + palette.muted + "⎿" + RESET + "  " : "     ") + line); }
+      let omitted = 0;
+      items.forEach(function (p, i) {
+        if (!expanded && i < items.length - 3 && p.status === "done") { omitted++; return; }
+        if (omitted) { summaryRow(hot(palette.muted + "… " + count(omitted, "earlier check") + RESET)); omitted = 0; }
+        const wait = p.agentCheck === "wait", verb = items.length === 1 ? "" : wait ? "Wait " : "List ";
+        let status = p.error || p.summary || (p.status === "error" ? "Failed" : "No result recorded");
+        if (p.status === "running") status = wait ? "Waiting…" : "Listing…";
+        if (p.status === "error" && expanded && p.detail?.length) status = "Failed";
+        const timeout = p.input?.timeout_ms, limit = wait && Number.isFinite(timeout) ? " · " + (timeout / 1000) + "s limit" : "";
+        const filter = !wait && p.input?.path_prefix ? " · " + p.input.path_prefix : "";
+        summaryRow(palette.reference + verb + RESET + (p.status === "error" ? RED : "") +
+          clip(String(status).replace(/\s+/g, " ").trim() + limit + filter, Math.max(1, width - W(verb))) + RESET);
+        if (expanded) {
+          const append = line => termLines(line, Math.max(8, width - 2)).forEach(row => rows.push("       " + palette.muted + row + RESET));
+          append(p.name + "(" + JSON.stringify(p.input || {}) + ")");
+          if (p.detail?.length) {
+            const raw = p.detail.join("\n");
+            let output = raw;
+            try { output = JSON.stringify(JSON.parse(raw), null, 2); } catch (_) { /* Plain text tool result. */ }
+            append(output);
+          }
+        }
+      });
+      if (interactive && !expanded) rows.push("     " + hot(palette.muted + "+ Show details" + RESET));
+      return rows;
+    }
+    function toolRows(p, lvl, separateChildLink) {
       if (lvl === true) lvl = "full"; else if (!lvl) lvl = "call";
+      const interrupted = p.status === "interrupted";
+      const js = p.name === "Code" && p.input?.language === "javascript";
+      if (js || interrupted) {
+        const input = p.input || {}, expanded = lvl === "full" || verbose;
+        const tone = interrupted || p.status === "running" ? P.DIM : p.status === "error" ? RED : GREEN;
+        const dot = tone + (p.status === "running" ? DOT_RUN : DOT) + RESET;
+        const label = interrupted ? (js ? "JavaScript" : p.name) : p.status === "running" ? "Running JavaScript" : "Ran JavaScript";
+        const status = interrupted ? toolInterruptionLabel(p) : "";
+        const summary = js ? input.description : input.command || input.description || input.target || toolArg(p);
+        const width = P.cols - W(label) - W(status) - (status ? 6 : 4);
+        const caption = !expanded && width > 1 && summary ? clip(String(summary).split("\n")[0], width) : "";
+        const preview = caption && (js ? hlBlock([caption], "javascript")?.[0] || caption : caption);
+        const rows = [dot + " " + BOLD + label + RESET + (preview ? " " + preview : "") + (status ? "  " + P.DIM + status + RESET : "")];
+        if (expanded) {
+          const source = js ? input.code : input.command || (Object.keys(input).length ? JSON.stringify(input, null, 2) : "");
+          if (source) {
+            const block = codeRows(source, js ? "script.js" : input.command ? "command.sh" : "args.json", 0, "   ");
+            for (const line of block.rows) rows.push(line);
+            if (block.more) rows.push("     " + P.DIM + "+ " + block.more + " lines" + RESET);
+            if (p.detail?.length || (!interrupted && p.status !== "running")) rows.push("");
+          }
+        }
+        if (p.detail?.length) appendCodexOutput(rows, p.detail, expanded, "  ⎿  ", "     ", P.DIM);
+        else if (!interrupted && p.status !== "running") rows.push("  ⎿  " + P.DIM + (p.error || "No output") + RESET);
+        return rows;
+      }
+      if (p.agentCheck) return agentCheckRows([p], lvl === "full" || verbose, false);
       if (agent.connector === "agy" && p.name === "web_search") {
         var color = p.status === "error" ? RED : p.status === "running" ? P.DIM : GREEN;
         var heading = color + (p.status === "running" ? DOT_RUN : DOT) + RESET + " " + BOLD + "Web Search" + RESET;
@@ -5179,21 +5568,17 @@
         return base0;
       }
       var full = lvl === "full", peek = lvl === "preview", D = P.DIM, dot = p.status === "error" ? RED + DOT + RESET : p.status === "running" ? D + DOT_RUN + RESET : GREEN + DOT + RESET;
+      if (p.input?.collaboration) {
+        const a = p.input, width = Math.max(8, P.cols - 6);
+        const spawn = p.name === "Agent";
+        const name = spawn ? "Spawn" : p.name === "followup_task" ? "Follow up" : p.name === "send_message" ? "Send message" : p.name;
+        const target = String(a.target || "").replace(/\s+/g, " ");
+        const rows = [dot + " " + BOLD + name + RESET + (target && !separateChildLink ? " " + clip(target, Math.max(5, P.cols - W(name) - 4)) : "")];
+        collaborationDetailLines(p, full, width).forEach(line => rows.push((rows.length === 1 ? "  ⎿  " : "     ") + D + line + RESET));
+        return rows;
+      }
       if (p.ty === "execute" && p.status === "background") dot = p.done ? (p.done.err ? RED : GREEN) + DOT + RESET : p.lost ? D + DOT + RESET : D + DOT_RUN + RESET; // 转到后台的：还在跑一闪一闪，跑完了按结果，没等到结果的淡
       if (p.ty) return tyRows(p, lvl, dot); // Teyvat 自己的工具（teyvat.js）
-      if (p.name === "Code" && p.input?.language === "javascript") {
-        var js = p.input, expandedScript = full || verbose;
-        var label = p.status === "running" ? "Running JavaScript" : "Ran JavaScript";
-        var scriptRows = [dot + " " + BOLD + label + RESET + " " + clip(js.description || "", Math.max(2, P.cols - label.length - 4))];
-        if (expandedScript) {
-          var sourceRows = codeRows(js.code, "script.js");
-          scriptRows = scriptRows.concat(sourceRows.rows);
-          if (sourceRows.more) scriptRows.push("     " + D + "+ " + sourceRows.more + " lines" + RESET);
-        }
-        if (p.detail?.length) appendCodexOutput(scriptRows, p.detail, expandedScript, "  ⎿  ", "     ", D);
-        else if (p.status !== "running") scriptRows.push("  ⎿  " + D + (p.error || "No output") + RESET);
-        return scriptRows;
-      }
       if (p.name === "Bash" && V.style !== "teyvat" && !sysTitle(p)) return bashRows(p, lvl, dot); // 同 Claude Code 2.x 的 Bash
       var cc = V.style !== "teyvat", head = sysTitle(p) || (cc && CC_NAMES[p.name]) || TOOL_NAMES[p.name] || p.name, argRaw = toolArg(p), rows, sub = "  " + D + "⎿" + RESET + "  ", pad5 = "     ";
       // 任务清单（同 Claude Code）：● Update Todos，下面每一项 ☐ 没做 / 粗体 ☐ 在做 / 灰的划掉 ☒ 做完；只看调用：只有这一行
@@ -5210,19 +5595,40 @@
       if (cc && p.name === "Skill") head = "Skill";
       if (cc && p.name === "Agent") { var sty = String((p.input && p.input.subagent_type) || ""); head = sty && sty !== "general-purpose" && sty !== "worker" ? sty : "Agent"; } // 同 Claude Code：子 agent 的种类（通用的、worker 叫 Agent）
       if (cc && p.name === "TaskStop") { head = "Stop Task"; argRaw = ""; }
-      var href = fp && location.origin + location.pathname + "#vs-file:" + encodeURIComponent(fp);
+      var href = fp && fileReferenceHref(fp);
       function pathLabel(label) { return href && label ? link(href, label) : label; }
-      var prefix = dot + " " + BOLD + head + RESET + "(";
+      var prefix = dot + " " + BOLD + head + RESET;
       if (full) {
         var al = wrap(argRaw, P.cols - W(head) - 4);
-        rows = al.map(function (line, i) {
-          return (i ? pad(" ", W(head) + 3) : prefix) + pathLabel(line) + (i === al.length - 1 ? ")" : "");
-        });
-      } else rows = [prefix + pathLabel(clip(argRaw.replace(/\n/g, " ↵ "), P.cols - W(head) - 5)) + ")"];
+        rows = (prefix + callArgs(p, al.map(pathLabel).join("\n" + pad(" ", W(head) + 3)))).split("\n");
+      } else rows = [prefix + callArgs(p, pathLabel(clip(argRaw.replace(/\n/g, " ↵ "), P.cols - W(head) - 5)))];
       if (p.taskHeading) {
         var palette = codexShellPalette[P.light ? "light" : "dark"];
         var [verb, ...args] = p.taskHeading.split(" ");
         rows = [dot + " " + palette.foreground + BOLD + verb + RESET + colorCommand(" " + clip(args.join(" "), Math.max(1, P.cols - verb.length - 3)), {head:true}, palette)];
+        if (p.spawnChildren) {
+          var expanded = full || verbose, width = Math.max(8, P.cols - 8);
+          if (!expanded && p.spawnBrief) {
+            wrap(p.spawnBrief, width).forEach((line, i) => rows.push((i ? pad5 : sub) + line));
+          }
+          p.spawnChildren.forEach(function (child, index) {
+            var title = child.title || "Subagent";
+            var state = child.error || (child.status === "failed" ? "Failed" : child.status === "running" ? "Running…" : "");
+            rows.push((index || (!expanded && p.spawnBrief) ? pad5 : sub) + (expanded ? BOLD : "") + clip(title, width) + RESET);
+            if (state) rows.push(pad5 + "  " + (child.status === "failed" ? RED : D) + clip(String(state), width) + RESET);
+            if (!child.prompt) return;
+            if (expanded) {
+              trim(mdLines(child.prompt, {width: width, theme: P.theme})).forEach(line => rows.push(pad5 + "  " + line));
+            } else if (!p.spawnBrief) {
+              var lines = child.prompt.trim().split(/\r?\n/);
+              var excerpt = lines.find(line => line.trim() && !line.includes("/")) || lines[0];
+              rows.push(pad5 + "  " + D + clip(excerpt.trim(), width) + RESET);
+            }
+          });
+          if (!expanded && p.status !== "running" && p.spawnChildren.some(child => child.prompt))
+            rows.push(pad5 + D + HOT + "+ Show details" + HOT_END + RESET);
+          return rows;
+        }
         appendCodexOutput(rows, p.detail || [], full || verbose, sub, pad5, D);
         return rows;
       }
@@ -5245,7 +5651,7 @@
           if (!st1.length) rows.push(sub + D + "Initializing…" + RESET);
           else {
             var sh1 = many1 ? st1 : st1.slice(-3);
-            sh1.forEach(function (x, k) { var nm1 = CC_NAMES[x.name] || TOOL_NAMES[x.name] || x.name, ar1 = toolArg(x); rows.push((k ? pad5 : sub) + BOLD + nm1 + RESET + (ar1 ? "(" + clip(String(ar1).replace(/\s+/g, " "), P.cols - 10 - W(nm1)) + ")" : "")); });
+            sh1.forEach(function (x, k) { var nm1 = CC_NAMES[x.name] || TOOL_NAMES[x.name] || x.name, ar1 = toolArg(x); rows.push((k ? pad5 : sub) + BOLD + nm1 + RESET + (ar1 ? callArgs(x, clip(String(ar1).replace(/\s+/g, " "), P.cols - 10 - W(nm1))) : "")); });
             if (st1.length > sh1.length) rows.push(pad5 + D + "+" + (st1.length - sh1.length) + " more tool " + (st1.length - sh1.length === 1 ? "use" : "uses") + RESET);
           }
         } else {
@@ -5282,7 +5688,7 @@
         if (lvl === "call" && !run) return rows;
         if (vflag("agentPrompt") === true && lvl !== "call") block("Prompt", String((p.input || {}).prompt || "").split("\n").filter(function (l, i, a) { return l.trim() || (i && i < a.length - 1); }), D);
         if (vflag("agentSteps") !== false && steps.length) {
-          var sl = (run || !many ? steps.slice(-3) : steps.slice(0, 50)).map(function (x) { return (TOOL_NAMES[x.name] || x.name) + "(" + clip(toolArg(x), P.cols - 24) + ")"; });
+          var sl = (run || !many ? steps.slice(-3) : steps.slice(0, 50)).map(function (x) { return (TOOL_NAMES[x.name] || x.name) + callArgs(x, clip(toolArg(x), P.cols - 24)); });
           if (run) sl.forEach(function (l) { rows.push(pad5 + D + l + RESET); }); else if (lvl !== "call") block("Steps", sl, D);
         }
         if (run) return rows;
@@ -5581,8 +5987,14 @@
     // 点折叠的一组：展开 / 收起
     function onTranscriptClick(e) {
       if (P.program !== V) return;
-      var fa = e.target.closest && e.target.closest('a[href*="#vs-file:"]');
-      if (fa) { e.preventDefault(); e.stopPropagation(); if (window.STUDIO) STUDIO.openFile(P.win, decodeURIComponent(fa.getAttribute("href").split("#vs-file:")[1])); return; } // 路径：在右侧打开
+      const child = e.target.closest?.("a.vs-codex-child");
+      if (child) {
+        e.preventDefault();
+        e.stopPropagation();
+        window.STUDIO?.openCodexChild(child.hash.slice("#vs-codex-child:".length), child.dataset.label, P);
+        return;
+      }
+      if (openFileReference(e, P.win)) return;
       if (String(document.getSelection()) || (e.target.closest && e.target.closest("a[href]"))) return;
       // 单独点开的那一条的细节（灰底）里任何地方：收起这一条（同别处点开的灰底那块）
       var idc = e.target.closest && e.target.closest(".gdet.idet"), ig = idc && idc.closest(".grp");
@@ -5703,6 +6115,19 @@
     //   ✻ Working... (12s · 1.2k tokens · reading for 3s · 1 background task, lasting 2m)   ❄ Waiting... (44s/5m) / Waiting for user...
     //   ❄ Hibernating... (2m 30s/40m · 12m 45s of diligent work · wake at 09:00)   ❄ Paused；没在跑的不画（输入框里写着发消息会先启动它）
     var waitingColor = function () { return P.light ? "146;108;0" : "255;235;120"; };
+    function codexWaitStatus(stream) {
+      if (agent.connector !== "codex" || stream.specialStatus) return "";
+      const part = stream.turn?.parts?.at(-1);
+      if (part?.status !== "running") return "";
+      if (part.name === "wait" && part.input?.cell_id) {
+        const elapsed = tyFe(Date.now() - part.t0);
+        const limit = part.input.yield_time_ms;
+        return rgb(waitingColor()) + TY_SNOW + " Waiting for " + part.input.cell_id + " (" + elapsed +
+          (limit > 0 ? " · " + tyFe(limit) + " limit" : "") + ")" + RESET;
+      }
+      if (part.name !== "sleep" || !(part.input?.duration_ms > 0)) return "";
+      return rgb(waitingColor()) + TY_SNOW + " Waiting... (" + tyWaitLab((Date.now() - part.t0) / 1000, part.input.duration_ms / 1000) + ")" + RESET;
+    }
     function timedWait(label, since) {
       var timeout = label === terminalWaitLabel && rt.backgroundWaitTimeout?.();
       return rgb(waitingColor()) + TY_SNOW + " " + label + " (" + tyFe(Date.now() - since) + (timeout ? "/" + tyFe(timeout * 1000) : "") + ")" + RESET;
@@ -5733,13 +6158,6 @@
       if (st.state === "paused") return ACC + TY_SNOW + " Paused" + RESET;
       return "";
     }
-    // 目标（/goal）那一行：◎ Goal: 条件 · active 1d（Claude Code 的会话写定下它多久了）/ checking…；Paimon 的还写 /goal clear
-    function goalHere() { return !(window.STUDIO && STUDIO.goalShown && STUDIO.goalShown(P)); }
-    function goalLine(g, cols) {
-      var D = P.DIM, age = g.at ? Date.now() - g.at : 0, ag = age >= 864e5 ? " " + Math.floor(age / 864e5) + "d" : age >= 36e5 ? " " + Math.floor(age / 36e5) + "h" : age >= 6e4 ? " " + Math.floor(age / 6e4) + "m" : "";
-      var tail = g.checking ? " · checking…" : g.paused ? " · paused" : agent.claude ? " · active" + ag : g.iterations ? " · check " + g.iterations : "";
-      return CYAN + "◎ " + RESET + D + "Goal: " + clip(g.text, Math.max(10, cols - 40)) + tail + (agent.claude ? "" : " · /goal clear") + RESET;
-    }
     function agyShowsLiveThought() {
       if (agent.connector !== "agy" || P.textFilter || vmode("thinking") === "hidden" || rt.state() !== "working") return false;
       var turn = rt.session().turns.at(-1);
@@ -5766,6 +6184,7 @@
     function workRows(fcols, indent) {
       var terminalWait = agyTerminalWait();
       var out = [], s = rt.stream, D = P.DIM, w = Math.max(20, fcols - indent.length - 4), spinHere = !window.STUDIO || STUDIO.inline(P, "status");
+      if (V.errorLabel()) return spinHere && vmode("workLine") !== "hidden" ? [indent + RED + DOT + " " + errorStatusText(V.errorLabel()) + RESET] : [];
       if (V.reconnectLabel()) return spinHere && vmode("workLine") !== "hidden"
         ? [indent + RED + DOT + " " + V.reconnectLabel() + RESET] : [];
       if (!s && (agent.connector === "dsh" || agent.connector === "agy") && rt.state() === "working") {
@@ -5794,7 +6213,7 @@
       if (s && spinHere && wl !== "hidden") {
         var st0 = s.turn || {}, secs = Math.max(0, Math.floor((Date.now() - (s.phaseAt || s.t0)) / 1000)), n = Math.max(s.outTokens || 0, Math.ceil((String(st0.answer || "").length + String(st0.thinking || "").length) / 1.3));
         var SD = statusDim(), tph = thinkPhrase(s), phase = !s.firstAt ? " · " + rgb(waitingColor()) + "waiting for the model" + RESET + SD : tph ? " · " + thinkTint(thinkT0(s), s.t0) + tph + RESET + SD : "", took = secs < 60 ? secs + "s" : F.dur(secs * 1000); // 在想的那几个字（同 Claude Code：灰、想久了变黄），前面的「·」同括号里的字
-        var cp = rt.compacting;
+        var cp = rt.compacting, waitStatus = codexWaitStatus(s);
         if (cp) { // 在压缩上下文（同 Claude Code：「Compacting conversation…」，下面一条进度条 + 百分比）
           // 百分比同 Claude Code 自己的算法：开始压缩以来 t 秒 → (1 − e^(−t/90))，最多 95%，只涨不落；括号里同它那一行（这一问的用时、写了多少 token）
           var cpct = Math.max(cp.pct || 0, compactPct(Date.now() - cp.since)), BW = Math.max(8, Math.min(40, w - 8)), fl = Math.round(BW * cpct / 100);
@@ -5804,6 +6223,7 @@
         } else
         if (s.wait) { var left = Math.max(0, Math.ceil((s.wait.until - Date.now()) / 1000)); out.push(indent + RED + SPIN[Math.floor(Date.now() / 120) % SPIN.length] + (wl === "brief" ? " retry in " + left + "s" + RESET : " Waiting for API response" + RESET + D + " · will retry in " + left + "s (attempt " + s.wait.attempt + "/" + s.wait.max + ")" + RESET)); }
         else if (s.specialStatus === terminalWaitLabel) out.push(indent + timedWait(terminalWaitLabel, s.phaseAt || Date.now()));
+        else if (waitStatus) out.push(indent + waitStatus);
         else if (agent.connector === "codex" && wl !== "brief") out.push(indent + (s.specialStatus ? (s.specialStatus === "Compacting context" ? LAV : /^waiting\b/i.test(s.specialStatus) ? rgb(waitingColor()) : ORANGE) + DOT + " " + s.specialStatus : workingLabel(s.t0)) + SD + " (" + took + " • esc to interrupt)" + RESET);
         else if (wl === "brief") out.push(indent + ORANGE + SPIN[tickN % SPIN.length] + " " + RESET + D + took + RESET);
         else {
@@ -5872,9 +6292,6 @@
       var aq = agent.claude && rt.question ? rt.question() : null; // 它在问你、问答面板收起着：一行提示（↑ 或点它打开）
       // 在这里答不了（会话在别的终端里跑）：只写它在问什么，不写「press ↑ to answer」（以前写了，按了又说答不了）
       if (aq && !(panel && panel.kind === "ask")) out.push(indent + LAV + "? " + RESET + "Claude is asking: " + clip(String(aq.questions[0].question || ""), Math.max(10, fcols - 40)) + (rt.canAnswer && !rt.canAnswer() ? "" : D + " · press ↑ to answer" + RESET));
-      var g = agent.goal;
-      if (g && agent.claude) { if (!goalHere()) g = null; } // Claude Code 的会话：/goal 在右侧栏最上面；右侧栏关着（看不见）时画在这里（同 Claude Code 输入框上面那句）
-      if (g) out.push(indent + goalLine(g, fcols));
       return out; // 下面紧接着状态行，不另空一行（底部不留一大块空）
     }
     function renderStatus() {
@@ -5897,22 +6314,25 @@
       }
       var r = new P.Rows(), s = rt.stream, D = P.DIM, spinHere = !window.STUDIO || STUDIO.inline(P, "status");
       var bg = rt.tasks.filter(function (x) { return x.status === "running"; }).length;
-      if (!s && agent.connector === "agy" && rt.state() === "working") {
+      if (!s && !V.errorLabel() && agent.connector === "agy" && rt.state() === "working") {
         var activeRows = workRows(P.cols, "");
         if (activeRows.length) r.text([""].concat(activeRows));
       }
-      if (V.reconnectLabel()) {
+      if (V.errorLabel()) {
+        if (spinHere && vmode("workLine") !== "hidden") r.text(["", RED + DOT + " " + errorStatusText(V.errorLabel()) + RESET]);
+      } else if (V.reconnectLabel()) {
         if (spinHere && vmode("workLine") !== "hidden") r.text(["", RED + DOT + " " + V.reconnectLabel() + RESET]);
       } else if (s && spinHere) {
         // Claude Code 的会话（claude.js）流里的这一问是会话记录里的样子：没有 answer / thinking 两段字，别当它有（不然整个重排在这里断掉，宽度变了也不重排）
         var st0 = s.turn || {}, secs = Math.max(0, Math.floor((Date.now() - (s.phaseAt || s.t0)) / 1000)), n = Math.max(s.outTokens || 0, Math.ceil((String(st0.answer || "").length + String(st0.thinking || "").length) / 1.3));
         var SD = statusDim(), tph = thinkPhrase(s), phase = !s.firstAt ? " · " + rgb(waitingColor()) + "waiting for the model" + RESET + SD : tph ? " · " + thinkTint(thinkT0(s), s.t0) + tph + RESET + SD : "";
-        var wl = vmode("workLine"), took = secs < 60 ? secs + "s" : F.dur(secs * 1000); // 运行状态行：完整 / 简洁（转圈和用时）/ 隐藏
+        var waitStatus = codexWaitStatus(s), wl = vmode("workLine"), took = secs < 60 ? secs + "s" : F.dur(secs * 1000); // 运行状态行：完整 / 简洁（转圈和用时）/ 隐藏
         if (wl === "hidden") { /* 不画这一行：Esc 照样能打断，标签页的图标照样在转 */ }
         else if (s.wait) { // 这一次没成、等着重试（同 Claude Code：红的）
           var left = Math.max(0, Math.ceil((s.wait.until - Date.now()) / 1000));
           r.text(["", RED + SPIN[Math.floor(Date.now() / 120) % SPIN.length] + (wl === "brief" ? " retry in " + left + "s" + RESET : " Waiting for API response" + RESET + D + " · will retry in " + left + "s (attempt " + s.wait.attempt + "/" + s.wait.max + ")" + RESET)]);
         } else if (s.specialStatus === terminalWaitLabel) r.text(["", timedWait(terminalWaitLabel, s.phaseAt || Date.now())]);
+        else if (waitStatus) r.text(["", waitStatus]);
         else if (agent.connector === "codex" && wl !== "brief") r.text(["", (s.specialStatus ? (s.specialStatus === "Compacting context" ? LAV : /^waiting\b/i.test(s.specialStatus) ? rgb(waitingColor()) : ORANGE) + DOT + " " + s.specialStatus : workingLabel(s.t0)) + SD + " (" + took + " • esc to interrupt)" + RESET]);
         else if (wl === "brief") r.text(["", ORANGE + SPIN[tickN % SPIN.length] + " " + RESET + D + took + RESET]);
         else {
@@ -5934,9 +6354,6 @@
       if (agent.connector === "codex" && rt.pending) pendRows(r, rt.pending(), D);
       if (s && !spinHere && rt.queued) r.text([""]).block(sendNowRow(D, " · esc to edit"));
       if (!window.STUDIO || STUDIO.inline(P, "tasks")) todoRows(r, D);
-      var g = agent.goal;
-      if (g && agent.claude && !goalHere()) g = null;
-      if (g) r.text(["", goalLine(g, P.cols + 4)]);
       var live = r.flush().rows.length > 0; // 有在跑的那一行、排着的、后台任务、目标：钉在输入框上面（往上翻看记录时也看得见，同 agent 底部；tdrawer.css）
       r.text([""]);
       statusEl.innerHTML = P.join(r.flush().rows);
@@ -6130,6 +6547,7 @@
         if (tok0) STUDIO.set(P, { id: "where", type: "text", site: "claude", title: rt.label || "Claude Code", left: true, data: { text: tok0, cls: "st-dim" } }); else STUDIO.remove(P, "where");
       } else if (agent.claude && footInfo) { islandCount(); rows.push.apply(rows, connFoot(indent, fcols)); } // 同 Claude Code 最下面那两行
       var footerRight = "";
+      var values = [];
       if (agyStatus || rt.liveFooter) {
         var liveFields = rt.liveFooter && rt.liveFooter.split(/\s*·\s*/);
         var mode = liveFields ? liveFields[0] : rt.session().mode;
@@ -6139,17 +6557,16 @@
           var variant = /^(.*) \((low|medium|high|xhigh|max)\)$/i.exec(confirmed.name);
           fields = variant ? [variant[1], variant[2].toLowerCase()] : [confirmed.name];
         }
-        if (rt.headless()) fields = fields.map(value => /^(low|medium|high|xhigh|max)$/i.test(value) ? link(location.origin + location.pathname + "#cx-select-effort", value) : value);
+        fields = fields.map(value => /^(low|medium|high|xhigh|max)$/i.test(value) ? link(location.origin + location.pathname + "#cx-select-effort", value) : value);
         var modelLabel = fields.shift();
         var scheduled = (rt.schedules || []).filter(task => task.status === "running").length;
         var cronLink = scheduled && (rt.state() === "working" || vmode("workLine") === "hidden") && link(location.origin + location.pathname + "#agy-cron", "定时任务 " + scheduled);
         var weekly = rt.weeklyLabel();
         var contextLabel = Number.isFinite(rt.contextTokens) ? "Context " + rt.contextTokens.toLocaleString("en-US") + " tokens" : "";
         if (contextLabel && rt.contextLimit > 0) contextLabel = "Context " + Math.round(100 * rt.contextTokens / rt.contextLimit) + "% Used";
-        var values = [footerEnabled("cron") && cronLink, footerEnabled("context") && contextLabel && link(location.origin + location.pathname + "#agent-context", contextLabel), footerEnabled("quota") && weekly && link(location.origin + location.pathname + "#agent-quota", weekly), footerEnabled("mode") && mode && rgb("175;165;0") + mode + RESET + D, modelLabel && link(location.origin + location.pathname + "#cx-select-model", modelLabel), ...fields].filter(Boolean);
-        footerRight = D + values.join(" · ") + RESET;
+        values = [footerEnabled("cron") && cronLink, footerEnabled("context") && contextLabel && link(location.origin + location.pathname + "#agent-context", contextLabel), footerEnabled("quota") && weekly && link(location.origin + location.pathname + "#agent-quota", weekly), footerEnabled("mode") && mode && rgb("175;165;0") + mode + RESET + D, modelLabel && link(location.origin + location.pathname + "#cx-select-model", modelLabel), ...fields].filter(Boolean);
       } else if (rt.footerFields || rt.models) {
-        var values = rt.footerFields ? rt.footerFields() : [rt.model().name, agent.effort].filter(Boolean);
+        values = rt.footerFields ? rt.footerFields() : [rt.model().name, agent.effort].filter(Boolean);
         values = values.filter(value => /^Context /i.test(value) ? footerEnabled("context") : /^remained /i.test(value) ? footerEnabled("balance") : rt.quotaLabel && value === rt.quotaLabel() ? footerEnabled("quota") : true);
         if (rt.models || rt.efforts) {
           values = values.map(function (value) {
@@ -6159,8 +6576,16 @@
             return kind ? link(location.origin + location.pathname + "#cx-select-" + kind, value) : value;
           });
         }
-        footerRight = D + values.join(" · ") + RESET;
       }
+      if (rt.todo && (rt.weeklyLabel || rt.footerFields || rt.models) && footerEnabled("tasks") && window.STUDIO) {
+        const count = STUDIO.tasksOf(P).filter(task => task.status !== "completed").length;
+        if (count) {
+          values.unshift(link(location.origin + location.pathname + "#agent-tasks", count + (count === 1 ? " Task" : " Tasks")));
+        }
+      }
+      const goalLink = agent.goal?.text && footerEnabled("goal") && link(location.origin + location.pathname + "#agent-goal", "Goal");
+      if (goalLink) values.unshift(goalLink);
+      if (values.length) footerRight = D + values.join(" · ") + RESET;
       if (!agent.claude && toBar) {
         var sl0 = statusFields(), acc0 = ACCESS_LABEL[agent.access || "read"], run0 = rt.tasks.filter(function (x) { return x.status === "running"; }), sh0 = run0.filter(function (x) { return x.kind === "shell"; }).length;
         STUDIO.set(P, { id: "access", type: "text", site: "paimon", title: "权限级别", left: true, data: { text: "⏵⏵ " + acc0[1] + (sh0 ? " · " + F.plural(sh0, "shell") : "") + (run0.length - sh0 ? " · " + F.plural(run0.length - sh0, "agent") : "") }, click: function () { rt.setAccess({ none: "read", read: "rw", rw: "none" }[agent.access || "read"]); } });
@@ -6205,12 +6630,12 @@
         var statusCols = Math.max(1, fcols - (fsash && fpad ? Math.round(fpad / P.chPx) : 0));
         var remaining = Math.max(0, statusCols - W(footerRight));
         var statusRow = 0;
-        var left = (rt.statusText && rt.statusText()) || (agent.connector !== "agy" && rt.liveStatus) || work[0] || "";
-        if (left && W(left) + 1 > remaining && !rt.showDetailedStats) {
-          left = clipLine(left, statusCols);
+        var left = (V.errorLabel() && work[0]) || (rt.statusText && rt.statusText()) || (agent.connector !== "agy" && rt.liveStatus) || work[0] || "";
+        if (((left && W(left) + 1 > remaining) || (goalLink && W(footerRight) > statusCols)) && !rt.showDetailedStats) {
+          left = clipLine(left, Math.max(1, statusCols - (goalLink ? W(goalLink) + 1 : 0)));
           var room = Math.max(0, statusCols - W(left) - 1);
-          var fields = values ? values.slice() : [];
-          while (fields.length && W(fields.join(" · ")) > room) fields.shift();
+          var fields = values.slice();
+          while (fields.length > (goalLink ? 1 : 0) && W(fields.join(" · ")) > room) fields.splice(goalLink ? 1 : 0, 1);
           footerRight = fields.length ? D + fields.join(" · ") + RESET : "";
           remaining = statusCols - W(footerRight);
         }
@@ -6292,16 +6717,19 @@
           window.STUDIO?.revealFamily(agentId, a.hash === "#agy-cron" ? "cron" : "bg", P);
         };
       });
-      P.input.querySelectorAll('a[href*="#cx-select-"], a[href$="#agent-quota"], a[href$="#agent-context"]').forEach(function (a) {
+      P.input.querySelectorAll('a[href*="#cx-select-"], a[href$="#agent-quota"], a[href$="#agent-context"], a[href$="#agent-tasks"], a[href$="#agent-goal"]').forEach(function (a) {
         var model = a.hash === "#cx-select-model", button = document.createElement("button");
         button.type = "button"; button.className = "cx-footer-choice"; button.textContent = a.textContent;
-        button.style.color = "rgb(" + P.DIM.match(/38;2;(\d+;\d+;\d+)/)[1].replace(/;/g, ",") + ")";
+        const details = a.hash === "#agent-tasks" || a.hash === "#agent-goal";
+        const footerColor = details ? ORANGE : P.DIM;
+        button.style.color = "rgb(" + footerColor.match(/38;2;(\d+;\d+;\d+)/)[1].replace(/;/g, ",") + ")";
         var quota = a.hash === "#agent-quota";
         if (quota) button.dataset.quota = "";
         button.dataset.footerChoice = a.hash;
-        button.title = a.hash === "#agent-context" ? "上下文用量" : quota ? "查看额度" : model ? "切换模型" : "切换思考强度";
+        button.title = a.hash === "#agent-goal" ? (enLang() ? "View goal" : "查看目标") : a.hash === "#agent-tasks" ? "任务清单" : a.hash === "#agent-context" ? "上下文用量" : quota ? "查看额度" : model ? "切换模型" : "切换思考强度";
         async function choose(e) {
           e.preventDefault(); e.stopPropagation();
+          if (details) { showFooterDetails(button); return; }
           if (a.hash === "#agent-context") { TSU_CTX.open(rt, button, {tui:true}); return; }
           var kind = quota ? "quota" : model ? "model" : "effort";
           if (loadingChoice?.kind === kind || panel?.footerChoice === kind) {
@@ -6324,6 +6752,7 @@
         button.onclick = function (e) { if (!e.detail) choose(e); };
         a.replaceWith(button);
       });
+      P.el.querySelector(".connector-footer-pop")?.refreshDetails?.();
       if (dshPills) P.input.querySelectorAll("[data-dsh-stat]").forEach(function (button) {
         button.onclick = function (e) { e.stopPropagation(); rt.showStat(button, Number(button.dataset.dshStat)); };
       });
@@ -7250,6 +7679,53 @@
       openAsk(q);
     }
     V.openAsk = function () { var q = rt.question && rt.question(); if (q) { askHidden = null; openAsk(q); } };
+    function showFooterDetails(button) {
+      const key = button.dataset.footerChoice, isGoal = key === "#agent-goal";
+      const popup = footerPopover(P, button, isGoal ? "agent-footer-goal" : "agent-footer-tasks");
+      if (!popup) return;
+      const {box} = popup;
+      box.style.maxWidth = "min(40em, calc(100vw - 8px))";
+      box.style.overflow = "auto";
+      const goalText = document.createElement("div"), goalStatus = document.createElement("div");
+      if (isGoal) {
+        box.style.whiteSpace = "pre-wrap";
+        box.style.overflowWrap = "anywhere";
+        goalStatus.className = "st-dim";
+        box.append(goalText, goalStatus);
+      }
+      function refresh() {
+        const anchor = P.input.querySelector('[data-footer-choice="' + key + '"]');
+        if (!anchor || !anchor.getClientRects().length) { popup.close(); return; }
+        if (isGoal) {
+          const goal = agent.goal;
+          if (!goal?.text) { popup.close(); return; }
+          if (goalText.textContent !== goal.text) goalText.textContent = goal.text;
+          const started = goal.at || goal.set;
+          const elapsed = started ? F.dur(Math.max(0, Date.now() - started)) : "";
+          const status = goal.checking ? "checking…" : goal.paused ? "paused" : "active";
+          const label = status === "active" ? ORANGE + status + RESET : status;
+          const timing = elapsed ? " " + elapsed : "";
+          const checks = goal.iterations ? " · check " + goal.iterations : "";
+          const html = P.toHtml([label + timing + checks], 0);
+          if (box._content !== html) {
+            goalStatus.innerHTML = html;
+            box._content = html;
+          }
+        } else {
+          const tasks = STUDIO.tasksOf(P).filter(task => task.status !== "completed");
+          const html = STUDIO.todoRowsHtml(tasks, V.agentId);
+          if (box._content !== html) {
+            box.innerHTML = html;
+            box.querySelectorAll("[data-st]").forEach(row => row.removeAttribute("data-st"));
+            box._content = html;
+          }
+        }
+        popup.place(anchor, null, true);
+      }
+      popup.show();
+      box.refreshDetails = refresh;
+      refresh();
+    }
     function toggleAgentQuota(button) { showAgentQuota(P, rt, button); }
     function renderPanel(fcols, indent) {
       var rows = ["", ""]; // 顶上不画线（以前是一条淡紫的横线）
@@ -8448,7 +8924,7 @@
         var CHV = { "": "ts-chev r", "": "ts-chev d" }, ACTIC = { "": "ts-ic filter", "": "ts-ic filter on", "": "ts-ic collapse", "": "ts-ic newagent", "": "ts-ic newfolder", "": "ts-ic newsess" };
         var FOLD_IC = '<span class="ts-dic ts-dfold">' + (TREE_IC.folder || "") + "</span>";
         // 没有文件夹图标的那几种标题行（已固定、已归档、自己分的组、Paimon 的卷）也放一个图标：名字和同一层的文件夹对齐（data-ic）
-        var ROW_IC = { pin: TIC('<path d="M10.4 2.3l3.3 3.3-1.6.4-2.4 2.4.2 2.6-1.1 1.1-5.3-5.3 1.1-1.1 2.6.2 2.4-2.4z"/><path d="M5.7 10.3l-3.1 3.1"/>'),
+        var ROW_IC = { pin: window.STUDIO.menuIcons().pin,
           arch: TIC('<rect x="2" y="3" width="12" height="3" rx=".8"/><path d="M3.2 6v6.2c0 .5.4.9.9.9h7.8c.5 0 .9-.4.9-.9V6M6.5 8.6h3"/>'), grp: TREE_IC.folder,
           disk: TIC('<rect x="1.8" y="4.4" width="12.4" height="7.2" rx="1.6"/><path d="M1.8 8.6h12.4M11.4 10.2h.01"/>'), cloud: TIC('<path d="M4.6 12.4h7a2.8 2.8 0 0 0 .4-5.6A3.8 3.8 0 0 0 4.7 6a3 3 0 0 0-.1 6.4z"/>') };
         var parse = function (segs) { // 几段（[字, 颜色]）→ 第几层（行首两个空格一层）、展开箭头、图标（✻ ◎）、名字
@@ -8458,7 +8934,7 @@
             if (!started && !dis && !icon) { var sp = /^ */.exec(t)[0].length; lead += sp; t = t.slice(sp); }
             if (!t) return;
             if (CHV[t.charAt(0)]) { dis = '<span class="' + CHV[t.charAt(0)] + '"></span>'; t = t.slice(1).replace(/^ +/, ""); if (!t) return; }
-            if (!started && /^[✻◎✦✳\uE030-\uE036\uE03A-\uE03B] *$/.test(t)) { var col = colorOf(c + raw); icon = '<span class="ts-dic"' + (col ? ' style="color:' + col + '"' : "") + ">" + escHtml(t.trim()) + "</span>"; return; }
+            if (!started && /^[✻◎✦✳\uE030-\uE036\uE039-\uE03B] *$/.test(t)) { var col = colorOf(c + raw); icon = '<span class="ts-dic"' + (col ? ' style="color:' + col + '"' : "") + ">" + escHtml(t.trim()) + "</span>"; return; }
             started = true;
             label += ansiHtml(c + t + RESET);
           });
@@ -8483,6 +8959,9 @@
             (edit.err ? '<span class="st-ferr ts-err' + (dir || x.dis ? "" : " ts-errl") + '" style="--d:' + x.d + '">' + escHtml(edit.err) + "</span>\n" : "");
         };
       }
+      const originPin = '<i class="ts-origin-pin" aria-label="' + tt("置顶", "Pinned") + '">' + (window.STUDIO?.menuIcons?.().pin || "") + '</i>';
+      var pinnedRows = [];
+      function addPin(time, html) { pinnedRows.push({time: Number(time) || 0, html: html.replace(originPin, "")}); }
       var out = "", all = A.list(), st = {}, openIds = openSessionIds();
       all.forEach(function (a) { st[a.id] = agentStatus(a); });
       order = ["f", "b", "o"].reduce(function (acc, g) { return acc.concat(all.filter(function (a) { return st[a.id].g === g; }).sort(function (x, y) { return (y.active || 0) - (x.active || 0); })); }, []);
@@ -8490,9 +8969,9 @@
       var pmHits = qToks.length ? order.filter(function (a) { return qHit(a.name, a.id); }) : order, pmArchHits = qToks.length && pmTree() ? A.archived().filter(function (a) { return qHit(a.name, a.id); }) : null;
       var pmShow = pmTree() && (!qToks.length || pmHits.length || pmArchHits.length); // 搜着的时候：这一组一个都没搜到就整组不画
       if (pmShow) out += row("ts-fold ts-head", foldAt("pm", false), [[chev("pm"), ""], ["Paimon Code", BOLD]], headActs("pm"));
-      if (pmShow && !folded("pm")) {
+      if (pmShow) {
         var shownPm = only("pm") ? pmHits.filter(function (a) { return st[a.id].g !== "o"; }) : pmHits;
-        if (only("pm") && !shownPm.length) out += H("  " + DIMC + "无运行中或已打开的 Agent" + RESET) + "\n";
+        if (!folded("pm") && only("pm") && !shownPm.length) out += H("  " + DIMC + "无运行中或已打开的 Agent" + RESET) + "\n";
         // 卷 › 文件夹 › agent（同 VS Code 的资源管理器：同一层文件夹在前、agent 在后，往下一层多缩两格）。文件夹平时收着，里面有在跑的才展开；
         // 只看在跑的：没有在跑的卷、文件夹整个不显示
         var ind = function (depth) { return "  " + "  ".repeat(depth); };
@@ -8514,8 +8993,9 @@
           var work = /\[W\]/.test(tag), icC = work ? ORANGE : g === "f" ? GREEN : g === "b" ? rgb("113;142;244") : DIMC;
           var pmk = work ? "\uE034" : g === "f" ? "\uE032" : g === "b" ? "\uE033" : "\uE031"; // 派蒙的头像（占位字，画完换，见 pmLogoIn）
           if (edit && edit.kind === "rename" && edit.id === a.id) return pmLogoIn(editRow(depth, icC + pmk + " " + RESET), a.id);
-          return pmLogoIn('<span class="ts-it' + (a.id === h.cur ? " cur" : "") + (cutBuf && cutBuf.cut && cutBuf.id === a.id ? " ts-cut" : "") + '" data-id="' + a.id + '">' + HR([[ind(depth), ""], [pmk + " ", icC]].concat(marks(a.name, nameC), [[".agent", FAINT]]), DIMC + st[a.id].time + RESET, true) + "</span>\n", a.id);
+          return pmLogoIn('<span class="ts-it' + (a.id === h.cur ? " cur" : "") + (cutBuf && cutBuf.cut && cutBuf.id === a.id ? " ts-cut" : "") + '" data-id="' + a.id + '">' + (a.pinned ? originPin : "") + HR([[ind(depth), ""], [pmk + " ", icC]].concat(marks(a.name, nameC), [[".agent", FAINT]]), DIMC + st[a.id].time + RESET, true) + "</span>\n", a.id);
         };
+        pmHits.filter(a => a.pinned).forEach(a => addPin(a.pinnedAt, agentRow(a, 0)));
         var level = function (vol, p, depth) { // 这一层：新建的输入框、子文件夹、住在这一层的 agent
           if (edit && (edit.kind === "agent" || edit.kind === "folder") && edit.vol === vol && edit.path === p) out += pmLogoIn(editRow(depth, edit.kind === "folder" ? " " : DIMC + "\uE031 " + RESET));
           (A.folders ? A.folders(vol) : []).filter(function (q) { return vpParent(q) === p; }).forEach(function (q) {
@@ -8527,48 +9007,49 @@
           });
           shownPm.filter(function (a) { return A.volOf(a.id) === vol && (a.path || "") === p; }).forEach(function (a) { out += agentRow(a, depth); });
         };
-        (A.volumes ? A.volumes() : [{ id: "cloud", label: "Cloud", here: true }]).forEach(function (v) { // 卷：这台 Mac、Cloud、别的 Mac（这台够不着的淡一点）
+        if (!folded("pm")) (A.volumes ? A.volumes() : [{ id: "cloud", label: "Cloud", here: true }]).forEach(function (v) { // 卷：这台 Mac、Cloud、别的 Mac（这台够不着的淡一点）
           if (only("pm") && !busyIn(v.id, "") || !hitIn(v.id, "")) return;
           var k = dirKey(v.id, "");
           out += row("ts-fold ts-vol", foldAt(k, false) + ' data-vol="' + escHtml(v.id) + '" data-vdir="" data-ic="' + (v.id === "cloud" ? "cloud" : "disk") + '"', [["  " + chev(k, false), ""], [v.label, v.here ? "" : DIMC]]);
           if (!folded(k, false)) level(v.id, "", 1);
         });
         var arch = only("pm") ? [] : pmArchHits || A.archived();
-        if (arch.length) {
+        if (!folded("pm") && arch.length) {
           out += row("ts-fold", foldAt("pm:arch", true) + ' data-ic="arch"', [["  " + chev("pm:arch", true), ""], ["已归档", DIMC]]);
-          if (!folded("pm:arch", true)) arch.forEach(function (a) { out += pmLogoIn('<span class="ts-it" data-id="' + a.id + '">' + HR([["    ", ""], ["\uE031 ", DIMC]].concat(marks(a.name, DIMC)), DIMC + agoCN(a.archivedAt || a.active) + RESET, true) + "</span>\n"); });
+          if (!folded("pm:arch", true)) arch.forEach(function (a) { out += pmLogoIn('<span class="ts-it" data-id="' + a.id + '">' + (a.pinned ? originPin : "") + HR([["    ", ""], ["\uE031 ", DIMC]].concat(marks(a.name, DIMC)), DIMC + agoCN(a.archivedAt || a.active) + RESET, true) + "</span>\n"); });
         }
       }
       // ---- Claude Code（扩展）：按目录分组 ----
-      var EXTc = ccExt(), ccL = window.TSU_LOCAL && ccOn() ? (qToks.length ? ccSearchList().filter(function (x) { return qHit(EXTc.name["cc:" + x.id] || x.title, x.id); }) : cc.list) : []; // 改过的名字、固定、归档（和 Claude App 的边栏共用一份）；搜着的时候：全部会话里搜到的
+      var EXTc = ccExt(), ccL = window.TSU_LOCAL && ccOn() ? (qToks.length ? ccSearchList().filter(function (x) { return qHit(EXTc.name["cc:" + x.id] || x.title, x.id); }) : ccWithPins()) : []; // 改过的名字、固定、归档（和 Claude App 的边栏共用一份）；搜着的时候：全部会话里搜到的
       if (window.TSU_LOCAL && ccOn() && (!qToks.length || ccL.length)) {
         var here2 = ccPanes(), grp = function (x) { return here2[x.id] || openIds.has("cc:" + x.id) ? "f" : x.live ? "b" : "o"; }, home0 = (TSU_LOCAL.info() || {}).home || "";
         var tl = function (p) { return home0 && (p === home0 || String(p).indexOf(home0 + "/") === 0) ? "~" + p.slice(home0.length) : p || "?"; };
         out += "\n" + row("ts-fold ts-head", foldAt("cc", false), [[chev("cc"), ""], ["Claude Code", BOLD]], headActs("cc"));
+        // 缩进的规矩：同一层的行第一个字在同一列（目录的箭头、会话的图标），往下一层多缩两格——同缩进就是同级。
+        // 目录树（同 VS Code 资源管理器的「紧凑文件夹」）：会话挂在开它的目录上；一个目录自己没有会话、只有一个子目录，就和子目录并成一行（a/b/c），一直并到分叉的地方
+        var ccKey = function (x) { return "cc:" + x.id; };
+        var ccPin = ccL.filter(function (x) { return EXTc.pin[ccKey(x)] && !EXTc.arch[ccKey(x)]; }), ccArch = ccL.filter(function (x) { return EXTc.arch[ccKey(x)]; });
+        var ccGrpOf = function (x) { return !EXTc.arch[ccKey(x)] && EXTc.group && EXTc.group[ccKey(x)] || ""; }, UNR = ccUnread(); // 自己分的组（会话菜单「移到分组」）；未读（蓝点）
+        var ccOrder = function (a, b) { return ({ f: 0, b: 1, o: 2 }[grp(a)] - { f: 0, b: 1, o: 2 }[grp(b)]) || b.mtime - a.mtime; };
+        // 行里占位的那个字（\uE030）换成 Claude 的标志：等宽的树里占一格，界面字是比例字的树里在图标那一格（parse 认它）
+        //   在答的一明一暗：每个会话自己的快慢、起点（data-bid，画完见 breathSync）——一排一起同步呼吸很吓人
+        var ccLogoIn = function (html, busy, id) { var L0 = window.TSU_LOGOS && TSU_LOGOS.claude; return L0 ? String(html).replace(/\uE030/g, '<i class="ts-ccl' + (busy ? " busy" : "") + '"' + (busy && id ? ' data-bid="' + escHtml(id) + '"' : "") + ">" + L0 + "</i>") : String(html).replace(/\uE030/g, ""); };
+        var ccRow = function (x, ind) {
+          var g = grp(x), busy = x.live && x.live.status === "busy";
+          var viewing = null;
+          tw.ws.all().forEach(function (p) { if (p.program && p.program.agentId === "cc:" + x.id) viewing = p; });
+          var when = g === "o" ? agoCN(x.mtime) : durCN(Date.now() - (x.live && x.live.since || x.mtime)), isCur = !!(here2[x.id] || viewing) && (here2[x.id] || viewing) === tw.ws.active, nameC = here2[x.id] || viewing ? BOLD : x.missing && !x.job ? DIMC : "";
+          // Claude Code 的会话：前面是 Claude 自己的标志（不是 ✻ 这种山寨的星星）——在跑、开着的是 Claude 的橙（在答的一明一暗），没在跑的淡灰
+          var icc = "\uE030 ", iccC = busy || g !== "o" ? rgb("217;119;87") : DIMC;
+          if (isCur && UNR["cc:" + x.id]) { delete UNR["cc:" + x.id]; ccMarkRead(x.id); } // 正看着：已读
+          var unDot = UNR["cc:" + x.id] ? [[" ●", rgb("61;123;245")]] : []; // 未读：名字后面一个蓝点（同 Claude App）
+          var ccNm = EXTc.name["cc:" + x.id] || x.title, ccTag = window.TSU_CLAUDE && TSU_CLAUDE.dupTag ? TSU_CLAUDE.dupTag(x.id, ccNm) : ""; // 同名的：名字后面淡淡地带短 id
+          return '<span class="ts-it' + (isCur ? " cur" : "") + '" data-cc="' + x.id + '">' + (EXTc.pin[ccKey(x)] ? originPin : "") + ccLogoIn(HR([[ind + "  ", ""], [icc, iccC]].concat(marks(ccNm, x.dimTitle && !EXTc.name["cc:" + x.id] && !nameC ? DIMC : nameC), ccTag ? [[" " + ccTag, DIMC]] : [], unDot), DIMC + when + RESET, true), busy, x.id) + "</span>\n";
+        };
+        ccPin.forEach(x => addPin(EXTc.pin[ccKey(x)], ccRow(x, "")));
         if (!folded("cc")) {
-          // 缩进的规矩：同一层的行第一个字在同一列（目录的箭头、会话的图标），往下一层多缩两格——同缩进就是同级。
-          // 目录树（同 VS Code 资源管理器的「紧凑文件夹」）：会话挂在开它的目录上；一个目录自己没有会话、只有一个子目录，就和子目录并成一行（a/b/c），一直并到分叉的地方
-          var ccKey = function (x) { return "cc:" + x.id; };
-          var ccPin = ccL.filter(function (x) { return EXTc.pin[ccKey(x)] && !EXTc.arch[ccKey(x)]; }), ccArch = ccL.filter(function (x) { return EXTc.arch[ccKey(x)]; });
-          var ccGrpOf = function (x) { return !EXTc.pin[ccKey(x)] && !EXTc.arch[ccKey(x)] && EXTc.group && EXTc.group[ccKey(x)] || ""; }, UNR = ccUnread(); // 自己分的组（会话菜单「移到分组」）；未读（蓝点）
-          var ccOrder = function (a, b) { return ({ f: 0, b: 1, o: 2 }[grp(a)] - { f: 0, b: 1, o: 2 }[grp(b)]) || b.mtime - a.mtime; };
-          // 行里占位的那个字（\uE030）换成 Claude 的标志：等宽的树里占一格，界面字是比例字的树里在图标那一格（parse 认它）
-          //   在答的一明一暗：每个会话自己的快慢、起点（data-bid，画完见 breathSync）——一排一起同步呼吸很吓人
-          var ccLogoIn = function (html, busy, id) { var L0 = window.TSU_LOGOS && TSU_LOGOS.claude; return L0 ? String(html).replace(/\uE030/g, '<i class="ts-ccl' + (busy ? " busy" : "") + '"' + (busy && id ? ' data-bid="' + escHtml(id) + '"' : "") + ">" + L0 + "</i>") : String(html).replace(/\uE030/g, ""); };
-          var ccRowOut = function (x, ind) {
-            var g = grp(x), busy = x.live && x.live.status === "busy";
-            var viewing = null;
-            tw.ws.all().forEach(function (p) { if (p.program && p.program.agentId === "cc:" + x.id) viewing = p; });
-            var when = g === "o" ? agoCN(x.mtime) : durCN(Date.now() - (x.live && x.live.since || x.mtime)), isCur = !!(here2[x.id] || viewing) && (here2[x.id] || viewing) === tw.ws.active, nameC = here2[x.id] || viewing ? BOLD : x.missing && !x.job ? DIMC : "";
-            // Claude Code 的会话：前面是 Claude 自己的标志（不是 ✻ 这种山寨的星星）——在跑、开着的是 Claude 的橙（在答的一明一暗），没在跑的淡灰
-            var icc = "\uE030 ", iccC = busy || g !== "o" ? rgb("217;119;87") : DIMC;
-            if (isCur && UNR["cc:" + x.id]) { delete UNR["cc:" + x.id]; ccMarkRead(x.id); } // 正看着：已读
-            var unDot = UNR["cc:" + x.id] ? [[" ●", rgb("61;123;245")]] : []; // 未读：名字后面一个蓝点（同 Claude App）
-            var ccNm = EXTc.name["cc:" + x.id] || x.title, ccTag = window.TSU_CLAUDE && TSU_CLAUDE.dupTag ? TSU_CLAUDE.dupTag(x.id, ccNm) : ""; // 同名的：名字后面淡淡地带短 id
-            out += '<span class="ts-it' + (isCur ? " cur" : "") + '" data-cc="' + x.id + '">' + ccLogoIn(HR([[ind + "  ", ""], [icc, iccC]].concat(marks(ccNm, x.dimTitle && !EXTc.name["cc:" + x.id] && !nameC ? DIMC : nameC), ccTag ? [[" " + ccTag, DIMC]] : [], unDot), DIMC + when + RESET, true), busy, x.id) + "</span>\n";
-          };
           var top = { kids: {}, items: [] };
-          ccL.filter(function (x) { return !EXTc.pin[ccKey(x)] && !EXTc.arch[ccKey(x)] && !ccGrpOf(x); }).forEach(function (x) {
+          ccL.filter(function (x) { return !EXTc.arch[ccKey(x)] && !ccGrpOf(x); }).forEach(function (x) {
             var parts = tl(x.cwd || "?").split("/"), n = top, at = "";
             if (parts[0] === "") parts[0] = "/";
             parts.filter(Boolean).forEach(function (sg) {
@@ -8595,17 +9076,15 @@
             out += row("ts-fold", foldAt(k, def) + ' data-conn="claude-code" data-dir="' + escHtml(n.path.replace(/^~(?=\/|$)/, home0)) + '"', [[ind + chev(k, def), ""], [n.name, DIMC]]);
             if (folded(k, def)) return;
             n.list.forEach(function (c) { drawDir(c, depth + 1); });
-            n.items.filter(function (x) { return !only("cc") || grp(x) !== "o"; }).sort(ccOrder).forEach(function (x) { ccRowOut(x, ind); });
+            n.items.filter(function (x) { return !only("cc") || grp(x) !== "o"; }).sort(ccOrder).forEach(function (x) { out += ccRow(x, ind); });
           };
-          var pinShown = ccPin.filter(function (x) { return !only("cc") || grp(x) !== "o"; });
-          if (pinShown.length) { var kp = "cc:#pinned"; out += row("ts-fold", foldAt(kp, false) + ' data-ic="pin"', [["  " + chev(kp, false), ""], ["已固定", DIMC]]); if (!folded(kp, false)) pinShown.sort(ccOrder).forEach(function (x) { ccRowOut(x, "  "); }); }
           // 自己分的组：「已固定」下面，一组一个（按名字排），里面按在跑、最近排
           var ccG = {}; ccL.forEach(function (x) { var g0 = ccGrpOf(x); if (g0 && (!only("cc") || grp(x) !== "o")) (ccG[g0] = ccG[g0] || []).push(x); });
-          Object.keys(ccG).sort().forEach(function (gn) { var kg = "cc:#g:" + gn; out += row("ts-fold", foldAt(kg, false) + ' data-ic="grp"', [["  " + chev(kg, false), ""], [gn, DIMC]]); if (!folded(kg, false)) ccG[gn].sort(ccOrder).forEach(function (x) { ccRowOut(x, "  "); }); });
-          if (!top.list.length && !pinShown.length && !Object.keys(ccG).length && !(qToks.length && ccArch.length)) out += H("  " + DIMC + "暂无会话" + RESET) + "\n";
+          Object.keys(ccG).sort().forEach(function (gn) { var kg = "cc:#g:" + gn; out += row("ts-fold", foldAt(kg, false) + ' data-ic="grp"', [["  " + chev(kg, false), ""], [gn, DIMC]]); if (!folded(kg, false)) ccG[gn].sort(ccOrder).forEach(function (x) { out += ccRow(x, "  "); }); });
+          if (!top.list.length && !ccPin.length && !Object.keys(ccG).length && !(qToks.length && ccArch.length)) out += H("  " + DIMC + "暂无会话" + RESET) + "\n";
           else if (only("cc") && !ccL.some(x => !EXTc.arch[ccKey(x)] && grp(x) !== "o")) out += H("  " + DIMC + "无运行中或已打开的会话" + RESET) + "\n";
           top.list.forEach(function (c) { drawDir(c, 0); });
-          if (ccArch.length && !only("cc")) { var ka = "cc:#archived"; out += row("ts-fold", foldAt(ka, true) + ' data-ic="arch"', [["  " + chev(ka, true), ""], ["已归档 " + ccArch.length, DIMC]]); if (!folded(ka, true)) ccArch.sort(ccOrder).forEach(function (x) { ccRowOut(x, "  "); }); }
+          if (ccArch.length && !only("cc")) { var ka = "cc:#archived"; out += row("ts-fold", foldAt(ka, true) + ' data-ic="arch"', [["  " + chev(ka, true), ""], ["已归档 " + ccArch.length, DIMC]]); if (!folded(ka, true)) ccArch.sort(ccOrder).forEach(function (x) { out += ccRow(x, "  "); }); }
         }
       }
       // ---- Codex（连接器，codex.js）：按 Codex Tasks 的项目和更新时间排列，已归档的单列----
@@ -8614,7 +9093,7 @@
       if (window.TSU_LOCAL && cxOn() && window.TSU_CODEX && (!cxQ || cxQ.length)) {
         var kx = function (x) { return "cx:" + x.id; }, UNRx = ccUnread(); // 固定、改名、归档、分组、未读：同 Claude Code（同一份 st-claude-ext，键是 cx:<id>）
         var CX = TSU_CODEX, cxAll = cxQ || CX.list(), cxArchQ = function (x) { return x.archived || EXTc.arch[kx(x)]; }, cxLive = cxAll.filter(function (x) { return !cxArchQ(x); }), cxArch = cxAll.filter(cxArchQ);
-        var cxPinL = cxLive.filter(function (x) { return EXTc.pin[kx(x)]; }), cxGrpOf = function (x) { return !EXTc.pin[kx(x)] && EXTc.group && EXTc.group[kx(x)] || ""; };
+        var cxPinL = cxLive.filter(function (x) { return EXTc.pin[kx(x)]; }), cxGrpOf = function (x) { return EXTc.group && EXTc.group[kx(x)] || ""; };
         var home1 = (TSU_LOCAL.info() || {}).home || "", seeX = {};
         tw.ws.all().forEach(function (p) { var ag = p.program && p.program.agentId; if (ag && /^cx:/.test(ag)) seeX[CX.real(ag.slice(3))] = p; });
         var grpX = function (x) { return openIds.has(kx(x)) ? "f" : x.live ? "b" : "o"; };
@@ -8628,17 +9107,16 @@
           var status = busy ? "Working" : x.live?.status === "needs" ? "Needs you" : x.live ? "Ready" : "Inactive";
           if (isCur && UNRx[kx(x)]) { delete UNRx[kx(x)]; ccUnreadSave(UNRx); } // 正看着：已读
           var nm = EXTc.name[kx(x)] || x.title, unDot = UNRx[kx(x)] ? [[" ●", rgb("61;123;245")]] : [];
-          return '<span class="ts-it' + (isCur ? " cur" : "") + '" data-cx="' + x.id + '" title="' + status + '">' + cxLogoIn(HR([[ind + "  ", ""], ["\uE035 ", icC]].concat(marks(nm, pv ? BOLD : x.dimTitle && !EXTc.name[kx(x)] ? DIMC : ""), unDot), DIMC + when + RESET, true), busy || window.TSU_BROWSER?.tabActive(pv) || x.live?.status === "needs" || x.live?.status === "waiting") + "</span>\n";
+          return '<span class="ts-it' + (isCur ? " cur" : "") + '" data-cx="' + x.id + '" title="' + status + '">' + (EXTc.pin[kx(x)] ? originPin : "") + cxLogoIn(HR([[ind + "  ", ""], ["\uE035 ", icC]].concat(marks(nm, pv ? BOLD : x.dimTitle && !EXTc.name[kx(x)] ? DIMC : ""), unDot), DIMC + when + RESET, true), busy || window.TSU_BROWSER?.tabActive(pv) || x.live?.status === "needs" || x.live?.status === "waiting") + "</span>\n";
         };
         out += "\n" + row("ts-fold ts-head", foldAt("cx", false), [[chev("cx"), ""], ["Codex", BOLD]], headActs("cx"));
+        cxPinL.forEach(x => addPin(EXTc.pin[kx(x)], cxRow(x, "")));
         if (!folded("cx")) {
           var cxOrd = function (a, b) { return b.mtime - a.mtime || a.id.localeCompare(b.id); };
           // 已固定、自己分的组：放在目录树上面（同 Claude Code）
-          var pinX = cxPinL.filter(function (x) { return !only("cx") || grpX(x) !== "o"; });
-          if (pinX.length) { var kpx = "cx:#pinned"; out += row("ts-fold", foldAt(kpx, false) + ' data-ic="pin"', [["  " + chev(kpx, false), ""], ["已固定", DIMC]]); if (!folded(kpx, false)) pinX.sort(cxOrd).forEach(function (x) { out += cxRow(x, "  "); }); }
           var cxG = {}; cxLive.forEach(function (x) { var g0 = cxGrpOf(x); if (g0 && (!only("cx") || grpX(x) !== "o")) (cxG[g0] = cxG[g0] || []).push(x); });
           Object.keys(cxG).sort().forEach(function (gn) { var kgx = "cx:#g:" + gn; out += row("ts-fold", foldAt(kgx, false) + ' data-ic="grp"', [["  " + chev(kgx, false), ""], [gn, DIMC]]); if (!folded(kgx, false)) cxG[gn].sort(cxOrd).forEach(function (x) { out += cxRow(x, "  "); }); });
-          var treeX = cxLive.filter(function (x) { return !EXTc.pin[kx(x)] && !cxGrpOf(x); });
+          var treeX = cxLive.filter(function (x) { return !cxGrpOf(x); });
           var cxVerification = treeX.filter(x => x.verification && (!only("cx") || grpX(x) !== "o"));
           treeX = treeX.filter(x => !x.verification);
           var limit = fold["cx:all"] || cxQ ? Infinity : sidePref.cxTaskLimit || 10;
@@ -8680,7 +9158,7 @@
         var kpi = function (x) { return "pi:" + x.id; }, UNRp = ccUnread();
         var PIc = TSU_PI, piAll = piQ || PIc.list(), homeP = (TSU_LOCAL.info() || {}).home || "", seeP = {};
         var piArchQ = function (x) { return !!EXTc.arch[kpi(x)]; }, piLive = piAll.filter(function (x) { return !piArchQ(x); }), piArch = piAll.filter(piArchQ);
-        var piPinL = piLive.filter(function (x) { return EXTc.pin[kpi(x)]; }), piGrpOf = function (x) { return !EXTc.pin[kpi(x)] && EXTc.group && EXTc.group[kpi(x)] || ""; };
+        var piPinL = piLive.filter(function (x) { return EXTc.pin[kpi(x)]; }), piGrpOf = function (x) { return EXTc.group && EXTc.group[kpi(x)] || ""; };
         tw.ws.all().forEach(function (p) { var ag = p.program && p.program.agentId; if (ag && /^pi:/.test(ag)) seeP[ag.slice(3)] = p; });
         var grpP = function (x) { return openIds.has("pi:" + x.id) ? "f" : x.live ? "b" : "o"; };
         var tlP = function (q) { return homeP && (q === homeP || String(q).indexOf(homeP + "/") === 0) ? "~" + q.slice(homeP.length) : q || "?"; };
@@ -8690,16 +9168,15 @@
           var when = g === "o" ? agoCN(x.mtime) : durCN(Date.now() - (x.live && x.live.since || x.mtime)), icC = busy || g !== "o" ? "" : DIMC;
           if (isCur && UNRp[kpi(x)]) { delete UNRp[kpi(x)]; ccUnreadSave(UNRp); }
           var nm = x.title, unDot = UNRp[kpi(x)] ? [[" ●", rgb("61;123;245")]] : [];
-          return '<span class="ts-it' + (isCur ? " cur" : "") + '" data-pi="' + escHtml(x.id) + '">' + piLogoIn(HR([[ind + "  ", ""], ["\uE038 ", icC]].concat(marks(nm, pv ? BOLD : x.dimTitle ? DIMC : ""), unDot), DIMC + when + RESET, true), busy || window.TSU_BROWSER?.tabActive(pv) || x.live?.status === "needs") + "</span>\n";
+          return '<span class="ts-it' + (isCur ? " cur" : "") + '" data-pi="' + escHtml(x.id) + '">' + (EXTc.pin[kpi(x)] ? originPin : "") + piLogoIn(HR([[ind + "  ", ""], ["\uE038 ", icC]].concat(marks(nm, pv ? BOLD : x.dimTitle ? DIMC : ""), unDot), DIMC + when + RESET, true), busy || window.TSU_BROWSER?.tabActive(pv) || x.live?.status === "needs") + "</span>\n";
         };
         out += "\n" + row("ts-fold ts-head", foldAt("pi", false), [[chev("pi"), ""], ["pi", BOLD]], headActs("pi"));
+        piPinL.forEach(x => addPin(EXTc.pin[kpi(x)], piRow(x, "")));
         if (!folded("pi")) {
           var piOrd = function (a, b) { return ({ f: 0, b: 1, o: 2 }[grpP(a)] - { f: 0, b: 1, o: 2 }[grpP(b)]) || b.mtime - a.mtime; };
-          var pinPs = piPinL.filter(function (x) { return !only("pi") || grpP(x) !== "o"; });
-          if (pinPs.length) { var kpp = "pi:#pinned"; out += row("ts-fold", foldAt(kpp, false) + ' data-ic="pin"', [["  " + chev(kpp, false), ""], ["已固定", DIMC]]); if (!folded(kpp, false)) pinPs.sort(piOrd).forEach(function (x) { out += piRow(x, "  "); }); }
           var piG = {}; piLive.forEach(function (x) { var g0 = piGrpOf(x); if (g0 && (!only("pi") || grpP(x) !== "o")) (piG[g0] = piG[g0] || []).push(x); });
           Object.keys(piG).sort().forEach(function (gn) { var kgp = "pi:#g:" + gn; out += row("ts-fold", foldAt(kgp, false) + ' data-ic="grp"', [["  " + chev(kgp, false), ""], [gn, DIMC]]); if (!folded(kgp, false)) piG[gn].sort(piOrd).forEach(function (x) { out += piRow(x, "  "); }); });
-          var treeP = piLive.filter(function (x) { return !EXTc.pin[kpi(x)] && !piGrpOf(x); });
+          var treeP = piLive.filter(function (x) { return !piGrpOf(x); });
           var cutP = fold["pi:all"] || piQ ? treeP.length : 40, shownP = treeP.filter(function (x, i) { return i < cutP || grpP(x) !== "o"; });
           var topP = { kids: {}, items: [] };
           shownP.forEach(function (x) {
@@ -8737,6 +9214,10 @@
       var dsh = window.TSU_DSH;
       if (dsh && dsh.enabled()) {
         out += "\n" + row("ts-fold ts-head", foldAt("dsh", false), [[chev("dsh"), ""], ["DeepSeek Harness", BOLD]], [["new-dsh-sess", "\uE027", "新建 DeepSeek Harness 会话"]]);
+          function dshRow(s, depth) {
+            return '<span class="ts-it" data-id="dsh:' + escHtml(s.id) + '" title="' + escHtml(s.title) + '">' + (EXTc.pin["dsh:" + s.id] ? originPin : "") + HR([["  ".repeat(depth) + "\uE03B ", ""]].concat(marks(s.title, "")), DIMC + agoCN(s.updated) + RESET, true).replace("\uE03B", '<i class="ts-ccl ts-cxl">' + TSU_LOGOS.dsh + "</i>") + "</span>\n";
+          }
+        dsh.list().filter(s => !s.archived && qHit(s.title, s.id) && EXTc.pin["dsh:" + s.id]).forEach(s => addPin(EXTc.pin["dsh:" + s.id], dshRow(s, 1)));
         if (!folded("dsh")) {
           var workspaces = new Map(), history = dsh.list(), archived = [], directoryNames = new Map();
           dsh.workspaces().forEach(function (ws) {
@@ -8767,28 +9248,32 @@
             out += row("ts-fold", foldAt(key, false) + ' data-dir="' + escHtml(dir) + '" title="' + escHtml(dir) + '"', [[indent + chev(key, false), ""], [label || "未记录工作目录", DIMC]]);
             if (folded(key, false) && !qToks.length) return;
             (children.get(dir) || []).forEach(function (child) { drawWorkspace(child, depth + 1); });
-            workspaces.get(dir).forEach(function (item) { dshRow(item, depth + 1); });
+            workspaces.get(dir).forEach(function (item) { out += dshRow(item, depth + 1); });
           }
           (children.get(null) || []).forEach(function (dir) { drawWorkspace(dir, 1); });
-          function dshRow(s, depth) {
-            out += '<span class="ts-it" data-id="dsh:' + escHtml(s.id) + '" title="' + escHtml(s.title) + '">' + HR([["  ".repeat(depth) + "\uE03B ", ""]].concat(marks(s.title, "")), DIMC + agoCN(s.updated) + RESET, true).replace("\uE03B", '<i class="ts-ccl ts-cxl">' + TSU_LOGOS.dsh + "</i>") + "</span>\n";
-          }
+
           if (archived.length) {
             var archiveKey = "dsh:arch";
             out += row("ts-fold", foldAt(archiveKey, true) + ' data-ic="arch"', [["  " + chev(archiveKey, true), ""], ["已归档 (" + archived.length + ")", DIMC]]);
-            if (!folded(archiveKey, true) || qToks.length) archived.forEach(function (item) { dshRow(item, 2); });
+            if (!folded(archiveKey, true) || qToks.length) archived.forEach(function (item) { out += dshRow(item, 2); });
           }
         }
       }
       var agy = window.TSU_AGY;
       if (agy && agy.enabled()) {
         out += "\n" + row("ts-fold ts-head", foldAt("agy", false), [[chev("agy"), ""], ["Google Antigravity", BOLD]], headActs("agy"));
-        if (!folded("agy")) {
           var busyAgy = new Set(allPanes().filter(p => p.program?.agentId?.startsWith("agy:") && window.TSU_BROWSER?.tabActive(p)).map(p => p.program.agentId.slice(4)));
-          var agyActive = s => busyAgy.has(s.sessionId) || !!s.workingSince || (!!s.tty && s.tty !== "??");
+          var agyActive = s => s.subagent ? s.subagent.status === "running" : (s.cascadeWorking ?? busyAgy.has(s.sessionId));
+          function agyRow(s, depth = 2) {
+            var name = s.title || s.sessionId;
+            return '<span class="ts-it" data-agy="' + escHtml(s.sessionId) + '" title="' + escHtml(name) + '">' + (EXTc.pin["agy:" + s.sessionId] ? originPin : "") +
+              HR([["  ".repeat(depth), ""], ["\uE03A ", ""]].concat(marks(name, "")), DIMC + (s.updatedAt ? agoCN(Date.parse(s.updatedAt)) : "") + RESET, true).replace("\uE03A", '<i class="ts-ccl ts-cxl' + (agyActive(s) ? " busy" : "") + '">' + TSU_LOGOS.agy + "</i>") + "</span>\n";
+          }
+        agy.list().filter(s => qHit(s.title || s.sessionId, s.sessionId) && !EXTc.arch["agy:" + s.sessionId] && EXTc.pin["agy:" + s.sessionId]).forEach(s => addPin(EXTc.pin["agy:" + s.sessionId], agyRow(s, 1)));
+        if (!folded("agy")) {
           var agySessions = only("agy") ? agy.list().filter(s => agyActive(s) || openIds.has("agy:" + s.sessionId)) : agy.list();
           if (!agySessions.length) out += H("  " + DIMC + (only("agy") ? "无运行中或已打开的会话" : agy.status()) + RESET) + "\n";
-          var agyArchive = ccExt().arch, archivedAgy = [], verificationAgy = [];
+          var agyArchive = EXTc.arch, archivedAgy = [], verificationAgy = [];
           var folders = new Map(), homeAgy = (TSU_LOCAL.info() || {}).home;
           agySessions.forEach(function (s) {
             if (!qHit(s.title || s.sessionId, s.sessionId, s.cwd || "")) return;
@@ -8802,23 +9287,19 @@
             var key = "agy:dir:" + dir;
             var label = !dir ? "未记录工作目录" : dir === homeAgy ? "~" : homeAgy && dir.startsWith(homeAgy + "/") ? "~" + dir.slice(homeAgy.length) : dir;
             out += row("ts-fold", foldAt(key, false) + (dir ? ' data-dir="' + escHtml(dir) + '"' : ""), [["  " + chev(key, false), ""], [label, DIMC]]);
-            if (!folded(key, false) || qToks.length) items.forEach(agyRow);
+            if (!folded(key, false) || qToks.length) items.forEach(s => { out += agyRow(s); });
           });
           if (verificationAgy.length) {
             var vk = "agy:verification";
             out += row("ts-fold", foldAt(vk, true), [["  " + chev(vk, true), ""], [tt("验证会话", "Verification sessions") + " (" + verificationAgy.length + ")", DIMC]]);
-            if (!folded(vk, true) || qToks.length) verificationAgy.forEach(agyRow);
+            if (!folded(vk, true) || qToks.length) verificationAgy.forEach(s => { out += agyRow(s); });
           }
           if (archivedAgy.length) {
             var agyArchKey = "agy:arch";
             out += row("ts-fold", foldAt(agyArchKey, true) + ' data-ic="arch"', [["  " + chev(agyArchKey, true), ""], [tt("已归档", "Archived") + " (" + archivedAgy.length + ")", DIMC]]);
-            if (!folded(agyArchKey, true) || qToks.length) archivedAgy.forEach(agyRow);
+            if (!folded(agyArchKey, true) || qToks.length) archivedAgy.forEach(s => { out += agyRow(s); });
           }
-          function agyRow(s) {
-            var name = s.title || s.sessionId;
-            out += '<span class="ts-it" data-agy="' + escHtml(s.sessionId) + '" title="' + escHtml(name) + '">' +
-              HR([["    ", ""], ["\uE03A ", ""]].concat(marks(name, "")), DIMC + (s.updatedAt ? agoCN(Date.parse(s.updatedAt)) : "") + RESET, true).replace("\uE03A", '<i class="ts-ccl ts-cxl' + (agyActive(s) ? " busy" : "") + '">' + TSU_LOGOS.agy + "</i>") + "</span>\n";
-          }
+
         }
       }
       // ---- Teyvat（teyvat.js）：这台电脑上的 Teyvat agent——在跑的在上面，右边写它在做什么（工作中 / 等待中 / 休眠中 / 已暂停）和在哪儿跑（前台 / 后台）；
@@ -8828,15 +9309,17 @@
         tw.ws.all().forEach(function (p) { var ag = p.program && p.program.agentId; if (ag && /^ty:/.test(ag)) seeT[ag.slice(3)] = p; });
         var tyLogoIn = function (html, busy) { var L0 = window.TSU_LOGOS && TSU_LOGOS.teyvat; return L0 ? String(html).replace(/\uE039/g, '<i class="ts-ccl ts-cxl ts-tyl' + (busy ? " busy" : "") + '">' + L0 + "</i>") : String(html).replace(/\uE039/g, "T"); };
         out += "\n" + row("ts-fold ts-head", foldAt("ty", false), [[chev("ty"), ""], ["Teyvat", BOLD]], [["only-ty", only("ty") ? "\uE023" : "\uE022", only("ty") ? "显示全部" : "显示运行中或已打开"]]); // 一组是平的（没有文件夹）：不放「全部折叠」
-        if (!folded("ty")) {
+        {
           var tyShow = tyAll.filter(function (x) { return !only("ty") || x.running || openIds.has("ty:" + x.id); });
-          if (!tyAll.length) out += H("  " + DIMC + "暂无 Agent" + RESET) + "\n";
-          else if (!tyShow.length) out += H("  " + DIMC + "无运行中或已打开的 Agent" + RESET) + "\n";
-          tyShow.forEach(function (x) {
+          if (!folded("ty") && !tyAll.length) out += H("  " + DIMC + "暂无 Agent" + RESET) + "\n";
+          else if (!folded("ty") && !tyShow.length) out += H("  " + DIMC + "无运行中或已打开的 Agent" + RESET) + "\n";
+          function drawTeyvat(x) {
             var pv = seeT[x.id], isCur = !!pv && pv === tw.ws.active, busy = x.running;
             var st = !x.running ? agoCN(x.mtime) : ({ working: "工作中", waiting: "等待中", hibernating: "休眠中", paused: "已暂停" }[x.state] || "") + (x.mode === "fg" ? " · 前台" : " · 后台");
-            out += '<span class="ts-it' + (isCur ? " cur" : "") + '" data-ty="' + escHtml(x.id) + '" title="' + escHtml(x.name + " · " + x.id) + '">' + tyLogoIn(HR([["  ", ""], ["\uE039 ", x.running ? "" : DIMC]].concat(marks(x.name, pv ? BOLD : x.running ? "" : DIMC)), (busy ? "" : DIMC) + st + RESET), busy) + "</span>\n";
-          });
+            return '<span class="ts-it' + (isCur ? " cur" : "") + '" data-ty="' + escHtml(x.id) + '" title="' + escHtml(x.name + " · " + x.id) + '">' + (EXTc.pin["ty:" + x.id] ? originPin : "") + tyLogoIn(HR([["  ", ""], ["\uE039 ", x.running ? "" : DIMC]].concat(marks(x.name, pv ? BOLD : x.running ? "" : DIMC)), (busy ? "" : DIMC) + st + RESET, true), busy) + "</span>\n";
+          }
+          tyAll.filter(x => EXTc.pin["ty:" + x.id]).forEach(x => addPin(EXTc.pin["ty:" + x.id], drawTeyvat(x)));
+          if (!folded("ty")) tyShow.forEach(x => { out += drawTeyvat(x); });
         }
       }
       // ---- 终端（terms.js：有名字的终端，同 tmux 的会话）：关掉标签页它照跑，这里找回来；前面是终端的图标，右边是前台在跑的程序或者多久前有过输出 ----
@@ -8844,7 +9327,7 @@
       var TMS = window.TSU_TERMS, tmAll = TMS ? TMS.list().filter(function (x) { return !qToks.length || qHit(x.name, x.id); }) : [];
       if (TMS && (tmAll.length || (edit && edit.kind === "term"))) {
         out += "\n" + row("ts-fold ts-head", foldAt("tm", false), [[chev("tm"), ""], [tt("独立终端", "Standalone Terminals"), BOLD]], [["new-tm", "", tt("新建独立终端", "New Standalone Terminal")]]);
-        if (!folded("tm")) {
+        {
           var TMI = '<i class="ts-ccl ts-tml"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><rect x="1.8" y="2.8" width="12.4" height="10.4" rx="2"/><path d="M4.6 6.4l2 1.6-2 1.6M8.4 10h3"/></svg></i>';
           var tmIn = function (h) { return String(h).replace(//g, TMI); };
           var tmOpen = {}; tw.ws.all().forEach(function (p) { var sh = p.shell; if (sh && sh.termId && p.program === sh) tmOpen[sh.termId] = p; });
@@ -8854,14 +9337,21 @@
             return dom ? '<span class="ts-row ts-edit"><span class="ts-dl" style="--d:1"><span class="ts-dic">' + TMI + "</span>" + inp + "</span></span>\n" + errH
               : '<span class="ts-row ts-edit">' + tmIn(H("   ")) + inp + "</span>\n" + errH;
           };
-          if (edit && edit.kind === "term") out += tmEditRow(edit.value);
-          tmAll.forEach(function (x) {
-            if (edit && edit.kind === "rentm" && edit.id === x.id) { out += tmEditRow(edit.value); return; }
+          if (!folded("tm") && edit && edit.kind === "term") out += tmEditRow(edit.value);
+          function drawTerminal(x) {
+            if (edit && edit.kind === "rentm" && edit.id === x.id) { return tmEditRow(edit.value); }
             var pv = tmOpen[x.id], isCur = !!pv && pv === tw.ws.active, fg = TMS.fg(x.id), last = TMS.last(x.id);
             var rt0 = fg ? fg : last ? agoCN(last) : "", rc = fg ? CYAN : DIMC;
-            out += '<span class="ts-it' + (isCur ? " cur" : "") + '" data-term="' + escHtml(x.id) + '" title="' + escHtml(x.cwd || "") + '">' + tmIn(HR([["  ", ""], [" ", pv ? "" : DIMC]].concat(marks(x.name, pv ? BOLD : "")), rc + rt0 + RESET, true)) + "</span>\n";
-          });
+            return '<span class="ts-it' + (isCur ? " cur" : "") + '" data-term="' + escHtml(x.id) + '" title="' + escHtml(x.cwd || "") + '">' + (EXTc.pin["tm:" + x.id] ? originPin : "") + tmIn(HR([["  ", ""], [" ", pv ? "" : DIMC]].concat(marks(x.name, pv ? BOLD : "")), rc + rt0 + RESET, true)) + "</span>\n";
+          }
+          tmAll.filter(x => EXTc.pin["tm:" + x.id]).forEach(x => addPin(EXTc.pin["tm:" + x.id], drawTerminal(x)));
+          if (!folded("tm")) tmAll.forEach(x => { out += drawTerminal(x); });
         }
+      }
+      if (pinnedRows.length) {
+        var pinHeader = row("ts-fold ts-head", foldAt("pinned", false) + ' data-ic="pin"', [[chev("pinned"), ""], [tt("置顶", "Pinned"), BOLD]]);
+        var pinBody = folded("pinned") ? "" : pinnedRows.sort((a, b) => b.time - a.time).map(item => item.html).join("");
+        out = pinHeader + pinBody + out;
       }
       out = out.replace(/^\n+/, ""); // Paimon 那组没开：Claude Code 那组前面隔开用的空行不要（搜索框下面空出一大块）
       if (qToks.length && !out.trim()) out = H("  " + DIMC + tt("没有找到「" + treeQ.trim() + "」", "No results for “" + treeQ.trim() + "”") + RESET) + "\n"; // 搜着的时候一个都没有
@@ -8892,7 +9382,7 @@
       ccFull.busy = true;
       TSU_LOCAL.ccSessions(5000).then(function (l) {
         ccFull.list = l || []; ccFull.at = Date.now(); ccFull.busy = false;
-        var again = function () { if (treeQ) S.render(); document.dispatchEvent(new Event("tsu-cc")); };
+        var again = function () { S.render(true); document.dispatchEvent(new Event("tsu-cc")); };
         if (window.TSU_CLAUDE && TSU_CLAUDE.titles) TSU_CLAUDE.titles(ccFull.list, again);
         again();
       }, function () { ccFull.busy = false; ccFull.at = Date.now(); });
@@ -8903,6 +9393,14 @@
       cc.list.forEach(function (x) { seen[x.id] = 1; });
       (ccFull.list || []).forEach(function (x) { if (!seen[x.id]) out.push(x); });
       return out;
+    }
+    function ccWithPins() {
+      var pins = ccExt().pin, recent = cc.list;
+      var missing = Object.keys(pins).filter(key => key.startsWith("cc:") && !recent.some(x => "cc:" + x.id === key));
+      if (!missing.length) return recent;
+      if (!ccFull.list) ccFullLoad();
+      var ids = new Set(missing.map(key => key.slice(3)));
+      return recent.concat((ccFull.list || []).filter(x => ids.has(x.id)));
     }
     var ccById = function (id) { return cc.list.filter(function (y) { return y.id === id; })[0] || (ccFull.list || []).filter(function (y) { return y.id === id; })[0]; };
     // 一个会话的目录一路往上每一层的折叠键（和目录树里的一样：家目录写成 ~）
@@ -8930,7 +9428,7 @@
       }, function () { cc.busy = false; return cc.list; });
       return cc.busy;
     }
-    S.cc = function () { return { list: cc.list, panes: ccPanes() }; }; // claude.code 的主页（browser.js）也用这份
+    S.cc = function () { return { list: ccWithPins(), panes: ccPanes() }; }; // claude.code 的主页（browser.js）也用这份
     S.ccSearchList = ccSearchList; // Claude App 的边栏搜的时候用（全部会话）
     S.refreshCC = ccRefresh;
     if (window.TSU_LOCAL) { setTimeout(ccRefresh, 0); setInterval(ccRefresh, 4000); if (TSU_LOCAL.ready) TSU_LOCAL.ready.then(function () { ccRefresh(true); }); } // 原生那边一好就读（不等下一个 4 秒） // 窗口一搭好就去读（以前等 0.8 秒：侧栏里 Claude Code 那一组晚出来一大截）
@@ -9100,11 +9598,42 @@
         buttons: [{ label: tt("取消", "Cancel"), role: "cancel" }, { label: tt("结束", "End"), role: "default", run: go }] });
     };
     if (window.TSU_TERMS) TSU_TERMS.on(function () { S.render(true); });
-    S.viewCC = function (id, info) {
+    function openChildPane(source, aid) {
+      const ws = tw.ws;
+      const visible = ws.visible ? ws.visible() : ws.leaves(ws.tab().root).map(leaf => leaf.pane);
+      source = source.mirror || source;
+      if (source === tw.sidePane) source = visible.find(pane => pane.program?.agentId === source.program?.agentId) || ws.active;
+      if (!visible.includes(source)) return null;
+      const match = pane => {
+        const id = pane?.program?.agentId;
+        return id === aid || (id?.startsWith("cx:") && aid.startsWith("cx:") && TSU_CODEX.real(id.slice(3)) === TSU_CODEX.real(aid.slice(3)));
+      };
+      if (match(source)) return source;
+      const origin = source.el.getBoundingClientRect();
+      const nearby = visible.map(pane => ({pane, rect:pane.el.getBoundingClientRect()}))
+        .filter(({pane, rect}) => pane !== source && rect.left >= origin.right - 1 && rect.top < origin.bottom && rect.bottom > origin.top)
+        .sort((a, b) => a.rect.left - b.rect.left || Math.abs(a.rect.top - origin.top) - Math.abs(b.rect.top - origin.top));
+      const right = nearby[0]?.pane;
+      const open = right && (ws.groupOf ? ws.groupOf(right).editors : [right]).find(match);
+      if (open) {
+        if (ws.show) ws.show(open); else ws.activate(open);
+        open.focus();
+        return open;
+      }
+      // Reuse an existing child editor from this grid, preserving its scroll position.
+      const existing = ws.groups && ws.groups().flatMap(group => group.editors).find(match);
+      const item = existing ? {kind:"pane", pane:existing} : {kind:"agent", id:aid};
+      const target = right && (ws.groupOf || right.childOfPane === source) ? right : null;
+      ws.drop(item, target || source, target ? "center" : "right");
+      if (!ws.groupOf) ws.active.childOfPane = source;
+      return ws.active;
+    }
+    S.viewCC = function (id, info, source) {
       ccMarkRead(id); // 打开了：已读
       if (!window.TSU_CLAUDE) return S.openCC(id);
       var x = info || ccById(id) || {}, aid = TSU_CLAUDE.id(id), hit = null;
       TSU_CLAUDE.ensure(id, x);
+      if (source) return openChildPane(source, aid);
       tw.ws.tabs.forEach(function (t, ti) { ws0(t).forEach(function (p) { if (!hit && p.program && p.program.agentId === aid) hit = { ti: ti, p: p }; }); });
       if (hit) { if (tw.ws.cur !== hit.ti) tw.ws.select(hit.ti); tw.ws.activate(hit.p); hit.p.focus(); return hit.p; }
       var p = tw.ws.newTab({ sh: { cwd: x.cwd || "" }, agent: aid });
@@ -9123,19 +9652,25 @@
     };
     S.newCC = function (dir, inPane) { return ccTab(null, dir || (tw.ws.active && tw.ws.active.shell && tw.ws.active.shell.cwd ? tw.ws.active.shell.cwd() : ""), "claude", inPane); };
     // ---- Codex（连接器，codex.js）：点一个会话 = 开一个看它的标签页（用现在的外壳）；已经开着就跳过去（标签页里记着的可能还是 new-…，按真 id 认）----
-    S.viewCX = function (id, info) {
+    S.viewCX = function (id, info, source) {
       var CX = window.TSU_CODEX;
       if (!CX) return null;
       var u0 = ccUnread(); if (u0["cx:" + id]) { delete u0["cx:" + id]; ccUnreadSave(u0); } // 打开了：已读
       var x = info || CX.get(id) || {}, aid = CX.id(id), hit = null;
       CX.ensure(id, info || (CX.get(id) || undefined));
+      if (source) return openChildPane(source, aid);
       tw.ws.tabs.forEach(function (t, ti) { ws0(t).forEach(function (p) { var ag = p.program && p.program.agentId; if (!hit && ag && (ag === aid || /^cx:/.test(ag) && CX.real(ag.slice(3)) === id)) hit = { ti: ti, p: p }; }); });
       if (hit) { if (tw.ws.cur !== hit.ti) tw.ws.select(hit.ti); tw.ws.activate(hit.p); hit.p.focus(); return hit.p; }
       var p = tw.ws.newTab({ sh: { cwd: x.cwd || "" }, agent: aid });
       S.render();
       return p;
     };
-    S.viewAgy = async function (id) { var rt = TSU_AGY.ensure(id); if (rt) { await rt.ready(); S.open("agy:" + id, "tab"); } };
+    S.viewAgy = async function (id, source) {
+      const rt = TSU_AGY.ensure(id);
+      if (!rt) return;
+      await rt.ready();
+      return source ? openChildPane(source, "agy:" + id) : S.open("agy:" + id, "tab");
+    };
     document.addEventListener("tsu-dsh", function () { if (S.shown()) S.render(true); });
     document.addEventListener("tsu-agy", function () { if (S.shown()) S.render(true); });
     document.addEventListener("tsu-cx", function () { if (S.shown()) S.render(); });
@@ -9356,6 +9891,17 @@
       var TI = function (label, run, icon, keys, dis) { return { label: label, keys: keys || "", run: run, icon: icon, disabled: !!dis }; };
       var MIc = window.STUDIO && STUDIO.menuIcons ? STUDIO.menuIcons() : {}, at0 = { x: e.clientX, y: e.clientY };
       var pop = function (items) { items = items.filter(Boolean); if (window.STUDIO && STUDIO.menu) STUDIO.menu(items, at0); else if (window.TSU_DESK && TSU_DESK.popup) TSU_DESK.popup(items, at0); };
+      function pinItem(key) {
+        const pinned = !!ccExt().pin[key];
+        return {label: pinned ? tt("取消置顶", "Unpin") : tt("置顶", "Pin"), acc: "P", icon: pinned ? MIc.unpin : MIc.pin, run: function () {
+          const state = ccExt();
+          if (pinned) delete state.pin[key];
+          else { state.pin[key] = Date.now(); delete state.arch[key]; }
+          ccExtSave(state);
+          S.render(true);
+          document.dispatchEvent(new Event("tsu-cc"));
+        }};
+      }
       // 卷 / 文件夹（同 VS Code 资源管理器里文件夹的右键）
       var vr = e.target.closest(".ts-row[data-vol]");
       if (vr) {
@@ -9427,6 +9973,7 @@
           TI(tt("在拆分视图中打开", "Open to the Side"), () => { connector.ensure(sid); S.openSide(aid); }, MIc.splitR),
           TI(tt("在新窗口中打开", "Open in New Window"), () => S.open(aid, "window"), MIc.window),
           {sep: true},
+          (!session?.archived || agyId) && pinItem(aid),
           session?.cwd && TI(tt("打开工作目录", "Open Working Directory"), () => STUDIO.openPaths(tw, [session.cwd]), TREE_IC.folder),
           session?.path && TI(tt("复制记录路径", "Copy Transcript Path"), () => copyText(session.path), TREE_IC.copy),
           TI(tt("复制会话 ID", "Copy Session ID"), () => copyText(sid), TREE_IC.copy),
@@ -9457,7 +10004,7 @@
           ].filter(Boolean); } },
           window.TSU_CCINFO ? { label: tt("详情", "Details"), acc: "I", icon: MIc0.info, run: function () { TSU_CCINFO.open(cid); } } : null, // 名字、ID、创建、工作时长、Token……（ccinfo.js）
           { sep: true },
-          { label: exN.pin[kk] ? tt("取消固定", "Unpin") : tt("固定", "Pin"), acc: "P", run: function () { setExt(function (ex) { if (ex.pin[kk]) delete ex.pin[kk]; else { ex.pin[kk] = Date.now(); delete ex.arch[kk]; } }); } },
+          pinItem(kk),
           { label: isUn ? tt("标为已读", "Mark as Read") : tt("标为未读", "Mark as Unread"), acc: "U", run: function () { var u = ccUnread(); if (u[kk]) delete u[kk]; else u[kk] = 1; ccUnreadSave(u); S.render(true); document.dispatchEvent(new Event("tsu-cc")); } },
           { label: tt("重命名…", "Rename…"), acc: "R", icon: MIc0.rename, run: function () {
             if (!window.STUDIO || !STUDIO.ask) return;
@@ -9489,6 +10036,7 @@
           { sep: true },
           { label: tt("重命名…", "Rename…"), acc: "R", run: function () { S.renameTerm(tid); } },
           { sep: true },
+          pinItem("tm:" + tid),
           { label: tt("结束", "End"), danger: true, run: function () { S.endTerm(tid); } },
         ], { x: e.clientX, y: e.clientY });
         return;
@@ -9500,6 +10048,7 @@
           { label: tt("打开", "Open"), run: function () { S.viewTY(tid0); } },
           { label: tt("在拆分视图中打开", "Open to the Side"), icon: MIt.splitR, run: function () { if (TYm && tw.ws.active && tw.ws.drop) { TYm.ensure(tid0, xt0); tw.ws.drop({ kind: "agent", id: "ty:" + tid0 }, tw.ws.active, "right"); } } },
           { sep: true },
+          pinItem("ty:" + tid0),
           !xt0.running && TYm ? { label: tt("在后台启动", "Start in Background"), run: function () { TYm.startBg(tid0).then(function () { S.render(true); }, function (er) { if (TSU_DESK.alert) TSU_DESK.alert({ title: tt("没有启动起来。", "Couldn't start it."), message: String((er && er.message) || er), icon: "none", buttons: [{ label: tt("好", "OK"), role: "default" }] }); }); } } : null,
           TYm && window.STUDIO && STUDIO.newTerm ? { label: xt0.mode === "bg" ? tt("在终端中打开（转到前台）", "Open in Terminal (bring to foreground)") : tt("在终端中打开", "Open in Terminal"), icon: MIt.term, disabled: xt0.mode === "fg", run: function () { TYm.openTui(tid0); } } : null,
           xt0.path && LCt && LCt.exec ? { label: tt("在访达中显示记录", "Reveal Transcript in Finder"), run: function () { LCt.exec({ cmd: "open -R " + shq(xt0.path) }); } } : null,
@@ -9522,7 +10071,7 @@
             xp.cwd && LCp && LCp.exec ? { label: tt("访达", "Finder"), icon: MIp.window, run: function () { LCp.exec({ cmd: "open " + shq(xp.cwd) }).catch(function () {}); } } : null,
           ].filter(Boolean); } },
           { sep: true },
-          { label: exP.pin[kp0] ? tt("取消固定", "Unpin") : tt("固定", "Pin"), acc: "P", run: function () { setExtP(function (ex) { if (ex.pin[kp0]) delete ex.pin[kp0]; else { ex.pin[kp0] = Date.now(); delete ex.arch[kp0]; } }); } },
+          pinItem(kp0),
           { label: isUnP ? tt("标为已读", "Mark as Read") : tt("标为未读", "Mark as Unread"), acc: "U", run: function () { var u = ccUnread(); if (u[kp0]) delete u[kp0]; else u[kp0] = 1; ccUnreadSave(u); S.render(true); document.dispatchEvent(new Event("tsu-cc")); } },
           canFsP ? { label: tt("重命名…", "Rename…"), acc: "R", icon: MIp.rename, run: function () { piRename(xp); } } : null,
           { sep: true },
@@ -9559,7 +10108,7 @@
             xi.cwd && LCx && LCx.exec ? { label: tt("访达", "Finder"), icon: MIx.window, run: function () { LCx.exec({ cmd: "open " + shq(xi.cwd) }).catch(function () {}); } } : null,
           ].filter(Boolean); } },
           { sep: true },
-          { label: exX.pin[kx0] ? tt("取消固定", "Unpin") : tt("固定", "Pin"), acc: "P", run: function () { setExtX(function (ex) { if (ex.pin[kx0]) delete ex.pin[kx0]; else { ex.pin[kx0] = Date.now(); delete ex.arch[kx0]; } }); } },
+          pinItem(kx0),
           { label: isUnX ? tt("标为已读", "Mark as Read") : tt("标为未读", "Mark as Unread"), acc: "U", run: function () { var u = ccUnread(); if (u[kx0]) delete u[kx0]; else u[kx0] = 1; ccUnreadSave(u); S.render(true); document.dispatchEvent(new Event("tsu-cc")); } },
           { label: tt("重命名…", "Rename…"), acc: "R", icon: MIx.rename, run: function () {
             if (!window.STUDIO || !STUDIO.ask) return;
@@ -9596,6 +10145,7 @@
         mi("在新标签页中打开", function () { S.open(id, "tab"); }, "tab"),
         TI(tt("在侧边打开", "Open to the Side"), function () { S.openSide(id); }, MI.splitR, "⌃↩"),
         mi("在新窗口中打开", function () { S.open(id, "window"); }, "window"),
+        !a.archived && mi(a.pinned ? tt("取消置顶", "Unpin") : tt("置顶", "Pin"), () => { A.pin(id, !a.pinned); S.render(true); }, a.pinned ? "unpin" : "pin"),
         ss0.length > 1 && window.STUDIO ? { label: "会话", icon: MI.history, items: ss0.slice(0, 12).map(function (x) { return { label: x.title || "（未命名）", keys: agoCN(x.updated), checked: rt4.session().id === x.id, close: true, run: function () { if (rt4.session().id !== x.id) rt4.resume(x.id); S.open(id); } }; }) } : null,
         { sep: true },
         TI(tt("在 Agent Finder 中显示", "Reveal in Agent Finder"), function () { inFinder({ id: id }); }, TREE_IC.folder),
@@ -9993,7 +10543,7 @@
       el.classList.add("pt-tabs");
       el.textContent = "";
       ws.itabs.forEach(function (gr, i) {
-        var ps = gridPanes(gr), p = (i === ws.ti ? ws.active : gr._last) || ps[0];
+        var ps = gridPanes(gr).filter(p => !p.el.classList.contains("pty-away")), last = i === ws.ti ? ws.active : gr._last, p = ps.includes(last) ? last : ps[0];
         if (!p) return;
         var b = document.createElement("div");
         b.className = "tab" + (i === ws.ti ? " on" : "");
@@ -10110,19 +10660,23 @@
       return el;
     }
     // 标签条：每组一条（图标 + 名字 + ×），右端「新建终端（在面板里）· 向右拆分 · 更多」
+    function editorTab(p, g) {
+      var b = document.createElement("div");
+      b.className = "tab" + (p.tabPinned ? " st-pinned-tab" : "") + (p === g.active ? " on" : "") + (p === ws.active ? " focus" : "");
+      b.innerHTML = '<i class="tx" title="关闭">×</i><span></span>';
+      titleInto(b.querySelector("span"), p, p.bell ? "🔔 " : ""); // 同名的会话：名字后面淡淡地带短 id
+      if (window.TSU_BROWSER) TSU_BROWSER.fav(b, p);
+      return b;
+    }
+    ws.editorTab = p => editorTab(p, ws.groupOf(p));
     function drawTabs(g) {
       var el = g.tabsEl;
       if (!el) return;
       var existing = new Map(Array.from(el.children).filter(b => b._p).map(b => [b._p, b]));
       el._g = g; el._ws = ws;
       if (!el._ctx) { el._ctx = true; el.addEventListener("contextmenu", function (e) { if (e.target.closest(".st-tacts")) return; e.preventDefault(); var t = e.target.closest(".tab"); tabMenu(e, el._g, t && t._p); }); }
-      g.editors.forEach(function (p, index) {
-        var b = document.createElement("div");
-        var fresh = b;
-        b.className = "tab" + (p.tabPinned ? " st-pinned-tab" : "") + (p === g.active ? " on" : "") + (p === ws.active ? " focus" : "");
-        b.innerHTML = '<i class="tx" title="关闭">×</i><span></span>';
-        titleInto(b.querySelector("span"), p, p.bell ? "🔔 " : ""); // 同名的会话：名字后面淡淡地带短 id
-        if (window.TSU_BROWSER) TSU_BROWSER.fav(b, p);
+      g.editors.filter(p => !p.el.classList.contains("pty-away")).forEach(function (p, index) {
+        var b = editorTab(p, g), fresh = b;
         var current = existing.get(p);
         (current || b).setAttribute("aria-label", p.title());
         if (current) {
@@ -10170,10 +10724,16 @@
       acts.className = "st-tacts";
       acts.dataset.nodrag = "";
       acts.innerHTML = extra.map(function (x, i) { return hid(tbItems[i].id) ? "" : '<button data-x="' + i + '" data-tb="' + escHtml(tbItems[i].id) + '" title="' + escHtml(x.title) + '">' + x.icon + "</button>"; }).join("") + (shownX ? '<i class="st-tsep"></i>' : "") +
-        filterButton(g.active) + (hid("split") ? "" : '<button data-t="split" data-tb="split" title="向右拆分 (⌘D)"><svg viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5" fill="none" stroke="currentColor"/><path d="M8 3v10" stroke="currentColor"/></svg></button>') +
+        (g.active?.program?.tmuxButton?.() || filterButton(g.active)) + (g.active?.program?.popOut && window.TSU_LOCAL?.info()?.caps?.includes("pty.compact") ? '<button data-t="pop-terminal" title="移到终端小窗"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3H3v10h10V9M7 9l6-6M9 3h4v4"/></svg></button>' : "") + (hid("split") ? "" : '<button data-t="split" data-tb="split" title="向右拆分 (⌘D)"><svg viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5" fill="none" stroke="currentColor"/><path d="M8 3v10" stroke="currentColor"/></svg></button>') +
         '<button data-t="lay" title="设置、账号、侧栏、面板、浏览器"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><circle cx="8" cy="8" r="2.1"/><path d="M8 1.8v1.7M8 12.5v1.7M1.8 8h1.7M12.5 8h1.7M3.6 3.6l1.2 1.2M11.2 11.2l1.2 1.2M3.6 12.4l1.2-1.2M11.2 4.8l1.2-1.2"/></svg></button>' + // 齿轮：设置在这里（还有账号、侧栏、面板、浏览器）
         '<button data-t="focus" title="全屏：只看对话"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10"/></svg></button>' +
         '<button data-t="more" title="更多操作"><svg viewBox="0 0 16 16"><circle cx="4" cy="8" r="1.1" fill="currentColor"/><circle cx="8" cy="8" r="1.1" fill="currentColor"/><circle cx="12" cy="8" r="1.1" fill="currentColor"/></svg></button>';
+      const popButton = acts.querySelector('[data-t="pop-terminal"]');
+      if (popButton && window.TSU_LOCAL?.info()?.caps?.includes("pty.compactPrepare")) {
+        const prepare = () => nadosNative.call("pty.compactPrepare", {}).catch(() => {});
+        popButton.addEventListener("pointerenter", prepare);
+        popButton.addEventListener("focus", prepare);
+      }
       acts.addEventListener("mousedown", function (e) { e.preventDefault(); e.stopPropagation(); });
       acts.addEventListener("contextmenu", function (e) { var b = e.target.closest("[data-tb]"); if (window.STUDIO && STUDIO.toolbarMenu) STUDIO.toolbarMenu(e, "editor", tbItems, b && b.dataset.tb, function () { ws.syncTitles(); }); });
       acts.addEventListener("click", function (e) {
@@ -10181,6 +10741,8 @@
         if (!b) return;
         if (g.active && ws.active !== g.active) ws.activate(g.active);
         if (b.dataset.x) { var x = extra[+b.dataset.x]; if (x) x.run(); return; }
+        if (b.dataset.t === "tmux-status") return g.active?.program?.toggleTmux?.();
+        if (b.dataset.t === "pop-terminal") return g.active?.program?.popOut?.();
         if (b.dataset.t === "text-filter") return cycleTextFilter(g.active);
         if (b.dataset.t === "split") return ws.split("row");
         if (b.dataset.t === "focus") return focusMode(true);
@@ -11159,7 +11721,7 @@
     globalPane: function (tw) { if (!tw.globalPane) tw.globalPane = new Pane(tw, { side: true }); return tw.globalPane; },
     kinds: KINDS,
     // 对话显示的分法（右侧栏的 ··· 用同一套；图形界面、快速查看按同样的档位画）
-    sideKinds: sideKindItems, convMenu: convMenu, agentMenu: agentMenu, footH: footHOf, setFootH: setFootH, transcriptMenu: transcriptMenu, transcriptCtx: transcriptCtx, agentTabActions: agentTabActions, composerRuleY, showAgentQuota: showAgentQuota, filteredParts: filteredParts, isCurrentToolTurn: isCurrentToolTurn, toolHistoryTitle: toolHistoryTitle, runningPreview: runningPreview, byToolItems: byToolItems, toolsSeen: toolsSeen,
+    sideKinds: sideKindItems, convMenu: convMenu, agentMenu: agentMenu, footH: footHOf, setFootH: setFootH, transcriptMenu: transcriptMenu, transcriptCtx: transcriptCtx, agentTabActions: agentTabActions, composerRuleY, showAgentQuota: showAgentQuota, filteredParts: filteredParts, isCurrentToolTurn: isCurrentToolTurn, toolHistoryTitle: toolHistoryTitle, toolInterruptionLabel, isInterruptedTurn, runningPreview: runningPreview, byToolItems: byToolItems, toolsSeen: toolsSeen,
     tsFmt: tsFmt, dayKey: dayKey, dayLabel: dayLabel, turnTime: turnTime, // 时间戳（图形界面也用）
     viewMode: function (k, view) { var c = isFull(view) ? vcv(view, k) : cv(k); return c === undefined ? VMODES[k] : c; }, // 带预览的当前值（图形界面用：指着菜单时一起变；拆出来的一格按它自己的）
     toolMode: function (p, view) { return toolModeIn(view || null, p); },

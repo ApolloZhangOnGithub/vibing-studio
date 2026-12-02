@@ -11,6 +11,80 @@
   var esc = function (s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); };
   // 日期按真的发布日期写（tools/deploy.sh 每次部署把版本号和时间记进 builds.json）；同一天发的几版并成一段，版本号写那天最后一版
   var LOG = [
+    { date: "2026-12-02", ver: "0.2.8", items: { added: [
+      ["Windows x64 桌面版可从发行页下载安装。安装后可以在 Studio 中打开本机文件和 PowerShell 终端。", "Vibing Studio is available for Windows x64. Download the installer from Releases to open local files and PowerShell terminals in the workbench."]
+    ] } },
+    { date: "2026-12-02", ver: "0.2.7.13", items: { fixed: [
+      ["在 Codex 工具运行期间停止回复时，工具行显示中断状态和耗时。点击仍可查看命令和已有输出。", "Stopping a Codex turn during a tool call shows the interruption and elapsed time on the tool row. Expand it to inspect the command and any output."]
+    ] } },
+    { date: "2026-12-02", ver: "0.2.7.12", items: { fixed: [
+      ["Goal 弹层中，active 与 Working 使用同一橙色，时长以空格分隔。", "The Goal popover shows active in the same orange as Working, followed by the elapsed time with a space."],
+      ["展开 JavaScript 调用时只显示一次源码，行号和执行结果分开排列。", "Expanded JavaScript calls show the source once, with line numbers and separate output."],
+      ["手动中断后，会话正文显示一行灰色提示。", "Manually interrupted turns display a single muted status line in the transcript."]
+    ] } },
+    { date: "2026-12-02", ver: "0.2.7.11", items: { fixed: [
+      ["JavaScript 工具调用的命令摘要和展开的代码都按语法着色。", "JavaScript tool calls retain syntax highlighting in both the command summary and the expanded source."]
+    ] } },
+    { date: "2026-12-02", ver: "0.2.7.10", items: { fixed: [
+      ["活动栏的 Agents 按钮使用代码图标。", "The Agents button in the activity bar uses the code icon."],
+      ["播放视频时，标签预览和置顶标签的名称一起显示在画面上方。", "Tab previews and their pinned captions stay visible over a playing video."],
+      ["点击子 Agent 会在父会话右侧打开。再次打开同一个子会话会回到原分屏。", "Open a subagent beside its parent. Opening it again returns to the same split."],
+      ["移除项目文件和桌面分发包中的构建者个人标识。", "Removed personal build and author identifiers from project files and desktop packages."]
+    ] } },
+    { date: "2026-12-02", ver: "0.2.7.9", items: { fixed: [
+      ["Markdown 文件里的引用现在和会话正文一样可以直接点击。相对路径从当前文档所在目录打开，指向文件夹的链接会进入文件浏览器。", "Click file references in Markdown tabs just as you would in a conversation. Relative links open from the document’s folder, and directory links open in the file browser."],
+      ["在视频标签页悬停文件名时，可以看清路径导航下方的完整提示。", "Hover over a video’s filename to read the path tooltip below the breadcrumb without the player covering it."]
+    ] } },
+    { date: "2026-12-02", ver: "0.2.7.8", items: { improved: [
+      ["Codex 正文将连续创建的子 Agent 合成一组，每个名字都可以直接打开。连续等待和查看 Agent 的操作也会合并，收起时可读到各次结果，展开可看参数和原始输出。", "Consecutive Codex spawns share one group with a direct link to each child. Consecutive waits and agent listings show their results together. Expand the group for arguments and original output."]
+    ] } },
+    { date: "2026-12-02", ver: "0.2.7.7", items: { fixed: [
+      ["Codex 的 Spawn 和子 Agent 列表沿用 Claude Code 的图标，分叉用分支图标，独立启动用空心圆。分叉会话从子 Agent 自己的记录开始，顶部标出分叉位置和时间。点击父会话名可回到对应的 Spawn。", "Codex uses Claude Code’s branch icon for forked agents and its hollow circle for independent agents. A fork opens at the child’s own history. Its fork marker shows the time and links back to the exact Spawn in the parent conversation."]
+    ] } },
+    { date: "2026-12-02", ver: "0.2.7.6", items: { fixed: [
+      ["Codex 会话右侧的「子 Agent」列出该会话创建的子任务。点击列表中的名字或正文 Spawn 后面的名字，会打开对应的子会话。点击 Spawn 可以单独查看创建详情。", "Codex conversations list their child agents in the sidebar. Select a name there or beside Spawn in the transcript to open that conversation. Select Spawn itself to inspect the creation details."]
+    ] } },
+    { date: "2026-12-02", ver: "0.2.7.5", items: { improved: [
+      ["启用本机 Codex 连接器会为当前用户安装会话消息技能。Studio 新建或接管的 Google Antigravity 会话也会自动获得消息工具。可以按标题联系另一个会话。", "Enabling the local Codex connector installs the messaging skill for your account. Antigravity conversations started or resumed by Studio also receive the messaging tools automatically. Ask either agent to contact another conversation by title."]
+    ], fixed: [
+      ["Codex 创建子 Agent 时显示任务名，展开可查看记录中可用的提示词。", "Codex subagent calls show the task name. Expand a call to see the prompt when the transcript includes readable text."],
+      ["Codex 服务重连后，标签灯和底栏跟随当前回合。目标自动续跑时继续显示 Working，服务确认中断时显示 Interrupted。", "After Codex reconnects, the tab indicator and footer follow the current turn. A goal continuation stays Working, and a confirmed interruption shows Interrupted."],
+      ["从 Codex 的文件修改记录点击路径，可打开脚本变量实际指向的文件。", "Click a file in a Codex edit to open its recorded path, including paths built from script variables."]
+    ] } },
+    { date: "2026-12-02", ver: "0.2.7.4", items: { fixed: [
+      ["查看 HTML 网页时，工具栏显示代码图标。查看源码时，同一位置显示预览图标。", "HTML tabs show the code icon on the rendered page and the preview icon when viewing source."]
+    ] } },
+    { date: "2026-12-02", ver: "0.2.7.3", items: { improved: [
+      ["HTML 标签页使用带放大镜的文档预览图标，可在网页和源码之间切换。", "HTML tabs use a document-and-magnifier icon to switch between the rendered page and its source."]
+    ] } },
+    { date: "2026-12-02", ver: "0.2.7.2", items: { improved: [
+      ["有目标时，状态栏右侧显示 Goal。点开可查看完整目标、状态和时长，再点一次收起。", "When a conversation has a goal, select Goal on the right of the status line to see its objective, status, and elapsed time. Select it again to close."]
+    ] } },
+    { date: "2026-12-02", ver: "0.2.7.1", items: { added: [
+      ["本机 HTML 文件默认打开网页预览。用编辑按钮旁的预览图标切换网页和源码。", "Local HTML files open as web pages. Use the Preview icon beside Edit to switch between the page and its source."],
+      ["Codex 可以通过 Studio 查找本机 Codex 和 AGY 会话并发送消息。收件方可在原会话查看。", "Codex can find and message local Codex and AGY conversations through Studio. Messages arrive in the recipient’s existing conversation."]
+    ], fixed: [
+      ["修复拖选多行文字时高亮和文字错位的问题。", "Multi-line selections stay aligned with the selected text as the conversation layout changes."],
+      ["子 Agent 的后续任务和消息显示接收方，点击可展开记录中可用的正文和调用信息。", "Follow-up tasks and messages show the receiving agent. Expand a call to see its available message text and details."]
+    ] } },
+    { date: "2026-12-01", ver: "0.2.6.5", items: { improved: [["移出终端时原内容保留到小窗就绪。置顶只高亮图钉本身。", "The original terminal stays visible until its detached window is ready. Pinning highlights only the pin itself."], ["每个 tmux 会话可在分屏或小窗单独切换状态栏。运行中的会话标签使用 Working 的橙色。", "Toggle the status bar for each tmux session from its pane or detached window. Working session indicators now match the orange Working label."]] } },
+    { date: "2026-12-01", ver: "0.2.6.4", items: { improved: [
+      ["终端小窗首次在屏幕右上角打开，之后记住上次的位置和大小。最右侧的图钉在置顶时持续高亮。", "Terminal windows first open in the upper-right corner, then remember their position and size. The rightmost pin stays highlighted while the window is pinned."]
+    ] } },
+    { date: "2026-12-01", ver: "0.2.6.3", items: { fixed: [
+      ["终端小窗沿用分屏标签及工具栏样式，右侧常驻置顶和放回按钮。移出后原位置收起标签，小窗支持滚动并隐藏粗滚动条。", "Detached terminals use Studio’s tab and toolbar with visible pin and return buttons. The source tab stays hidden until you return it. Scroll without a bulky scrollbar."]
+    ] } },
+    { date: "2026-12-01", ver: "0.2.6.2", items: { improved: [
+      ["终端小窗默认以方形打开，标签栏可拖动，右侧可置顶或放回分屏。小窗随 Studio 切换配色。", "Detached terminals open in a square window with a draggable tab, pin and return controls, and follow Studio’s color theme."],
+      ["Studio 中的 tmux 会话在顶部显示状态栏。", "Studio puts the tmux status bar at the top of connected sessions."]
+    ] } },
+    { date: "2026-12-01", ver: "0.2.6.1", items: { added: [
+      ["本地终端可以从分屏移到小窗，置顶查看进度，再放回原处。", "Pop a local terminal out of a split, keep it on top, and return it to its original pane."]
+    ], fixed: [
+      ["置顶会话仍保留在原分组，左侧用大头针标记。", "Pinned sessions also appear in their original group with a pin beside them."],
+      ["压缩上下文时，标签灯跟随状态文字变色。", "During context compaction, the tab indicator matches the status text."],
+      ["已识别的 tmux 终端在 Studio 重开后会重新连接原会话，并保留只读模式。", "Recognized tmux terminals reconnect to their session when Studio reopens, preserving read-only access."]
+    ] } },
     { date: "2026-11-29", ver: "0.2.5.7", items: { fixed: [
       ["路径导航随标签页一起切换。没有导航的页面从顶部开始，切换后内容不会再因导航刷新而上下挪动。", "Breadcrumbs now belong to each tab. Tabs without a path start directly below the tab bar, and delayed updates no longer shift their content."]
     ] } },
@@ -614,7 +688,7 @@
     { date: "2026-10-07", ver: "0.2.1.427", items: {
       improved: [
         ["版本号一律四段（x.y.z.构建号，如 0.2.1.427）：界面、App、Linux 版、GitHub 发行版都写同一个号，更新内容里以前的版本也改成四段。", "Version numbers now always have four parts (x.y.z.build, e.g. 0.2.1.427): the interface, the app, the Linux build and GitHub releases all show the same number, and earlier entries in What's New use four parts too."],
-        ["设备名称不能再改，由设备自己认出来：电脑用系统设置里的名字（「Kezhen 的 MacBook Air」），另外写精确的型号（「MacBook Air · Apple M2 · Mac14,2」、Linux 写厂商和机型），方便分清是哪一台；iPhone、iPad 的 App 下一版起写「iPhone 15 Pro」这样的型号。", "Device names are no longer editable; each device identifies itself. Computers use the name from System Settings (“Kezhen's MacBook Air”) plus the precise model (“MacBook Air · Apple M2 · Mac14,2”, or vendor and model on Linux) so you can tell them apart. The next iPhone and iPad app will report models like “iPhone 15 Pro”."],
+        ["设备名称不能再改，由设备自己认出来：电脑用系统设置里的名字（「工作室的 MacBook Air」），另外写精确的型号（「MacBook Air · Apple M2 · Mac14,2」、Linux 写厂商和机型），方便分清是哪一台；iPhone、iPad 的 App 下一版起写「iPhone 15 Pro」这样的型号。", "Device names are no longer editable; each device identifies itself. Computers use the name from System Settings (“Studio MacBook Air”) plus the precise model (“MacBook Air · Apple M2 · Mac14,2”, or vendor and model on Linux) so you can tell them apart. The next iPhone and iPad app will report models like “iPhone 15 Pro”."],
         ["更新只出一项：App 有新版时 ⚙ 菜单里只写「重启以更新（v…）」（重启时界面一起换上），不再同时出「重新载入以更新」；「检查更新…」也查 App 本身，有就当场下载，下好了问要不要重启，查不到写清原因。", "Only one update item appears: when the app has an update, the ⚙ menu shows just “Restart to Update (v…)” (the interface updates with it) instead of also showing “Reload to Update”. Check for Updates now also checks the app itself, downloads it, offers to restart, and explains when a check fails."],
       ],
       fixed: [

@@ -328,7 +328,22 @@ html.light .xp-qlbg { background: rgba(0, 0, 0, 0.06); }
 .xp-ql.tui .xb-ic.huge { border-radius: 14px; }
 /* 窄的时候（资源管理器开在窄的编辑组里）：预览栏收起，再窄左边一栏才收起；筛选和搜索让位，图标照样排 */
 @container (max-width: 760px) { .xp-pane, .xp-sash.pane { display: none; } .xp-q { width: 100px; } }
-@container (max-width: 520px) { .xs, .xp-sash.side { display: none; } }
+/* Keep the control anchored to the same corner when the sidebar narrows. */
+.xp { position: relative; }
+.xp > .xs { position: relative; padding-top: max(38px, calc(var(--xp-toolh, 41px) + 6px)); }
+.xs-toggle { position: absolute; left: 6px; top: calc((var(--xp-toolh, 41px) - 1px) / 2); transform: translateY(-50%); width: 28px; height: 28px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 5px; background: transparent; color: var(--st-fg); cursor: pointer; }
+.xs-toggle:hover { background: var(--st-hover); }
+.xs-toggle svg { width: 16px; height: 16px; }
+.st-pg-explorer .xp > .xs.xs-collapsed { position: absolute; inset: 0 auto auto 0; width: 0; height: 0; padding: 0; border: 0; overflow: visible; visibility: hidden; }
+.xs-collapsed > .xs-toggle { visibility: visible; z-index: 2; }
+.st-pg-explorer .xp > .xs-collapsed ~ .xp-right > .xp-tool { padding-left: 44px; }
+.xs-collapsed > :is(.xs-scroll, .xs-foot), .xs-collapsed + .xp-sash.side { display: none; }
+html:not(.light) .st-pg-explorer .xp { --xp-divider: #343434; }
+html:not(.light) .st-pg-explorer .xp > .xs { background: #141414; border-right-color: var(--xp-divider); }
+html:not(.light) .st-pg-explorer .xp .xp-col { border-right-color: var(--xp-divider); }
+html:not(.light) .st-pg-explorer .xp .xp-pane { border-left-color: var(--xp-divider); }
+html:not(.light) .st-pg-explorer .xp .xp-tool { border-bottom-color: var(--xp-divider); }
+html:not(.light) .st-pg-explorer .xp .xp-status { border-top-color: var(--xp-divider); }
 @container (max-width: 470px) { .xp-tool .xp-seg:first-of-type:not(:last-of-type) { display: none; } }
 
 /* ---- 列表的表头：点了排序（▲ 升序 ▼ 降序），右边的缝拖了调列宽 ---- */

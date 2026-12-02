@@ -3,16 +3,33 @@
 //   · 这里：App 本身——信息、剪贴板、通知、打开链接、窗口（标题、全屏、深浅色）、菜单栏、PDF、页面截图、角标、提醒
 //   右键菜单不走原生（Linux 上系统菜单画不了页面给的图标、右边的值）：页面自己画（不在 commands 里，页面就用它自己的）
 "use strict";
-const { app, BrowserWindow, Menu, Notification, clipboard, shell, nativeTheme, nativeImage } = require("electron");
+const { CodexServer } = require("./codex");
+const win = require("./windows");
+const { platform, nativePath, viewPath } = require("./paths");
+const { app, BrowserWindow, dialog, Menu, Notification, clipboard, shell, nativeTheme, nativeImage } = require("electron");
 const os = require("os");
 const fs = require("fs");
 const path = require("path");
 const { Local, BridgeError, COMMANDS: LOCAL_COMMANDS } = require("./local");
 
+let codex;
+async function codexApproval(message) {
+  const command = message.method === "item/commandExecution/requestApproval";
+  const edit = message.method === "item/fileChange/requestApproval";
+  if (!command && !edit) throw new Error("This Codex request requires the Codex client: " + message.method);
+  const p = message.params || {};
+  const detail = command ? p.command : p.grantRoot || p.reason;
+  if (!detail) return {decision:"decline"};
+  const options = {type:"question", message: command ? "Allow Codex to run this command?" : "Allow Codex to change files?", detail: String(detail) + (p.cwd ? "\n" + p.cwd : ""), buttons:["Decline", "Allow once"], defaultId:0, cancelId:0};
+  const parent = BrowserWindow.getFocusedWindow();
+  const reply = parent ? await dialog.showMessageBox(parent, options) : await dialog.showMessageBox(options);
+  return {decision: reply.response === 1 ? "accept" : "decline"};
+}
+app.once("before-quit", () => { if (codex && !codex.failure) codex.close(); });
 const PROTOCOL = 1;
 const COMMANDS = ["info", "permissions", "request", "settings", "notify", "clipboard.read", "clipboard.write", "openExternal", "badge", "attention", "window.fullscreen",
   "window.title", "window.new", "window.appearance", "window.titlebar", "menu.set", "page.snapshot", "pdf.render", "app.activate", "app.quit", "open.pending", "ui.stamp", "remote.open", "window.close",
-  "app.update", "app.restartToUpdate", "app.autostart"]; // app.update：有没有新版本、下好了没有（main.js 的 updater）；app.restartToUpdate：换好的那一版马上重开
+  ...(platform === "windows" ? ["app.downloadUpdate", "codex.rpc"] : []), "app.update", "app.restartToUpdate", "app.autostart"]; // app.update：有没有新版本、下好了没有（main.js 的 updater）；app.restartToUpdate：换好的那一版马上重开
 
 // 菜单：页面给的 [{ title, place, items: [{ id, title, key?, mods?, enabled?, checked?, sep?, items? }] }] → Electron 的菜单栏；点了 → menu.action { id }
 //   mods 里的 cmd 在 Linux 上是 Ctrl（同 VS Code 的 Linux 版）
@@ -51,7 +68,7 @@ class Bridge {
   commands() { return COMMANDS.concat(LOCAL_COMMANDS); }
   info() {
     const w = this.win;
-    return { platform: "linux", app: "Vibing Studio", version: this.opts.version || app.getVersion(), build: this.opts.build || "", protocol: PROTOCOL, local: true,
+    return { platform, app: "Vibing Studio", version: this.opts.version || app.getVersion(), build: this.opts.build || "", protocol: PROTOCOL, local: true,
       os: os.release(), arch: process.arch, commands: this.commands(), active: !!(w && !w.isDestroyed() && w.isFocused()), fullscreen: !!(w && !w.isDestroyed() && w.isFullScreen()), inset: 0 };
   }
   async call(cmd, a) {
@@ -88,6 +105,18 @@ class Bridge {
       case "attention": if (w && !w.isDestroyed() && !w.isFocused()) w.flashFrame(true); return { request: 1 };
       case "app.activate": if (w && !w.isDestroyed()) { if (w.isMinimized()) w.restore(); w.show(); w.focus(); } return { ok: true };
       case "app.quit": setTimeout(() => app.quit(), 200); return { ok: true };
+      case "codex.rpc": {
+        if (platform !== "windows") throw BridgeError.failed("Unsupported transport");
+        if (!codex || codex.failure) {
+          const local = this.local;
+          const argv = win.launch(["codex", "app-server", "--listen", "stdio://"], local.loginPath, local.bash);
+          codex = new CodexServer(argv, win.env(local.loginPath), local.home, codexApproval);
+        }
+        return codex.call(a);
+      }
+      case "app.downloadUpdate":
+        if (platform !== "windows" || !this.opts.update) throw BridgeError.failed("No installer available");
+        this.opts.update.download(w); return { ok: true };
       case "app.update": return this.opts.update ? this.opts.update.state(a.check === true) : { state: "none" };
       case "app.restartToUpdate": if (!this.opts.update) throw BridgeError.failed("no updater"); this.opts.update.relaunch(); return { ok: true };
       case "app.autostart": { const A = this.opts.autostart; if (!A) return { on: false, supported: false }; return { on: typeof a.on === "boolean" ? A.set(a.on) : A.on(), supported: true }; } // 登录时打开（main.js）
@@ -132,13 +161,13 @@ class Bridge {
       }
       case "pdf.render": {
         // 页面给的 HTML 排成 PDF（存成文件）：一个看不见的窗口里排版，Chromium 自己打印
-        const html = String(a.html || ""), out = typeof a.path === "string" && a.path.startsWith("/") ? a.path : path.join(os.tmpdir(), "vibing-" + Date.now() + ".pdf");
+        const html = String(a.html || ""), out = nativePath(a.path) || path.join(os.tmpdir(), "vibing-" + Date.now() + ".pdf");
         const pw = new BrowserWindow({ show: false, webPreferences: { javascript: false, sandbox: true } });
         try {
           await pw.loadURL("data:text/html;charset=utf-8," + encodeURIComponent(html));
           const pdf = await pw.webContents.printToPDF({ printBackground: true, pageSize: a.pageSize || "A4" });
           fs.writeFileSync(out, pdf);
-          return { path: out, bytes: pdf.length };
+          return { path: viewPath(out), bytes: pdf.length };
         } finally { pw.destroy(); }
       }
       case "open.pending": return this.opts.openPending ? this.opts.openPending() : [];

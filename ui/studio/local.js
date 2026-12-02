@@ -15,6 +15,7 @@
   function b64(buf) { var u = buf instanceof Uint8Array ? buf : new Uint8Array(buf), s = ""; for (var i = 0; i < u.length; i += 32768) s += String.fromCharCode.apply(null, u.subarray(i, i + 32768)); return btoa(s); }
   var info = null;
   var ready = N.call("local.info").then(function (i) { info = i; return i; });
+  var nativeUiDir;
 
   // ---- 真终端：像 WebSocket（readyState、send、close、onopen / onmessage / onclose）；另有 resize(cols, rows)、cwd()（现在在哪个目录）。
   // o.attach：接回页面刷新前的那个（原生那边的 shell 一直在跑；接上先收到留着的输出）——没了就开个新的，ws.attached 说是哪种 ----
@@ -56,7 +57,7 @@
     }, function () { // 那个 shell 已经没了（App 重开过）：开个新的
       delete mine[ws.id];
       hold = false;
-      ws.id = nid("p");
+      if (!o.keepId) ws.id = nid("p");
       mine[ws.id] = 1;
       open();
     });
@@ -89,7 +90,7 @@
   // 命令常装在登录 shell 的 PATH 之外：Claude Code 的原生版在 ~/.local/bin，安装时把它写进 ~/.zshrc——原生那边读 PATH 用的是非交互的登录 shell，读不到 .zshrc，
   //   于是新装的 Mac 上「检测不到 claude」、起不了会话（Codex 装在 Homebrew 里，所以找得到）。跑命令、起程序时把这几个常见的位置补在后面
   var EXTRA_PATH = "$HOME/.local/bin:$HOME/.claude/local:$HOME/.npm-global/bin:$HOME/.bun/bin:$HOME/.cargo/bin:$HOME/.volta/bin:/opt/homebrew/bin:/usr/local/bin";
-  var PATH_PFX = 'PATH="$PATH:' + EXTRA_PATH + '"; ';
+  var PATH_PFX = N.platform === "windows" ? '' : 'PATH="$PATH:' + EXTRA_PATH + '"; ';
   function exec(o, signal, onChunk) {
     return new Promise(function (resolve, reject) {
       var id = nid("x"), out = "", err = "";
@@ -130,7 +131,7 @@
     var offD = N.on("proc.data", function (d) { if (d && d.id === id) { if (d.o) onOut(d.o, false); if (d.e) onOut(d.e, true); } });
     var offX = N.on("proc.exit", function (d) { if (!d || d.id !== id) return; dead = true; offD(); offX(); if (onExit) onExit(d.code); });
     // 程序名不带路径的（claude、codex）：经 sh 补上那几个位置再 exec（进程号不变，停它照旧整组停）
-    var argv0 = Array.isArray(o.argv) && o.argv.length && !/\//.test(String(o.argv[0])) ? ["/bin/sh", "-c", PATH_PFX + 'exec "$0" "$@"'].concat(o.argv) : o.argv;
+    var argv0 = N.platform !== "windows" && Array.isArray(o.argv) && o.argv.length && !/\//.test(String(o.argv[0])) ? ["/bin/sh", "-c", PATH_PFX + 'exec "$0" "$@"'].concat(o.argv) : o.argv;
     var started = N.call("proc.start", { id: id, argv: argv0, cwd: o.cwd || "", env: o.env || {} }).catch(function (e) { dead = true; offD(); offX(); if (onExit) onExit(-1, e.message); throw e; });
     return {
       id: id, started: started, alive: function () { return !dead; },
@@ -207,13 +208,18 @@
     cachedHistory, cacheHistory,
     hostKey: function (key) { return N.remote ? key + ":" + N.mac : key; },
     studioHelper: async function (name) {
-      if (!["agy_sessions.py", "dsh_sessions.py", "dsh_send.py"].includes(name)) throw new Error("未知连接器组件");
-      if (!N.remote && window.TSU_UI_LOCAL?.dir) return TSU_UI_LOCAL.dir + "/studio/" + name;
+      if (!["agy_sessions.py", "dsh_sessions.py", "dsh_send.py", "studio_session.py"].includes(name)) throw new Error("未知连接器组件");
       var host = await ready;
-      var dirs = [host.home + "/Library/Application Support/Vibing Studio/ui",
+      var dir = !N.remote && window.TSU_UI_LOCAL?.dir;
+      if (!dir && !N.remote) {
+        if (!nativeUiDir) nativeUiDir = N.call("ui.stamp").then(r => r.dir).catch(() => "");
+        dir = await nativeUiDir;
+      }
+      var dirs = [dir, host.home + "/Library/Application Support/Vibing Studio/ui",
         "/Applications/Vibing Studio.app/Contents/Resources/web", host.home + "/Applications/Vibing Studio.app/Contents/Resources/web"];
-      for (var dir of dirs) {
-        var path = dir + "/studio/" + name;
+      for (var candidate of new Set(dirs)) {
+        if (!candidate) continue;
+        var path = candidate + "/studio/" + name;
         if ((await stat(path))?.type === "file") return path;
       }
       throw new Error("连接的设备缺少组件 " + name);

@@ -4,7 +4,7 @@
     "demo@test-market": [
       {
         "scope": "user",
-        "installPath": "/Users/zhangkezhen/.claude/jobs/a189f857/tmp/rdp/homeEco/.claude/plugins/cache/demo",
+        "installPath": "~/.claude/plugins/cache/demo",
         "version": "1.2.0",
         "installedAt": "2026-10-01T00:00:00Z"
       }

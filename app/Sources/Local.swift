@@ -21,12 +21,14 @@ final class Local {
   let tmp: String
   private(set) var loginPath = Local.withCommonDirs("/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")
   private var ptys: [String: PTY] = [:]
+  private var compactWindows: [String: CompactTerminal] = [:]
+  func dockTerminals() { for view in Array(compactWindows.values) { view.window.close() } }
   private var jobs: [String: Job] = [:]
   private var procs: [String: Proc] = [:] // 长着跑、要往 stdin 里写的程序（Studio 驱动 Claude Code：claude -p --input-format stream-json …）
   private var pending: [String: Data] = [:] // 伪终端的输出：攒一小会儿（8ms）一起推，大段输出时不至于每块都调一次页面
   private var screens: [String: Screen] = [:] // 每个伪终端最近的输出 + 打开着的终端模式：页面刷新后接回来（pty.attach）
 
-  static let commands = ["local.info", "pty.open", "pty.attach", "pty.list", "pty.gc", "pty.write", "pty.resize", "pty.pause", "pty.resume", "pty.close", "pty.cwd",
+  static let commands = ["local.info", "pty.open", "pty.compact", "pty.compactPrepare", "pty.compactAppearance", "pty.dock", "pty.attach", "pty.list", "pty.gc", "pty.write", "pty.resize", "pty.pause", "pty.resume", "pty.close", "pty.cwd",
                          "exec.start", "exec.kill", "proc.start", "proc.write", "proc.close", "proc.kill", "fs.read", "fs.write", "fs.stat", "fs.glob", "fs.list", "cc.sessions", "cc.find", "cc.search"]
   let cc = ClaudeCodeIndex() // 侧栏的 Claude Code 会话（ClaudeCode.swift）
 
@@ -99,6 +101,12 @@ final class Local {
 
   // 慢的（扫 Claude Code 的会话文件）放到后台线程；别的照旧
   func runAsync(_ cmd: String, _ a: [String: Any]) async throws -> Any? {
+    if cmd == "pty.compact" {
+      let id = try idArg(a)
+      _ = try run(cmd, a)
+      try await compactWindows[id]?.waitUntilVisible()
+      return nil
+    }
     if cmd.hasPrefix("fs.") {
       return try await withCheckedThrowingContinuation { continuation in
         filesystemQueue.async(flags: cmd == "fs.write" ? .barrier : []) {
@@ -166,7 +174,7 @@ final class Local {
       let v = ProcessInfo.processInfo.operatingSystemVersion
       return ["home": home, "user": user, "shell": shell, "tmp": tmp, "host": Host.current().localizedName ?? "Mac",
               "os": "macOS \(v.majorVersion).\(v.minorVersion)" + (v.patchVersion > 0 ? ".\(v.patchVersion)" : ""),
-              "caps": ["pty.argv"], "path": loginPath] as [String: Any] // caps：页面按它判断这一版原生能做什么（pty.argv：终端里直接跑一个程序，tmux 用）
+              "caps": ["pty.argv", "pty.compact", "pty.compactPrepare"], "path": loginPath] as [String: Any] // caps：页面按它判断这一版原生能做什么（pty.argv：终端里直接跑一个程序，tmux 用）
     case "pty.open":
       let id = try idArg(a)
       let cwd = dirOr(a["cwd"] as? String, home)
@@ -192,15 +200,38 @@ final class Local {
       }
       let pty = try PTY(shell: shell, argv: argv, cwd: cwd, env: env, cols: int(a["cols"], 80), rows: int(a["rows"], 24),
         onData: { [weak self] d in DispatchQueue.main.async { MainActor.assumeIsolated { self?.queue(id, d) } } },
-        onExit: { [weak self] code in DispatchQueue.main.async { MainActor.assumeIsolated { self?.flush(id); self?.ptys[id] = nil; self?.screens[id] = nil; self?.out("pty.exit", ["id": id, "code": Int(code)]) } } })
+        onExit: { [weak self] code in DispatchQueue.main.async { MainActor.assumeIsolated { self?.flush(id); self?.compactWindows[id]?.window.close(); self?.ptys[id] = nil; self?.screens[id] = nil; self?.out("pty.exit", ["id": id, "code": Int(code)]) } } })
       ptys[id] = pty
       screens[id] = Screen()
       return ["id": id, "pid": Int(pty.pid)]
+    case "pty.compactPrepare":
+      CompactTerminal.prepare()
+      return nil
+    case "pty.compact":
+      let id = try idArg(a)
+      guard let p = ptys[id], controller != nil else { throw BridgeError.failed("终端已关闭") }
+      if compactWindows[id] == nil {
+        compactWindows[id] = try CompactTerminal(title: a["title"] as? String ?? "Terminal", appearance: a["appearance"] as? [String: Any] ?? [:], pty: p,
+          cols: int(a["cols"], 80), rows: int(a["rows"], 24), options: a["options"] as? [String: Any] ?? [:],
+          initial: { [weak self] in self?.flush(id); return self?.screens[id]?.replay() ?? Data() },
+          toggleStatus: { [weak self] in self?.out("pty.compactToggleStatus", ["id": id]) },
+          onDock: { [weak self] in self?.compactWindows[id] = nil; self?.out("pty.docked", ["id": id]) })
+      } else if let existing = compactWindows[id], existing.window.isVisible {
+        existing.window.makeKeyAndOrderFront(nil)
+      }
+      return nil
+    case "pty.compactAppearance":
+      if let appearance = a["appearance"] as? [String: Any] { compactWindows[try idArg(a)]?.apply(appearance) }
+      return nil
+    case "pty.dock":
+      compactWindows[try idArg(a)]?.window.close()
+      return nil
     case "pty.attach":
       // 页面刷新了（或换了一版）：接回原来的 shell——把留着的输出写回去，之后照常收 pty.data。shell、Claude Code 都不知道页面换过
       let id = try idArg(a)
       guard let p = ptys[id] else { throw BridgeError.failed("no such terminal") }
       flush(id) // 还没推给页面的先并进去：之后来的 pty.data 都是新的
+      compactWindows[id]?.window.close()
       p.resume() // 上一个页面叫停了（流控）还没放开就刷新了：接回来的这个页面从头算
       if a["cols"] != nil { p.resize(cols: int(a["cols"], 80), rows: int(a["rows"], 24)) }
       return ["id": id, "pid": Int(p.pid), "b64": (screens[id]?.replay() ?? Data()).base64EncodedString()]
@@ -210,7 +241,7 @@ final class Local {
       // 页面恢复完布局后报上它要的：别的（上一个页面开的、这一版页面不认了的）关掉，不留看不见的 shell
       let keep = Set((a["keep"] as? [String]) ?? [])
       var closed: [String] = []
-      for (id, p) in ptys where !keep.contains(id) { p.close(); ptys[id] = nil; screens[id] = nil; closed.append(id) }
+      for (id, p) in ptys where !keep.contains(id) { compactWindows[id]?.window.close(); p.close(); ptys[id] = nil; screens[id] = nil; closed.append(id) }
       return ["closed": closed]
     case "pty.write":
       guard let p = ptys[try idArg(a)] else { throw BridgeError.failed("no such terminal") }
@@ -218,7 +249,9 @@ final class Local {
       return nil
     case "pty.resize":
       guard let p = ptys[try idArg(a)] else { throw BridgeError.failed("no such terminal") }
-      p.resize(cols: int(a["cols"], 80), rows: int(a["rows"], 24))
+      let size = (int(a["cols"], 80), int(a["rows"], 24))
+      if let compact = compactWindows[try idArg(a)] { compact.sourceSize = size }
+      else { p.resize(cols: size.0, rows: size.1) }
       return nil
     case "pty.pause":
       // 流控：页面里 xterm 还没解析完的太多了，先别读——伪终端的缓冲满了，shell 自然停在 write 上（同 Terminal、iTerm）。见 local.js 的 feed
@@ -231,6 +264,7 @@ final class Local {
       return nil
     case "pty.close":
       let id = try idArg(a)
+      compactWindows[id]?.window.close()
       ptys[id]?.close()
       ptys[id] = nil
       return nil
@@ -239,7 +273,7 @@ final class Local {
       guard let p = ptys[try idArg(a)] else { return nil }
       var out: [String: Any] = ["cwd": (Local.cwdOf(p.pid) as Any?) ?? NSNull()]
       let fg = tcgetpgrp(p.fd)
-      if fg > 0 && fg != p.pid {
+      if fg > 0 && (fg != p.pid || Local.procLabel(fg).hasPrefix("tmux")) {
         out["fg"] = ["pid": Int(fg), "name": Local.procLabel(fg), "cwd": (Local.cwdOf(fg) as Any?) ?? NSNull()] as [String: Any]
       }
       return out
@@ -305,7 +339,9 @@ final class Local {
   private func flush(_ id: String) {
     guard let d = pending.removeValue(forKey: id), !d.isEmpty else { return }
     screens[id]?.add(d)
-    out("pty.data", ["id": id, "b64": d.base64EncodedString()])
+    let encoded = d.base64EncodedString()
+    compactWindows[id]?.feed(encoded)
+    out("pty.data", ["id": id, "b64": encoded])
   }
 
   // 前台在跑的程序（退出前问一声，同「终端」）：shell 自己不算

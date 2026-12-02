@@ -2,11 +2,11 @@
   "name": "vibing-studio",
   "productName": "Vibing Studio",
   "version": "0.2.1",
-  "description": "Vibing Studio for Linux",
+  "description": "Vibing Studio desktop",
   "homepage": "https://code.paimon.beer",
   "author": {
     "name": "Vibing Studio",
-    "email": "hkuzkz@gmail.com"
+    "email": "noreply@code.paimon.beer"
   },
   "license": "UNLICENSED",
   "private": true,
@@ -38,13 +38,25 @@
     "extraResources": [
       {
         "from": "ui",
-        "to": "ui"
+        "to": "ui",
+        "filter": ["**/*", "!**/__pycache__/**", "!**/*.py[co]"]
       }
     ],
     "asarUnpack": [
       "bin/**",
       "node_modules/@lydell/**"
     ],
+    "win": {
+      "target": "nsis",
+      "icon": "icons/256x256.png",
+      "executableName": "Vibing Studio",
+      "artifactName": "Vibing-Studio-${env.VS_VERSION}-Windows-${arch}-Setup.${ext}"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "runAfterFinish": true
+    },
     "linux": {
       "target": [
         "AppImage",

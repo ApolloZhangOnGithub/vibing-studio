@@ -15,7 +15,7 @@
   var SANDBOX = "allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox";
   var FAVS = [
     { name: "Google", url: "https://www.google.com/webhp?igu=1" },
-    { name: "terminal-style-ui", url: "https://github.com/ApolloZhangOnGithub/terminal-style-ui" },
+    { name: "GitHub · terminal-style-ui", url: "https://github.com/search?q=terminal-style-ui+in%3Aname&type=repositories" },
     { name: "维基百科", url: "https://zh.wikipedia.org/" },
     { name: "MDN", url: "https://developer.mozilla.org/zh-CN/" },
     { name: "Hacker News", url: "https://news.ycombinator.com/" },

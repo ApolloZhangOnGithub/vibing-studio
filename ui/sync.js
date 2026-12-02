@@ -22,14 +22,14 @@
     return kind + " · " + (/Edg\//.test(ua) ? "Edge" : /Firefox\//.test(ua) ? "Firefox" : /Chrome\//.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : "浏览器");
   }
   // 名字、型号都由设备自己认出来（不让人改，以前在设置里改过的也不再用）：
-  //   App（Mac、Linux）：这台电脑自己的名字（系统设置里起的「Kezhen 的 MacBook Pro」；Linux 是 hostnamectl 的名字）+ 精确的型号（「MacBook Air (M2, 2022)」「Dell Precision 5820 Tower」）；
+  //   App（Mac、Linux）：这台电脑自己的名字（系统设置里起的「工作室的 MacBook Pro」；Linux 是 hostnamectl 的名字）+ 精确的型号（「MacBook Air (M2, 2022)」「Dell Precision 5820 Tower」）；
   //   iPhone、iPad 的 App：App 给的设备名、型号（window.vsApp）；浏览器：设备 + 浏览器（「iPhone · Safari」）
-  //   kind：mac（Mac 的 App）、linux（Linux 的 App）、ios（iPhone、iPad 的 App）、web（浏览器）
+  //   kind：mac（Mac 的 App）、linux（Linux 的 App）、windows（Windows 的 App）、ios（iPhone、iPad 的 App）、web（浏览器）
   var VS = window.vsApp || {}, iosName = String(VS.name || "").trim(), iosModel = String(VS.model || "").trim();
   // App 里认出来的名字、硬件编号记在这台设备上（tsu-device-auto、tsu-device-hw）：打开时先用它（不先报一个「Mac · App」），
   //   同一个 App 里借别的 Mac 用的那一页（nadosNative.remote，不自己认）也照它报
   var name = iosName || (window.nadosNative && ls("tsu-device-auto")) || guessName(), ua0 = navigator.userAgent;
-  var kind = !window.nadosNative ? "web" : /iPhone|iPad|Android/.test(name + " " + iosModel + " " + ua0) && !/Macintosh/.test(ua0) || /iPad/.test(name) ? "ios" : /Linux/.test(ua0) ? "linux" : "mac";
+  var kind = !window.nadosNative ? "web" : /iPhone|iPad|Android/.test(name + " " + iosModel + " " + ua0) && !/Macintosh/.test(ua0) || /iPad/.test(name) ? "ios" : /Windows/.test(ua0) ? "windows" : /Linux/.test(ua0) ? "linux" : "mac";
   var model = iosModel || ls("tsu-device-model") || "", hw = "";
   // 系统、App 版本（设备卡片里写）：浏览器从 UA 读系统；App 的版本下面问原生那边
   var osName = (function () { var ua = navigator.userAgent, m; if ((m = /(iPhone|CPU) OS (\d+)[_.](\d+)/.exec(ua))) return "iOS " + m[2] + "." + m[3]; if ((m = /Android (\d+(\.\d+)?)/.exec(ua))) return "Android " + m[1]; if (/Mac OS X/.test(ua)) return "macOS"; if (/Windows/.test(ua)) return "Windows"; if (/Linux/.test(ua)) return "Linux"; return ""; })();
@@ -74,7 +74,9 @@
       return N.call("info").then(function (x) { if (x && x.version) appVer = String(x.version); }, function () {});
     }).then(function () { return N.call("local.info"); }).then(function (i) {
       var host = i && String(i.host || "").replace(/\.local$/, "").trim();
-      return sh(ID_SH).then(function (out) {
+      var windows = i && i.platform === "win32";
+      if (windows) kind = "windows";
+      return (windows ? Promise.resolve("") : sh(ID_SH)).then(function (out) {
         var kv = {};
         String(out || "").split("\n").forEach(function (l) { var k = l.indexOf("="); if (k > 0) kv[l.slice(0, k)] = l.slice(k + 1).trim(); });
         var n2 = kv.name || host || name, m2 = String(kv.model || "").replace(/\s+/g, " ").replace(/^Apple Inc\.? /, "").replace(/ Inc\.( |$)/, "$1").trim().slice(0, 80);
