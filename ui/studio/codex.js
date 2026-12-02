@@ -360,6 +360,12 @@
       return [rows.filter(t => !t.archived), rows.filter(t => t.archived), []];
     }
   }
+  function inputWait(status) {
+    if (status?.type !== "active") return "";
+    if (status.activeFlags?.includes("waitingOnApproval")) return "Waiting for approval";
+    if (status.activeFlags?.includes("waitingOnUserInput")) return "Waiting for your answer";
+    return "";
+  }
   async function refreshTasks() {
     await LOC.ready;
     var sampledAt = Date.now();
@@ -384,8 +390,8 @@
         title: name || "Untitled task", named: !!t.name, dimTitle: !name, last: previous?.last || ""};
       var state = t.status?.type;
       if (state === "active" || state === "idle" || state === "systemError") {
-        var needsInput = t.status.activeFlags?.some(f => f === "waitingOnApproval" || f === "waitingOnUserInput");
-        x.live = {kind: "codex", status: (needsInput || state === "systemError") ? "needs" : state === "active" ? "busy" : "idle", since: x.mtime, sampledAt: sampledAt};
+        var needsInput = inputWait(t.status);
+        x.live = {kind: "codex", inputWait: needsInput, status: (needsInput || state === "systemError") ? "needs" : state === "active" ? "busy" : "idle", since: x.mtime, sampledAt: sampledAt};
       }
       return x;
     }).sort((a, b) => b.mtime - a.mtime);
@@ -1572,9 +1578,33 @@ else:
       return null;
     }
     // 记录在哪：列表里有；刷新后第一次打开、列表还没扫到的：先扫一遍
+    var inputSampleAt = 0, inputChecking = false, inputLabel = "";
+    function updateInput(label, at) {
+      if (at < inputSampleAt) return;
+      inputSampleAt = at;
+      if (inputLabel === label) return;
+      inputLabel = label;
+      emit("status"); emit("state");
+    }
+    rt.inputWait = () => inputLabel;
+    rt.inputActionLabel = () => window.TSU_I18N?.lang?.() === "en" ? "Open Codex prompt" : "打开 Codex 确认页";
+    rt.openInput = function (win) {
+      if (inputLabel && childThreadId(sid)) window.STUDIO?.newTerm(win, null, info.cwd, "codex resume " + sid);
+    };
+    function refreshInput() {
+      if (!(busy || inputLabel) || document.hidden || inputChecking || !childThreadId(sid) || Date.now() - inputSampleAt < 5000) return;
+      var at = Date.now(), id = sid;
+      inputSampleAt = at;
+      inputChecking = true;
+      cxRpc("thread/read", {threadId:id, includeTurns:false}).then(function (reply) {
+        var status = reply.result?.thread?.status;
+        if (id === sid && status) updateInput(inputWait(status), at);
+      }).finally(function () { inputChecking = false; });
+    }
     rt.adopt = function (entry) {
       var changed = "path" in entry && info.path !== entry.path, oldEffort = info.reasoningEffort;
       Object.assign(info, entry);
+      if (entry.live?.sampledAt) updateInput(entry.live.inputWait || "", entry.live.sampledAt);
       if (entry.reasoningEffort && entry.reasoningEffort !== oldEffort) emit("config");
       sess.title = agent.name = info.title;
       if (changed) { loading = null; if (subs.length) load(); }
@@ -1770,6 +1800,7 @@ else:
       }).finally(function () { readingGoal = false; });
     }
     function poll() {
+      refreshInput();
       if (!quotaRequest && Date.now() - quotaReadAt >= 60000) readAccountQuota();
       syncGoal();
       syncQueue();

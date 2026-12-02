@@ -3201,6 +3201,7 @@
     }
     V.compacting = () => !!rt.compacting || rt.stream?.specialStatus === "Compacting context";
     V.waitingLabel = function () {
+      if (rt.inputWait?.()) return rt.inputWait();
       if (V.reconnectLabel()) return V.reconnectLabel();
       var stream = rt.stream;
       if (stream?.wait) return "Waiting for API response";
@@ -3221,6 +3222,7 @@
     V.working = function () { return !!rt.stream || (rt.state && rt.state() === "working"); };
     // 在等你：问答（AskUserQuestion 还没答）、或者它自己登记成 waiting（权限确认、要你输入）——同 Claude Code 的「needs you / awaiting input」
     V.needsYou = function () {
+      if (rt.inputWait?.()) return {kind:"waiting", text:rt.inputWait()};
       if (!agent.claude) return null;
       var q = rt.question ? rt.question() : null;
       if (q) return { kind: "question", text: String((q.questions && q.questions[0] && (q.questions[0].question || q.questions[0].header)) || "") };
@@ -6181,9 +6183,17 @@
       if (fsash) return ORANGE + "\uE110 Working" + RESET;
       return ORANGE + SPIN[tickN % SPIN.length] + " " + RESET + shimmer("Working", started || Date.now());
     }
+    function inputRequestButton() {
+      return '<button type="button" class="cx-open-request">' + escHtml(rt.inputActionLabel()) + '</button>';
+    }
+    function bindInputRequest(host) {
+      const button = host.querySelector(".cx-open-request");
+      if (button) button.onclick = function (e) { e.stopPropagation(); rt.openInput(P.win); };
+    }
     function workRows(fcols, indent) {
       var terminalWait = agyTerminalWait();
       var out = [], s = rt.stream, D = P.DIM, w = Math.max(20, fcols - indent.length - 4), spinHere = !window.STUDIO || STUDIO.inline(P, "status");
+      if (rt.inputWait?.()) return [indent + rgb(waitingColor()) + DOT + " " + rt.inputWait() + RESET + "  CXOPENREQUEST"];
       if (V.errorLabel()) return spinHere && vmode("workLine") !== "hidden" ? [indent + RED + DOT + " " + errorStatusText(V.errorLabel()) + RESET] : [];
       if (V.reconnectLabel()) return spinHere && vmode("workLine") !== "hidden"
         ? [indent + RED + DOT + " " + V.reconnectLabel() + RESET] : [];
@@ -6318,7 +6328,9 @@
         var activeRows = workRows(P.cols, "");
         if (activeRows.length) r.text([""].concat(activeRows));
       }
-      if (V.errorLabel()) {
+      if (rt.inputWait?.()) {
+        r.block(P.toHtml([rgb(waitingColor()) + DOT + " " + rt.inputWait() + RESET + "  "]) + inputRequestButton());
+      } else if (V.errorLabel()) {
         if (spinHere && vmode("workLine") !== "hidden") r.text(["", RED + DOT + " " + errorStatusText(V.errorLabel()) + RESET]);
       } else if (V.reconnectLabel()) {
         if (spinHere && vmode("workLine") !== "hidden") r.text(["", RED + DOT + " " + V.reconnectLabel() + RESET]);
@@ -6357,6 +6369,7 @@
       var live = r.flush().rows.length > 0; // 有在跑的那一行、排着的、后台任务、目标：钉在输入框上面（往上翻看记录时也看得见，同 agent 底部；tdrawer.css）
       r.text([""]);
       statusEl.innerHTML = P.join(r.flush().rows);
+      if (rt.inputWait?.()) bindInputRequest(statusEl);
       statusEl.classList.toggle("live", live);
     }
 
@@ -6686,6 +6699,10 @@
       if (typeof alignedRight === "number" && alignedRight >= 0) inputMarkup = inputMarkup.replace("STUDIOFOOTRIGHT", function () {
         return '<span style="display:inline-flex;justify-content:space-between;width:' + Math.max(0,fW - 2*fpad) + 'px"><span>' + P.toHtml([alignedLeft]).trimEnd() + '</span><span>' + P.toHtml([footerRight]).trimEnd() + '</span></span>';
       });
+      if (rt.inputWait?.() && fsash) {
+        const pos = focusNow ? inputMarkup.indexOf("CXOPENREQUEST") : inputMarkup.lastIndexOf("CXOPENREQUEST");
+        if (pos >= 0) inputMarkup = inputMarkup.slice(0, pos) + inputRequestButton() + inputMarkup.slice(pos + "CXOPENREQUEST".length);
+      }
       inputMarkup = draftImageLinks(inputMarkup);
       if (dshPills) {
         var buttons = rt.statGroups().map(function (group, index) {
@@ -6753,6 +6770,7 @@
         a.replaceWith(button);
       });
       P.el.querySelector(".connector-footer-pop")?.refreshDetails?.();
+      if (rt.inputWait?.() && fsash) bindInputRequest(P.input);
       if (dshPills) P.input.querySelectorAll("[data-dsh-stat]").forEach(function (button) {
         button.onclick = function (e) { e.stopPropagation(); rt.showStat(button, Number(button.dataset.dshStat)); };
       });
