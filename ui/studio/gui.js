@@ -435,11 +435,9 @@
       }
       const interrupted = TT().isInterruptedTurn(t);
       const genericStop = t.error === "Interrupted by user" || t.error === "Interrupted · Codex";
-      const lastCall = interrupted && t.parts?.findLast(part => part.kind === "tool");
-      let stopShown = false;
       function turnStop() {
-        if (!interrupted || vm("sysErrors") === "hidden" || (genericStop && stopShown)) return "";
-        const label = genericStop ? (EN() ? "Interrupted" : "已中断") : t.error;
+        if (!interrupted || vm("sysErrors") === "hidden" || genericStop) return "";
+        const label = t.error;
         return tsw(t.stats?.at || t.last, '<div class="gv-note">' + esc(label) + '</div>');
       }
       if (textFilter) {
@@ -451,7 +449,6 @@
             if (earlier.length) {
               var details = open[key] ? earlier.map(function (item) {
                 const stopped = item.status === "interrupted";
-                if (stopped && item === lastCall) stopShown = true;
                 return '<div class="gv-st">' + titleHtml(item, true) + (stopped ? toolTime(item) : "") + '</div>' + detail(item, "all", rt, P.view);
               }).join("") : "";
               history = '<div class="gv-group' + (open[key] ? ' open' : '') + '" data-k="' + key +
@@ -459,7 +456,6 @@
                 (open[key] ? '<div class="gv-card gv-rows">' + details + '</div>' : '') + '</div>';
             }
             if (t.beforeCompaction) return history;
-            if (part === lastCall && part.status === "interrupted") stopShown = true;
             return '<div class="gv-ai latest-tool">' + history + '<div class="dense-latest-gui' + (open[ti + ":t" + index] ? " expanded" : "") + '">' + toolOne(part, ti + ":t" + index, "preview", false, true) + "</div></div>";
           }
           var i = t.parts?.indexOf(part) ?? -1;
@@ -505,7 +501,6 @@
           if (p.status === "interrupted") {
             flushG();
             ai += tsw(p.t0, toolOne(p, ti + ":t" + i, m));
-            if (p === lastCall) stopShown = true;
             return;
           }
           Object.defineProperty(p, "__i", { value: i, configurable: true, enumerable: false }); // 在这一问里是第几段（键用它：展开的状态跟着这一条，不跟着分组）
@@ -560,7 +555,6 @@
       // 简洁：这一问中间的话、工具调用、思考收成一行（「12 个步骤」，点开看全），下面是最后的回答；在跑的这一问照常（看得到它在干什么）
       if (dl === "brief" && !live && ai) {
         var sk = ti + ":steps", so = !!open[sk], nSteps = parts.filter(function (x) { return x.kind === "tool" || (x.kind === "text" && String(x.text || "").trim()); }).length - (finalA ? 1 : 0);
-        if (!so) stopShown = false;
         var stl = (window.TSU_I18N && TSU_I18N.lang && TSU_I18N.lang() === "en") ? nSteps + (nSteps === 1 ? " step" : " steps") : nSteps + " 个步骤";
         ai = '<div class="gv-steps' + (so ? " open" : "") + '" data-k="' + sk + '"><button class="gv-sum"><span class="gv-st">' + esc(stl) + "</span><i></i></button>" + (so ? '<div class="gv-det">' + ai + "</div>" : "") + "</div>" + finalA;
       } else ai += finalA;
