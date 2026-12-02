@@ -4802,7 +4802,7 @@ else:
     r.setProperty("--st-fs", Math.max(10, Math.min(18, (+getv("fontSize") || 12) - 1)) + "px");
     // 字体：代码字体（终端、编辑器、TUI）；界面字体（跟随应用风格：VS Code、Pure Terminal 用等宽，Claude App、macOS 用系统字体）；GUI 对话的字号
     var mono = monoStack(), uf = getv("uiFont"), osf = getv("os") || "vscode";
-    var sys = '-apple-system, BlinkMacSystemFont, "PingFang SC", system-ui, sans-serif';
+    var sys = /Windows/.test(navigator.userAgent) ? '"Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif' : '-apple-system, BlinkMacSystemFont, "PingFang SC", system-ui, sans-serif';
     r.setProperty("--st-mono", mono);
     var uiProp = uf === "system" || (uf !== "mono" && (osf === "claude" || osf === "macos"));
     r.setProperty("--st-font", uiProp ? sys : mono);
@@ -4841,7 +4841,7 @@ else:
   var lastMono = null, lastScSig = null, lastRSig = "";
   function fitAll() { allWins().forEach(function (w) { if (w.st) fitTerms(w); }); }
   // 代码字体：设置里写了就用它（前面加上），后面跟着 Monaco、中文用苹方
-  function monoStack() { var f = String(getv("codeFont") || "").trim().replace(/["\\;{}]/g, ""); return (f ? '"' + f + '", ' : "") + 'Monaco, Menlo, Consolas, "DejaVu Sans Mono", "Ubuntu Mono", "Noto Sans Mono", "PingFang SC", "Noto Sans Mono CJK SC", "Noto Sans CJK SC", monospace'; } // 后面几个是 Linux 上常见的（Linux 版 App）
+  function monoStack() { var f = String(getv("codeFont") || "").trim().replace(/["\\;{}]/g, ""); return (f ? '"' + f + '", ' : "") + (/Windows/.test(navigator.userAgent) ? '"Cascadia Mono", Consolas, "Microsoft YaHei UI", "Microsoft YaHei", monospace' : 'Monaco, Menlo, Consolas, "DejaVu Sans Mono", "Ubuntu Mono", "Noto Sans Mono", "PingFang SC", "Noto Sans Mono CJK SC", "Noto Sans CJK SC", monospace'); } // 后面几个是 Linux 上常见的（Linux 版 App）
   // 这台 Mac 上装了的等宽字体（设置里「代码字体」的候选）：量一下宽度，和回退字体不一样就是有
   function monoFonts() {
     var c = document.createElement("canvas").getContext("2d"), probe = "mmmmmmmmmmlli10OoWw", base = {};

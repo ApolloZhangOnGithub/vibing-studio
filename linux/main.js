@@ -213,6 +213,10 @@ function createWindow(open, mac, mname) {
   const win = new BrowserWindow({
     width: b.width || 1440, height: b.height || 900, x: b.x, y: b.y, minWidth: 480, minHeight: 320,
     title: "Vibing Studio", backgroundColor: (dark ? boot.dark : boot.light) || (dark ? "#1e1e1e" : "#ffffff"),
+    ...(WINDOWS ? { titleBarStyle: "hidden", titleBarOverlay: {
+      color: (dark ? boot.dark : boot.light) || (dark ? "#1e1e1e" : "#ffffff"),
+      symbolColor: dark ? "#dddddd" : "#333333", height: 30
+    } } : {}),
     icon: path.join(__dirname, "icons", "512x512.png"), autoHideMenuBar: true, show: false,
     webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false, offscreen: HEADLESS },
   });

@@ -1609,3 +1609,15 @@ html.termapp .termwin .gtabs > .tab.st-pinned-tab > .st-ico { margin-inline: 0; 
 
 html.termapp .termwin .gtabs > .tab.st-pinned-tab { position: relative; }
 html.termapp .termwin .gtabs > .tab.st-pinned-tab > .st-pin-unread { position: absolute; top: 3px; right: 3px; width: 5px; height: 5px; border-radius: 50%; background: #388cff; pointer-events: none; }
+
+/* Native Windows caption controls share the workbench title bar. */
+html.native-app.windows-app.termapp #win .bar {
+  -webkit-app-region: drag;
+  padding-left: 8px;
+  padding-right: calc(100vw - env(titlebar-area-width, 100vw) + 6px);
+  box-sizing: border-box;
+}
+html.windows-app.termapp #win .bar > i[data-act] { display: none !important; }
+html.windows-app.termapp #win .bar :is(button, input, a, [role="button"], .st-lay, .ts-addr:not(.empty), .ca-nav, .ca-acts) {
+  -webkit-app-region: no-drag;
+}
