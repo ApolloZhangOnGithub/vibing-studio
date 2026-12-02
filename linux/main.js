@@ -219,22 +219,23 @@ function createWindow(open, mac, mname) {
   });
   creating = false;
   if (WINDOWS) {
-    const snap = (bounds, edge = "") => {
-      const g = win.studioGrid;
-      const [minW, minH] = win.getMinimumSize();
+    // Let Windows finish its native drag in screen coordinates. Snap the final
+    // DIP bounds once, keeping the opposite side stationary at any display DPI.
+    let dragEdge = "";
+    win.on("will-resize", (_event, _bounds, details) => { dragEdge = details.edge; });
+    win.on("resized", () => {
+      const edge = dragEdge;
+      dragEdge = "";
+      const grid = win.studioGrid;
+      if (!edge || !grid || win.isFullScreen() || win.isMaximized()) return;
+      const b = win.getBounds(), [minWidth, minHeight] = win.getMinimumSize();
       const axis = (n, fixed, step, min) => Math.round(fixed + step * Math.max(Math.ceil((min-fixed)/step), Math.round((n-fixed)/step)));
-      const width = axis(bounds.width, g.w, g.col, minW);
-      const height = axis(bounds.height, g.h, g.row, minH);
-      return {width, height, x:bounds.x + (edge.includes("left") ? bounds.width-width : 0),
-        y:bounds.y + (edge.includes("top") ? bounds.height-height : 0)};
-    };
-    win.snapStudioGrid = () => {
-      const b = win.getBounds(), s = snap(b);
-      if (b.width !== s.width || b.height !== s.height) win.setBounds(s);
-    };
-    win.on("will-resize", (e, bounds, details) => {
-      if (!win.studioGrid || win.isFullScreen() || win.isMaximized()) return;
-      e.preventDefault(); win.setBounds(snap(bounds, details.edge));
+      const width = /left|right/.test(edge) ? axis(b.width, grid.w, grid.col, minWidth) : b.width;
+      const height = /top|bottom/.test(edge) ? axis(b.height, grid.h, grid.row, minHeight) : b.height;
+      if (width !== b.width || height !== b.height) win.setBounds({
+        x: b.x + (edge.includes("left") ? b.width-width : 0),
+        y: b.y + (edge.includes("top") ? b.height-height : 0), width, height
+      });
     });
   }
   if (st.maximized) win.maximize();

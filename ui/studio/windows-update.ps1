@@ -26,7 +26,10 @@ if ($Apply) {
   } finally { $gate.ReleaseMutex(); $gate.Dispose() }
   return
 }
-if (!(Test-Path -LiteralPath $installer)) {
+if (Test-Path -LiteralPath $installer) {
+  try { Confirm-Package $installer; return } catch { Remove-Item -LiteralPath $installer }
+}
+& {
   $tmp = Join-Path $directory ([guid]::NewGuid().ToString() + '.tmp')
   try {
     $out = [IO.File]::Create($tmp)
@@ -37,7 +40,9 @@ if (!(Test-Path -LiteralPath $installer)) {
       }
     } finally { $out.Dispose() }
     Confirm-Package $tmp
-    if (!(Test-Path -LiteralPath $installer)) { [IO.File]::Move($tmp,$installer) }
+    if (Test-Path -LiteralPath $installer) {
+  try { Confirm-Package $installer; return } catch { Remove-Item -LiteralPath $installer }
+}
+{ [IO.File]::Move($tmp,$installer) }
   } finally { if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp } }
 }
-Confirm-Package $installer

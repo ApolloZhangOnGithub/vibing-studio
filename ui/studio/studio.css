@@ -1631,3 +1631,10 @@ html.windows-app.termapp #win .bar :is(button, input, a, [role="button"], .st-la
   font: 12px/1.45 var(--st-guifont, "Segoe UI", "Microsoft YaHei UI", sans-serif);
   white-space: pre-line; overflow-wrap: anywhere;
 }
+
+.st-win-update { position:fixed; z-index:100000; right:16px; bottom:34px; max-width:calc(100vw - 32px); box-sizing:border-box; display:flex; gap:14px; align-items:center; padding:12px 14px; background:var(--st-bg); color:var(--st-fg); border:1px solid var(--st-line); border-radius:8px; box-shadow:0 3px 15px #0002; font:13px/1.4 var(--st-font,system-ui); }
+.st-win-update section { min-width:0; }
+.st-win-update strong,.st-win-update small { display:block; overflow-wrap:anywhere; }
+.st-win-update small { color:var(--st-dim); }
+.st-win-update button { font:inherit; color:inherit; background:var(--st-hover); border:0; border-radius:4px; padding:4px 8px; white-space:nowrap; }
+.st-win-update .st-win-update-close { font-size:18px; color:var(--st-dim); background:transparent; }

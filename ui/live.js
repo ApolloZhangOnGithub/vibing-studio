@@ -221,6 +221,8 @@
     return lines.slice();
   };
   function fileReferenceHref(path) {
+    path = path.replace(/^\/(?=[a-z]:[\\/])/i, "");
+    if (/^[a-z]:[\\/]/i.test(path)) path = path.replace(/\\/g, "/");
     return location.origin + location.pathname + "#vs-file:" + encodeURIComponent(path);
   }
   function fileReferencePath(a) {
@@ -236,7 +238,7 @@
     return true;
   }
   function localMarkdownLinks(line) {
-    return line.replace(/\x1b\]8;;((?:file:\/\/(?:localhost)?)?\/(?!\/)[^\x00-\x1f]*)(?=\x07|\x1b\\)/g, function (original, target) {
+    return line.replace(/\x1b\]8;;((?:(?:file:\/\/(?:localhost)?)?\/(?!\/)|[a-zA-Z]:[\\/])[^\x00-\x1f]*)(?=\x07|\x1b\\)/g, function (original, target) {
       var path;
       target = target.replace(/^file:\/\/(?:localhost)?/i, "");
       try { path = decodeURIComponent(target); } catch (e) { path = target; }
@@ -1003,7 +1005,7 @@
       jump.style.height = jump.style.lineHeight = P.rowH + "px";
       jump.style.padding = "0 " + P.chPx + "px";
       jump.style.transform = "none";
-      jump.style.bottom = Math.max(0, Math.round(cr.bottom - (root.classList.contains("windows-app") ? Math.min(edge, sr.top + screen.clientHeight) : edge))) + "px";
+      jump.style.bottom = Math.max(0, Math.round(cr.bottom - (root.classList.contains("windows-app") ? botgap.getBoundingClientRect().bottom : edge))) + "px";
       if (document.documentElement.classList.contains("windows-app")) {
         jump.style.left = Math.round(sr.left - cr.left + (screen.clientWidth - jump.offsetWidth) / 2) + "px";
         return;
@@ -1339,7 +1341,7 @@
     pathHint = document.createElement("div");
     pathHint.className = "vs-path-hint";
     pathHint.dataset.target = value;
-    var cut = value.lastIndexOf("/") + 1;
+    var cut = Math.max(value.lastIndexOf("/"), value.lastIndexOf("\\")) + 1;
     var directory = document.createElement("span"), filename = document.createElement("span");
     directory.className = "vs-hint-directory";
     var prefix = value.slice(0, cut), home = window.TSU_LOCAL?.info()?.home;
