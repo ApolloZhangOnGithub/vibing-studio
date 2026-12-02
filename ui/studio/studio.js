@@ -1180,11 +1180,74 @@
   var LOAD = { v: null, busy: false, prev: null };
   var statsOn = function () { var s0 = getv("statusStats"); return Array.isArray(s0) ? s0 : STATS.map(function (x) { return x[0]; }); };
   var enUI = function () { return !!(window.TSU_I18N && TSU_I18N.lang && TSU_I18N.lang() === "en"); };
+  // Keep one sampler while the status bar is visible. Each line on stdin requests
+  // one sample, so hiding the window never leaves a polling loop in PowerShell.
+  let windowsSampler, samplePending;
+  const windowsSampleCommand = `
+    while ($mode = [Console]::ReadLine()) {
+      $values = @{}
+      if ($mode -ne 'basic') {
+        $engines = @{}
+        foreach ($row in (Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -Property Name,UtilizationPercentage -ErrorAction SilentlyContinue)) {
+          if ($row.Name -match '^pid_[0-9]+_(luid_.+_phys_[0-9]+_eng_[0-9]+)_engtype_') {
+            $engine = $Matches[1]
+            $engines[$engine] += [double]$row.UtilizationPercentage
+          }
+        }
+        if ($engines.Count) { $values.gpu = [math]::Min(100.0,[double](($engines.Values | Measure-Object -Maximum).Maximum)) }
+      }
+      if ($mode -ne 'gpu') {
+        $cpu = Get-CimInstance Win32_PerfFormattedData_PerfOS_Processor -Filter "Name='_Total'" -ErrorAction SilentlyContinue
+        if ($cpu) { $values.cpu = $cpu.PercentProcessorTime }
+        $os = Get-CimInstance Win32_OperatingSystem -Property TotalVisibleMemorySize,FreePhysicalMemory -ErrorAction SilentlyContinue
+        if ($os) { $values.memTotal = $os.TotalVisibleMemorySize * 1024; $values.memUsed = ($os.TotalVisibleMemorySize - $os.FreePhysicalMemory) * 1024 }
+        $drive = [IO.DriveInfo]::new($env:SystemDrive)
+        if ($drive.IsReady) { $values.diskFree = $drive.AvailableFreeSpace; $values.diskTotal = $drive.TotalSize }
+      }
+      [Console]::WriteLine((ConvertTo-Json -Compress -InputObject $values))
+    }`;
+  function stopWindowsSampler() {
+    const worker = windowsSampler;
+    windowsSampler = null;
+    samplePending?.finish({});
+    if (worker) worker.kill();
+  }
+  function readWindowsSample(mode) {
+    if (samplePending) return samplePending.promise;
+    if (!windowsSampler) {
+      let buffer = "";
+      const worker = LOC().proc({argv:["powershell.exe","-NoProfile","-NonInteractive","-Command",windowsSampleCommand]}, (chunk, stderr) => {
+        if (stderr || windowsSampler !== worker) return;
+        buffer += chunk;
+        const newline = buffer.indexOf("\n");
+        if (newline < 0) return;
+        const line = buffer.slice(0,newline); buffer = buffer.slice(newline+1);
+        try { samplePending?.finish(JSON.parse(line)); } catch (_) { samplePending?.finish({}); }
+      }, () => { if (windowsSampler === worker) { windowsSampler = null; samplePending?.finish({}); } });
+      windowsSampler = worker;
+    }
+    let finish;
+    const promise = new Promise(resolve => { finish = resolve; });
+    const timeout = setTimeout(stopWindowsSampler,15000);
+    samplePending = {promise, finish(value) { clearTimeout(timeout); samplePending = null; finish(value); }};
+    const active = windowsSampler;
+    active.write(mode+"\n").catch(() => { if (windowsSampler === active) stopWindowsSampler(); });
+    return promise;
+  }
+  document.addEventListener("visibilitychange", () => { if (document.hidden) stopWindowsSampler(); });
   function loadTick() {
-    if (document.hidden || LOAD.busy || !termapp() || !getv("statusBar") || !statsOn().length) return;
+    if (document.hidden || !termapp() || !getv("statusBar") || !statsOn().length) { stopWindowsSampler(); return; }
+    if (LOAD.busy) return;
     var N = window.nadosNative, cmds = (appInfo && appInfo.commands) || [];
     if (N && N.call && !appInfo) { LOAD.busy = true; nativeInfo().then(function () { LOAD.busy = false; loadTick(); }); return; }
-    var p = N && N.call && cmds.indexOf("system.load") >= 0 ? N.call("system.load") : LOC() && LOC().exec ? loadByShell() : null;
+    const nativeLoad = N?.call && cmds.includes("system.load");
+    let p;
+    if (N?.platform === "windows" && LOC()?.proc) {
+      const gpu = statsOn().includes("gpu");
+      if (nativeLoad && !gpu) stopWindowsSampler();
+      p = nativeLoad ? Promise.all([N.call("system.load"), gpu ? readWindowsSample("gpu") : {}]).then(([basic, extra])=>Object.assign(basic,extra))
+        : readWindowsSample(gpu ? "all" : "basic");
+    } else p = nativeLoad ? N.call("system.load") : LOC()?.exec ? loadByShell() : null;
     if (!p) return;
     LOAD.busy = true;
     p.then(function (v) {
