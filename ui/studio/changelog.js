@@ -11,6 +11,9 @@
   var esc = function (s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); };
   // 日期按真的发布日期写（tools/deploy.sh 每次部署把版本号和时间记进 builds.json）；同一天发的几版并成一段，版本号写那天最后一版
   var LOG = [
+    { date: "2026-12-02", ver: "0.2.8.11", items: { fixed: [
+      ["Windows 工作台支持 Ctrl+R 和 F5 重新载入当前窗口。终端输入时 Ctrl+R 保留给命令历史搜索。", "Reload the Windows workspace with Ctrl+R or F5. In a terminal, Ctrl+R still searches command history."]
+    ] } },
     { date: "2026-12-02", ver: "0.2.8.10", items: { fixed: [
       ["修复 Windows 点击“重启以更新”时的命令解析错误。更新失败时显示一行可读的原因。", "Fixed a Windows command parsing error when restarting to update. Update failures now show a readable reason."]
     ] } },

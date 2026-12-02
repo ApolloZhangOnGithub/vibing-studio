@@ -837,6 +837,17 @@
 
   // ---- 快捷键（App 里；浏览器里这几个是浏览器自己的）：⌘L 地址栏、⇧⌘\ 标签页概览、⌘Y 历史记录 ----
   if (N) window.addEventListener("keydown", function (e) {
+    // The desktop bridge remaps ctrlKey to metaKey depending on focus.
+    // getModifierState reads the original modifiers in either case.
+    if (root.classList.contains("windows-app") && !e.isComposing &&
+        !e.getModifierState("Meta") && !e.altKey && !e.getModifierState("Shift") &&
+        ((e.getModifierState("Control") && e.code === "KeyR") || (!e.getModifierState("Control") && e.key === "F5")) && T()?.reload) {
+      if (e.code === "KeyR" && e.target.closest?.(".xterm")) return; // Keep the terminal's reverse history search.
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (!e.repeat) T().reload();
+      return;
+    }
     if (!e.metaKey || e.ctrlKey) return;
     var tw = T() && T().front();
     if (!tw) return;
