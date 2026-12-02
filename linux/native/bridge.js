@@ -29,7 +29,7 @@ app.once("before-quit", () => { if (codex && !codex.failure) codex.close(); });
 const PROTOCOL = 1;
 const COMMANDS = ["info", "permissions", "request", "settings", "notify", "clipboard.read", "clipboard.write", "openExternal", "badge", "attention", "window.fullscreen",
   "window.title", "window.new", "window.appearance", "window.titlebar", "menu.set", "page.snapshot", "pdf.render", "app.activate", "app.quit", "open.pending", "ui.stamp", "remote.open", "window.close",
-  ...(platform === "windows" ? ["app.downloadUpdate", "codex.rpc", "system.load"] : []), "app.update", "app.restartToUpdate", "app.autostart"]; // app.update：有没有新版本、下好了没有（main.js 的 updater）；app.restartToUpdate：换好的那一版马上重开
+  ...(platform === "windows" ? ["window.rowGrid", "window.minimize", "window.zoom", "app.downloadUpdate", "codex.rpc", "system.load"] : []), "app.update", "app.restartToUpdate", "app.autostart"]; // app.update：有没有新版本、下好了没有（main.js 的 updater）；app.restartToUpdate：换好的那一版马上重开
 
 // 菜单：页面给的 [{ title, place, items: [{ id, title, key?, mods?, enabled?, checked?, sep?, items? }] }] → Electron 的菜单栏；点了 → menu.action { id }
 //   mods 里的 cmd 在 Linux 上是 Ctrl（同 VS Code 的 Linux 版）
@@ -149,6 +149,17 @@ class Bridge {
         return { id: this.opts.openRemote ? this.opts.openRemote(String(a.mac), String(a.name || "")) : null };
       }
       // 连着另一台 Mac 的窗口「断开连接」：直接关（页面的 beforeunload 会把 close 拦下；这台的终端、程序都不在这个窗口里）
+      case "window.rowGrid": {
+        if (platform !== "windows") return null;
+        const scale = w.webContents.getZoomFactor();
+        if (![a.row, a.column].every(v => Number.isFinite(v) && v > 0) ||
+            ![a.chrome, a.chromeWidth].every(v => Number.isFinite(v) && v >= 0)) return null;
+        w.studioGrid = {row:a.row * scale, col:a.column * scale, h:a.chrome * scale, w:a.chromeWidth * scale};
+        if (!w.isFullScreen() && !w.isMaximized() && Math.abs(w.getContentSize()[1] - a.viewport * scale) < 2) w.snapStudioGrid?.();
+        return null;
+      }
+      case "window.minimize": w.minimize(); return null;
+      case "window.zoom": if (w.isMaximized()) w.unmaximize(); else w.maximize(); return null;
       case "window.close": if (w && !w.isDestroyed()) { if (w.__mac) w.destroy(); else w.close(); } return null;
       case "window.appearance": {
         // 窗口跟着页面的深浅色：标题栏、滚动条、系统对话框一起变；bg：页面的底色（拉大窗口、页面还没画到的地方）

@@ -124,3 +124,5 @@ html.light .fv { --gv-box: color-mix(in srgb, var(--st-fg) 4%, var(--st-bg)); --
 .tpane .term .out > .blk.vs-flag::before { content: ""; position: absolute; left: -10px; top: 3px; bottom: 3px; width: 2px; border-radius: 1px; background: rgba(255, 159, 10, 0.75); pointer-events: none; }
 .gv-turn.vs-flag { position: relative; }
 .gv-turn.vs-flag::before { content: ""; position: absolute; left: -12px; top: 4px; bottom: 4px; width: 2px; border-radius: 1px; background: rgba(255, 159, 10, 0.75); pointer-events: none; }
+
+.fv-device { max-width: 34%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; color: var(--st-dim); }

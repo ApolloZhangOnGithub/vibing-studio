@@ -58,7 +58,19 @@ html.light .dv-card { box-shadow: 0 12px 34px rgba(0, 0, 0, .14); }
 .dv-card.dv-panel { right: 14px; width: 340px; overflow-y: auto; animation: dv-slide .16s cubic-bezier(.2, 0, 0, 1); }
 .dv-card.dv-panel.dv-keep { animation: none; }
 @keyframes dv-slide { from { opacity: 0; transform: translateX(14px); } }
-.st-pg-devices.dv-open .dv-scroll { margin-right: 362px; }
+.st-pg-devices { container-type: inline-size; }
+.dv-open .dv-wrap { display: grid; grid-template-columns: minmax(0, 1fr) minmax(245px, 32%); grid-template-rows: auto 1fr; gap: 0 18px; align-items: start; }
+.dv-open .dv-head { grid-column: 1 / -1; }
+.dv-card.dv-panel { position: relative; right: auto; width: 100%; box-shadow: none; animation: none; }
+.dv-acts { align-items: stretch; }
+.dv-acts button { flex: 1 1 42%; }
+@container (max-width: 760px) {
+  .dv-open .dv-wrap { display: flex; flex-direction: column; gap: 12px; }
+  .dv-open .dv-wrap > * { width: 100%; }
+  .dv-open .dv-head { margin-bottom: 0; }
+  .dv-open .dv-panel { order: 1; }
+  .dv-open .dv-scroll { order: 2; }
+}
 .dv-x { position: absolute; top: 10px; right: 10px; width: 22px; height: 22px; padding: 4px; box-sizing: border-box; border: 0; border-radius: 6px; background: none; color: var(--st-dim); cursor: pointer; }
 .dv-x:hover { background: var(--st-hover); color: var(--st-fg); }
 .dv-x > svg { display: block; width: 100%; height: 100%; }

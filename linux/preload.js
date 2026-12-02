@@ -39,20 +39,26 @@ if (BOOT && Array.isArray(BOOT.allowed) && BOOT.allowed.indexOf(location.origin)
       Object.defineProperty(window, hybrid ? "__nadosLocal" : "nadosNative", { value: Object.freeze(api), enumerable: false, configurable: false, writable: false });
       var mark = function () { if (document.documentElement) { document.documentElement.classList.add("linux-app"); if (INFO.platform === "windows") document.documentElement.classList.add("windows-app"); } }; // 页面的 <html class="termapp"> 还没解析出来时加上的会被换掉：解析完再加一次
       mark(); document.addEventListener("DOMContentLoaded", mark);
-      // 右上角的窗口按钮（Electron 画的）：颜色、高度同页面最上面那一条（换配色、换应用风格都跟上；量一下没变就不发）
-      var tbSig = "";
-      var tbSync = function () {
-        var bar = document.querySelector("#win .bar");
-        if (!bar || !bar.offsetParent) return;
-        var bg = getComputedStyle(bar).backgroundColor, fg = getComputedStyle(document.documentElement).getPropertyValue("--st-fg").trim() || getComputedStyle(bar).color, h = Math.round(bar.getBoundingClientRect().height);
-        if (/rgba\(.*,\s*0\)$/.test(bg) || bg === "transparent") bg = getComputedStyle(document.body).backgroundColor;
-        var sig = bg + "|" + fg + "|" + h;
-        if (sig === tbSig) return;
-        tbSig = sig;
-        api.call("window.titlebar", { color: bg, symbol: fg, height: h }).catch(function () {});
-      };
-      document.addEventListener("DOMContentLoaded", function () { tbSync(); setInterval(tbSync, 1000); });
-
+      if (INFO.platform === "windows") document.addEventListener("DOMContentLoaded", function () {
+        const controls = document.createElement("div");
+        controls.className = "vs-window-controls";
+        const style = document.createElement("style");
+        style.textContent = `.vs-window-controls{position:fixed;top:0;left:12px;height:30px;display:flex;align-items:center;gap:8px;z-index:2147483646;-webkit-app-region:no-drag}
+          .vs-window-controls button{appearance:none;border:1px solid #0002;padding:0;width:12px;height:12px;border-radius:50%;display:grid;place-items:center;color:transparent}
+          .vs-window-controls:hover button,.vs-window-controls button:focus-visible{color:#0009}
+          html.windows-app.termapp #win .bar{padding-left:74px!important;padding-right:6px!important}`;
+        document.head.appendChild(style);
+        for (const [action,label,en,path,color] of [["close","关闭","Close","M3 3l6 6m0-6L3 9","#ff5f57"],["minimize","最小化","Minimize","M2 6h8","#febc2e"],["zoom","最大化或还原","Maximize or restore","M2 3h5L2 8z M10 9H5l5-5z","#28c840"]]) {
+          const button = document.createElement("button");
+          button.title = document.documentElement.lang.startsWith("en") ? en : label;
+          button.setAttribute("aria-label", button.title);
+          button.innerHTML = '<svg width="8" height="8" viewBox="0 0 12 12" aria-hidden="true"><path d="' + path + '" stroke="currentColor" fill="' + (action === "zoom" ? "currentColor" : "none") + '"/></svg>';
+          button.style.backgroundColor = color;
+          button.onclick = () => api.call("window." + action);
+          controls.appendChild(button);
+        }
+        document.body.appendChild(controls);
+      });
       // ---- 键盘：Ctrl 当 ⌘ ----
       //   终端（xterm）、Agent / Claude Code 的对话和输入框、代码编辑器里：Ctrl+字母归它们（shell、Claude Code、编辑器自己的快捷键）；
       //     在这些地方 App 的快捷键按 Ctrl+Shift+字母（同 GNOME 终端：Ctrl+Shift+T 新标签页、Ctrl+Shift+W 关闭）；终端里 Ctrl+Shift+C / V 是拷贝 / 粘贴

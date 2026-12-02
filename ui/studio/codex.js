@@ -189,9 +189,12 @@
       if (start.code) throw new Error("无法启动 Codex 服务：" + (start.err || start.out || "启动失败").trim().slice(-240));
     }
   }
+  function windowsHost() {
+    return window.nadosNative?.remote ? LOC.info()?.platform === "win32" : window.nadosNative?.platform === "windows";
+  }
   function windowsRpc(calls, wait, secs) {
     const native = window.nadosNative;
-    if (native?.platform !== "windows") return null;
+    if (!windowsHost()) return null;
     return native.call("codex.rpc", {calls, wait, secs}).catch(e => ({error: String(e.message || e)}));
   }
   function cxRpc(method, params) {
@@ -296,7 +299,7 @@
     } catch (_) {}
   }
   async function batchRead(calls) {
-    if (window.nadosNative?.platform === "windows") return Promise.all(calls.map(([method, params]) => cxRpc(method, params)));
+    if (windowsHost()) return Promise.all(calls.map(([method, params]) => cxRpc(method, params)));
     const socket = '"$HOME/.codex/app-server-control/app-server-control.sock"';
     const run = await LOC.exec({cmd:"/usr/bin/perl -e " + shq(CX_CATALOG_PL) + " " + socket + " batch/read " + shq(JSON.stringify(calls))});
     const replies = new Map();
@@ -1636,7 +1639,7 @@ else:
       const openTerminal = () => window.STUDIO?.newTerm(win, null, info.cwd, "codex resume " + id);
       const fallback = () => alert({title:"Codex 确认", message:"当前请求需要在 Codex 中处理，或已由其他窗口处理。", buttons:[
         {label:"关闭",role:"cancel"}, {label:"查看会话",run:openTerminal}]});
-      if (window.nadosNative?.platform === "windows" || inputLabel !== "Waiting for approval") return fallback();
+      if (windowsHost() || inputLabel !== "Waiting for approval") return fallback();
       readingPrompt = true;
       try {
         const request = await codexPrompt(id);
@@ -1948,7 +1951,7 @@ else:
         // Windows reads history through a separate stdio app-server. It cannot
         // attest that a live turn owned by the terminal was interrupted.
         // The owning process records a real interruption as turn_aborted.
-        if (turn.status === "interrupted" && window.nadosNative?.platform === "windows") return;
+        if (turn.status === "interrupted" && windowsHost()) return;
         if (!["interrupted", "completed", "failed"].includes(turn.status)) return;
         var row = ensureTurn(runAt);
         reportedEnd = {id:turnId, status:turn.status, row};

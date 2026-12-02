@@ -369,7 +369,7 @@
     // 卡片底下：移除放最左边，主要的放最右边（同 macOS 的对话框）
     var acts = actsOf(n), rm = acts.filter(function (a) { return a[0] === "remove"; });
     acts = rm.concat(acts.filter(function (a) { return a[0] !== "remove"; }).reverse());
-    return { icon: ICON[iconOf(n)], title: n.label, sub: subOf(n) + (n.self ? " · " + t("当前设备", "This Device") : ""), rows: rows, acts: acts };
+    return { icon: ICON[iconOf(n)], title: n.label, sub: kindLabel(n) + (n.self ? " · " + t("当前设备", "This Device") : ""), rows: rows, acts: acts };
   }
   // 一条关系写成一行：名字，正在使用 / 允许于… · 上次连接…（· 在哪）
   var relLine = function (e, other) {
@@ -389,8 +389,7 @@
     var X = '<button type="button" class="dv-x" data-act="close" title="' + esc(t("关闭", "Close")) + '"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"/></svg></button>';
     var head = '<div class="dv-ch"><span class="dv-cic">' + ICON.server + '</span><div class="dv-ct"><b>' + esc(t("添加服务器", "Add Server")) + "</b><span>" + esc(t("Linux · 不需要桌面", "Linux · no desktop needed")) + "</span></div></div>";
     card.innerHTML = X + head + '<div class="dv-cmd"><code>…</code></div><div class="dv-cmdnote"></div><div class="dv-acts"><button type="button" class="dv-primary" data-act="copycmd" disabled>' + esc(t("拷贝", "Copy")) + "</button></div>";
-    host.appendChild(card);
-    card.style.top = host.scrollTop + 64 + "px";
+    host.querySelector(".dv-wrap").appendChild(card);
     host.classList.add("dv-open");
     layout(host);
     var me = card, before = {}, list = function () { return (SY() && SY().deviceList ? SY().deviceList() : null) || []; };
@@ -443,9 +442,7 @@
     card.setAttribute("role", "dialog");
     card.innerHTML = '<button type="button" class="dv-x" data-act="close" title="' + esc(t("关闭", "Close")) + '"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>' + html;
     card._key = key; card._node = n; card._host = host;
-    host.appendChild(card);
-    card.style.top = host.scrollTop + 64 + "px";
-    card.style.maxHeight = Math.max(200, host.clientHeight - 78) + "px";
+    host.querySelector(".dv-wrap").appendChild(card);
     host.classList.add("dv-open");
     if (el && el.classList) el.classList.add("sel");
     layout(host);

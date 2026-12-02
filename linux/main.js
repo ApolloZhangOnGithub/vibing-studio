@@ -213,14 +213,30 @@ function createWindow(open, mac, mname) {
   const win = new BrowserWindow({
     width: b.width || 1440, height: b.height || 900, x: b.x, y: b.y, minWidth: 480, minHeight: 320,
     title: "Vibing Studio", backgroundColor: (dark ? boot.dark : boot.light) || (dark ? "#1e1e1e" : "#ffffff"),
-    ...(WINDOWS ? { titleBarStyle: "hidden", titleBarOverlay: {
-      color: (dark ? boot.dark : boot.light) || (dark ? "#1e1e1e" : "#ffffff"),
-      symbolColor: dark ? "#dddddd" : "#333333", height: 30
-    } } : {}),
+    ...(WINDOWS ? { frame: false } : {}),
     icon: path.join(__dirname, "icons", "512x512.png"), autoHideMenuBar: true, show: false,
     webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false, offscreen: HEADLESS },
   });
   creating = false;
+  if (WINDOWS) {
+    const snap = (bounds, edge = "") => {
+      const g = win.studioGrid;
+      const [minW, minH] = win.getMinimumSize();
+      const axis = (n, fixed, step, min) => Math.round(fixed + step * Math.max(Math.ceil((min-fixed)/step), Math.round((n-fixed)/step)));
+      const width = axis(bounds.width, g.w, g.col, minW);
+      const height = axis(bounds.height, g.h, g.row, minH);
+      return {width, height, x:bounds.x + (edge.includes("left") ? bounds.width-width : 0),
+        y:bounds.y + (edge.includes("top") ? bounds.height-height : 0)};
+    };
+    win.snapStudioGrid = () => {
+      const b = win.getBounds(), s = snap(b);
+      if (b.width !== s.width || b.height !== s.height) win.setBounds(s);
+    };
+    win.on("will-resize", (e, bounds, details) => {
+      if (!win.studioGrid || win.isFullScreen() || win.isMaximized()) return;
+      e.preventDefault(); win.setBounds(snap(bounds, details.edge));
+    });
+  }
   if (st.maximized) win.maximize();
   attach(win);
   if (!HEADLESS) win.once("ready-to-show", () => win.show());

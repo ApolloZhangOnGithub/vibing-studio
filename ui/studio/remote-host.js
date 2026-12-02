@@ -14,7 +14,7 @@
   // 连入时怎么确认（这个页面当主机时）：auto 同一账号的设备直接允许（默认，同 TeamViewer 用账号连自己的电脑——那台前面没人点「允许」也能用）；first 每台新设备问一次
   var KEY_POL = "vs-remote-policy";
   var pagePolicy = function () { return localStorage.getItem(KEY_POL) === "first" ? "first" : "auto"; };
-  var ALLOW = ["local.info", "pty.open", "pty.attach", "pty.list", "pty.write", "pty.resize", "pty.pause", "pty.resume", "pty.close", "pty.cwd",
+  var ALLOW = ["codex.rpc", "local.info", "pty.open", "pty.attach", "pty.list", "pty.write", "pty.resize", "pty.pause", "pty.resume", "pty.close", "pty.cwd",
     "exec.start", "exec.kill", "proc.start", "proc.write", "proc.close", "proc.kill", "fs.read", "fs.write", "fs.stat", "fs.glob", "fs.list", "fs.trash", "fs.tags",
     "cc.sessions", "cc.find", "cc.search"];
   var EVENTS = { "exec.data": 1, "exec.exit": 1, "proc.data": 1, "proc.exit": 1, "pty.data": 1, "pty.exit": 1 };

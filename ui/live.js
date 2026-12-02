@@ -999,6 +999,10 @@
       jump.style.padding = "0 " + P.chPx + "px";
       jump.style.transform = "none";
       jump.style.bottom = Math.max(0, Math.round(cr.bottom - edge)) + "px";
+      if (document.documentElement.classList.contains("windows-app")) {
+        jump.style.left = Math.round(sr.left - cr.left + (screen.clientWidth - jump.offsetWidth) / 2) + "px";
+        return;
+      }
       jump.style.left = Math.round(tr.left - cr.left + (P.padL || 0) + col * P.chPx) + "px";
     }
     if (window.ResizeObserver) { var jro = new ResizeObserver(placeJump); jro.observe(screen); jro.observe(foot); jro.observe(el); }
@@ -3160,7 +3164,7 @@
       if (rt.quotaLabel || rt.weeklyLabel || rt.limits) fields.push(["quota","额度"]);
       if (connector === "dsh" || !agent.claude) fields.push(["balance","余额"]);
       if (connector === "agy") fields.push(["mode","运行模式"],["cron","定时任务"]);
-      var icons = {context: MI.contextWindow, quota: MI.quotaGauge, balance: MI.wallet, mode: MI.sliders, cron: MI.clock};
+      var icons = {goal: MI.target, tasks: MI.checklist, context: MI.contextWindow, quota: MI.quotaGauge, balance: MI.wallet, mode: MI.sliders, cron: MI.clock};
       var symbols = {goal: "target", tasks: "checklist", context: "rectangle.split.3x1", quota: "gauge.medium", balance: "creditcard", mode: "slider.horizontal.3", cron: "clock"};
       return items.concat(fields.map(([key,label]) => option(key,label,footerEnabled(key),icons[key],symbols[key])));
     }
@@ -4836,6 +4840,9 @@
         addThink(p.thinkBefore);
         if (p.kind === "tool") {
           lastEnd = Math.max(lastEnd, (p.t0 || lastEnd) + (p.secs || 0) * 1000); // 下一段话的时间（没记的时候）：这个工具跑完的时候
+          if (agent.connector === "codex" && p.name === "TaskOutput" && p.status === "done" &&
+              !p.input?.chars && !p.error && !p.output?.trim?.() && !p.detail?.length &&
+              (!p.summary || p.summary === "Done")) return;
           var m = toolMode(p), bg = p.status === "background" || (p.input && p.input.run_in_background);
           if (p.status === "interrupted") { flushGroup(); oneTool(p, i, m); return; }
           if (agent.connector === "codex" && isCodexSpawn(p)) { renderCodexSpawns(p, i, m); return; }
@@ -5541,7 +5548,7 @@
         const input = p.input || {}, expanded = lvl === "full" || verbose;
         const tone = interrupted || p.status === "running" ? P.DIM : p.status === "error" ? RED : GREEN;
         const dot = tone + (p.status === "running" ? DOT_RUN : DOT) + RESET;
-        const label = interrupted ? (js ? "JavaScript" : p.name) : p.status === "running" ? "Running JavaScript" : "Ran JavaScript";
+        const label = interrupted ? (js ? "JavaScript" : p.name) : p.status === "running" ? "Running" : "Ran";
         const status = interrupted ? toolInterruptionLabel(p) : "";
         const summary = js ? input.description : input.command || input.description || input.target || toolArg(p);
         const width = P.cols - W(label) - W(status) - (status ? 6 : 4);
