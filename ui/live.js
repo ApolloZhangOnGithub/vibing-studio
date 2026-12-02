@@ -1647,7 +1647,37 @@
           xta.value = "";
         }, true);
       }
+      const localClipboard = window.__nadosLocal || (!window.nadosNative?.remote && window.nadosNative);
+      async function terminalClipboard(copy) {
+        try {
+          if (copy) {
+            const text = term.getSelection();
+            if (navigator.clipboard) await navigator.clipboard.writeText(text);
+            else await localClipboard.call("clipboard.write", {text});
+          } else {
+            const text = navigator.clipboard ? await Clipboard.prototype.readText.call(navigator.clipboard) : (await localClipboard.call("clipboard.read", {})).text;
+            if (text && host.isConnected) { term.focus(); term.paste(text); }
+          }
+        } catch (err) { window.STUDIO?.toast?.(String(err.message || err)); }
+      }
+      host.addEventListener("contextmenu", e => {
+        if (!window.STUDIO?.menu) return;
+        e.preventDefault(); e.stopPropagation();
+        STUDIO.menu([
+          {label: enLang() ? "Copy" : "复制", disabled: !term.hasSelection(), run: () => terminalClipboard(true)},
+          {label: enLang() ? "Paste" : "粘贴", run: () => terminalClipboard(false)},
+          {sep: true},
+          {label: enLang() ? "Select All" : "全选", run: () => term.selectAll()}
+        ], {x:e.clientX, y:e.clientY});
+      }, true);
       term.attachCustomKeyEventHandler(function (e) {
+        if (e.type === "keydown" && !e.altKey && !e.isComposing && /Windows/i.test(navigator.userAgent)) {
+          const key = e.key.toLowerCase();
+          const paste = (e.ctrlKey && key === "v") || (!e.ctrlKey && e.shiftKey && key === "insert");
+          if (paste || (e.ctrlKey && key === "c" && term.hasSelection())) {
+            e.preventDefault(); e.stopPropagation(); terminalClipboard(!paste); return false;
+          }
+        }
         // Leave the default text insertion to WebKit. Skipping xterm here also
         // prevents its deferred textarea-difference handler from sending it again.
         if (directText && (e.type === "keydown" || e.type === "keypress")) return false;

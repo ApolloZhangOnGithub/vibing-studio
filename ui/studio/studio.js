@@ -1287,15 +1287,16 @@
   function statsHtml(pane) {
     var v = LOAD.v, on = statsOn(), en = enUI();
     if (!v || !on.length) return "";
-    var gb = function (b) { var g = b / 1073741824; return (g >= 100 ? Math.round(g) : g.toFixed(1)) + "GB"; };
+    var gbValue = function (b) { var g = b / 1073741824; return g >= 100 ? String(Math.round(g)) : g.toFixed(1); };
+    var gb = function (b) { return gbValue(b) + "GB"; };
     var name = { cpu: "CPU", gpu: "GPU", mem: "Mem", disk: "Disk" };
     var item = function (k, txt, tip) { return '<span data-stat="' + k + '" title="' + esc(tip) + '"><span>' + esc(name[k]) + '</span><span class="st-stat-value">' + esc(txt) + "</span></span>"; };
     var out = [];
     on.forEach(function (k) {
       if (k === "cpu") out.push(item(k, v.cpu == null ? "—" : Math.round(v.cpu) + "%", en ? "CPU usage (all cores)" : "处理器使用率（所有核心）"));
       if (k === "gpu" && v.gpu != null) out.push(item(k, Math.round(v.gpu) + "%", en ? "GPU usage" : "图形处理器使用率"));
-      if (k === "mem" && v.memUsed != null) out.push(item(k, gb(v.memUsed), (en ? "Memory used " : "已使用内存 ") + gb(v.memUsed) + (v.memTotal ? (en ? " of " : " / 共 ") + gb(v.memTotal) : "")));
-      if (k === "disk" && v.diskFree != null) out.push(item(k, gb(v.diskFree), (en ? "Free on the startup disk: " : "启动盘剩余 ") + gb(v.diskFree) + (v.diskTotal ? (en ? " of " : " / 共 ") + gb(v.diskTotal) : "")));
+      if (k === "mem" && v.memUsed != null) out.push(item(k, (v.memTotal > 0 ? gbValue(v.memUsed) + "/" + gb(v.memTotal) : gb(v.memUsed)) + " Occupied", (en ? "Memory used " : "已使用内存 ") + gb(v.memUsed) + (v.memTotal ? (en ? " of " : " / 共 ") + gb(v.memTotal) : "")));
+      if (k === "disk" && v.diskFree != null) out.push(item(k, gb(v.diskFree) + " Left", (en ? "Free on the startup disk: " : "启动盘剩余 ") + gb(v.diskFree) + (v.diskTotal ? (en ? " of " : " / 共 ") + gb(v.diskTotal) : "")));
     });
     var size = pane && pane.foot && parseFloat(pane.foot.style.getPropertyValue("--ttu-font-size"));
     return out.length ? '<span class="st-stat-group"' + (size > 0 ? ' style="--st-reading-size:' + size + 'px"' : "") + '>' + out.join("") + "</span>" : "";

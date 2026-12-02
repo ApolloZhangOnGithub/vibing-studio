@@ -1,8 +1,9 @@
-// The Windows CLI exposes the same app-server requests over JSONL stdio.
+// Connect to the daemon that owns terminal and Studio threads.
 // One initialized server serves all Studio windows and concurrent thread reads.
 "use strict";
 const cp = require("child_process");
-const readline = require("readline");
+const { Duplex } = require("stream");
+const WebSocket = require("ws");
 const { EventEmitter } = require("events");
 const { nativePath, viewPath } = require("./paths");
 
@@ -15,12 +16,22 @@ class CodexServer {
     this.onRequest = onRequest;
     this.failure = null;
     this.diagnostic = "";
-    readline.createInterface({input:this.child.stdout, crlfDelay:Infinity}).on("line", line => this.receive(line));
+    const transport = Duplex.from({readable:this.child.stdout, writable:this.child.stdin});
+    this.socket = new WebSocket("ws://localhost/", {
+      createConnection: () => transport,
+      handshakeTimeout: 10000
+    });
+    this.socket.on("message", data => this.receive(data.toString()));
+    this.socket.on("error", err => this.fail(err));
+    this.socket.on("close", () => this.fail(new Error("Codex daemon connection closed")));
     this.child.stderr.on("data", chunk => { this.diagnostic = (this.diagnostic + chunk).slice(-1500); });
     this.child.stdin.on("error", err => this.fail(err));
     this.child.once("error", err => this.fail(err));
     this.child.once("close", code => this.fail(new Error(this.diagnostic.trim() || "Codex app-server exited (" + code + ")")));
-    this.ready = this.request("initialize", {clientInfo:{name:"vibing-studio", version:"1"}, capabilities:{experimentalApi:true}})
+    this.ready = new Promise((resolve, reject) => {
+      this.socket.once("open", resolve);
+      this.socket.once("error", () => reject(new Error("noconn")));
+    }).then(() => this.request("initialize", {clientInfo:{name:"vibing-studio", version:"1"}, capabilities:{experimentalApi:true}}))
       .then(reply => {
         if (reply.error) throw new Error(reply.error.message || String(reply.error));
         this.send({method:"initialized"});
@@ -35,7 +46,7 @@ class CodexServer {
   }
   send(message) {
     if (this.failure) throw this.failure;
-    this.child.stdin.write(JSON.stringify(message) + "\n");
+    this.socket.send(JSON.stringify(message));
   }
   async receive(line) {
     let msg;
@@ -65,7 +76,10 @@ class CodexServer {
     });
   }
   async call({calls, wait, secs}) {
-    await this.ready;
+    try { await this.ready; } catch (err) {
+      if (err.message === "noconn") return {error:"noconn"};
+      throw err;
+    }
     if (!Array.isArray(calls) || !calls.length || calls.length > 10) throw new Error("Expected Codex method and params");
     const last = calls[calls.length - 1];
     const expected = !wait ? [] : last[0] === "thread/compact/start" ? ["thread/compacted", "turn/completed"] : ["turn/completed"];
@@ -98,6 +112,6 @@ class CodexServer {
       if (wait) { clearTimeout(timer); this.events.off("notification", listen); this.events.off("closed", finish); }
     }
   }
-  close() { this.child.stdin.end(); }
+  close() { this.socket.terminate(); this.child.kill(); }
 }
 module.exports = { CodexServer };

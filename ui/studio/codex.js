@@ -1945,6 +1945,10 @@ else:
         if (!turn || turn.id !== turnId) return;
         setTurnReconnect(false);
         if (turn.status === "inProgress") { setBusy(true); return; }
+        // Windows reads history through a separate stdio app-server. It cannot
+        // attest that a live turn owned by the terminal was interrupted.
+        // The owning process records a real interruption as turn_aborted.
+        if (turn.status === "interrupted" && window.nadosNative?.platform === "windows") return;
         if (!["interrupted", "completed", "failed"].includes(turn.status)) return;
         var row = ensureTurn(runAt);
         reportedEnd = {id:turnId, status:turn.status, row};

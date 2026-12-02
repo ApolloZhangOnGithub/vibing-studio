@@ -112,8 +112,8 @@ class Bridge {
         n.show();
         return { id: id };
       }
-      case "clipboard.read": return { text: clipboard.readText() };
-      case "clipboard.write": if (typeof a.text !== "string") throw BridgeError.args("clipboard.write { text }"); clipboard.writeText(a.text); return { chars: a.text.length };
+      case "clipboard.read": return { text: await clipboard.readText() };
+      case "clipboard.write": if (typeof a.text !== "string") throw BridgeError.args("clipboard.write { text }"); await clipboard.writeText(a.text); return { chars: a.text.length };
       case "openExternal": {
         let u;
         try { u = new URL(String(a.url || "")); } catch (e) { u = null; }
@@ -129,7 +129,7 @@ class Bridge {
         if (platform !== "windows") throw BridgeError.failed("Unsupported transport");
         if (!codex || codex.failure) {
           const local = this.local;
-          const argv = win.launch(["codex", "app-server", "--listen", "stdio://"], local.loginPath, local.bash);
+          const argv = win.launch(["codex", "app-server", "proxy"], local.loginPath, local.bash);
           codex = new CodexServer(argv, win.env(local.loginPath), local.home, codexApproval);
         }
         return codex.call(a);
