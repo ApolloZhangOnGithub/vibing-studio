@@ -11,6 +11,10 @@
   var esc = function (s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); };
   // 日期按真的发布日期写（tools/deploy.sh 每次部署把版本号和时间记进 builds.json）；同一天发的几版并成一段，版本号写那天最后一版
   var LOG = [
+    { date: "2026-12-02", ver: "0.2.8.5", items: { fixed: [
+      ["Windows Studio 与终端共用 Codex 服务，可以向同一活动会话追加消息。", "Windows Studio and the terminal share the Codex daemon so either can send to an active session."],
+      ["独立终端支持右键复制、粘贴和全选，Windows 支持 Ctrl+V。底栏标明已用内存、总内存和剩余磁盘空间。", "Standalone terminals have a clipboard menu and support Ctrl+V on Windows. The status bar labels used and total memory and free disk space."]
+    ] } },
     { date: "2026-12-02", ver: "0.2.8.4", items: { fixed: [
       ["Windows 底栏显示 GPU 使用率。旧版 Windows 客户端加载新界面后也可以读取 CPU、GPU、内存和磁盘。", "The Windows status bar shows GPU utilization. Older Windows clients can also display CPU, GPU, memory and disk readings after loading the new workbench."]
     ] } },
