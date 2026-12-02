@@ -7,15 +7,15 @@
 <p><strong>面向所有编程 Agent 的原生桌面工作台——把纯正的 TUI 体验带进现代多窗格应用。</strong></p>
 
 <p>
-  <a href="https://github.com/ApolloZhangOnGithub/vibing-studio/releases/latest"><img src="https://img.shields.io/github/v/release/ApolloZhangOnGithub/vibing-studio?style=flat-square&label=release&color=2563eb" alt="最新版本" /></a>
   <img src="https://img.shields.io/badge/macOS-14%2B%20Swift%20Native-18181b?style=flat-square" alt="macOS 14+ 原生 Swift" />
+  <img src="https://img.shields.io/badge/Windows-x64-18181b?style=flat-square" alt="Windows x64" />
   <img src="https://img.shields.io/badge/Linux-AppImage%20%7C%20.deb-18181b?style=flat-square" alt="Linux AppImage 与 deb" />
   <img src="https://img.shields.io/badge/iOS-17%2B%20Dynamic%20Island-18181b?style=flat-square" alt="iOS 17+ 灵动岛" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-18181b?style=flat-square" alt="MIT 许可证" /></a>
 </p>
 
 <p>
-  <a href="https://github.com/ApolloZhangOnGithub/vibing-studio/releases/latest"><strong>下载最新版</strong></a> &nbsp;&middot;&nbsp; <a href="#支持的-agent-与连接器">连接器</a> &nbsp;&middot;&nbsp; <a href="#核心能力">核心能力</a> &nbsp;&middot;&nbsp; <a href="#架构设计">架构设计</a> &nbsp;&middot;&nbsp; <a href="#安装与上手">安装</a> &nbsp;&middot;&nbsp; <a href="#从源码构建">源码构建</a> &nbsp;&middot;&nbsp; <a href="README.md"><strong>English</strong></a>
+  <a href="#下载桌面版"><strong>下载最新版</strong></a> &nbsp;&middot;&nbsp; <a href="#支持的-agent-与连接器">连接器</a> &nbsp;&middot;&nbsp; <a href="#核心能力">核心能力</a> &nbsp;&middot;&nbsp; <a href="#架构设计">架构设计</a> &nbsp;&middot;&nbsp; <a href="#安装与上手">安装</a> &nbsp;&middot;&nbsp; <a href="#从源码构建">源码构建</a> &nbsp;&middot;&nbsp; <a href="README.md"><strong>English</strong></a>
 </p>
 
 <img src="docs/assets/hero.png" alt="Vibing Studio 分屏工作台同时运行 Claude Code 与 Codex" width="100%" />
@@ -52,6 +52,8 @@ Vibing Studio 自动探测本机已安装的命令行工具（`claude`、`codex`
 | **pi** | `~/.pi/agent/sessions` 树状 JSONL、`pi -p --mode json` | 新建与续聊、自动跟随 `/tree` 分支切换、图片附件、`/name`、`/model`、思考强度切换 | `~/.pi/agent` 下的包、扩展、技能与提示词模板检查 |
 
 > 内置可选的 **Studio 全局助手** 可跨会话编排工作台与其它 Agent（支持 `AgentActivity`、`ReadAgent`、`CreateAgent`、`InterruptAgent`、`OpenTab`、`SetLayout` 等工具），默认关闭，按需启用。
+
+**联系另一个本机会话**：在已启用连接器的 Codex，或由 Studio 新建、接管的 Google Antigravity 会话里说「请把构建结果发给 Studio 里的『发布检查』会话，请它回复这里」。把「发布检查」换成收件会话的标题。消息和回信都出现在各自原来的会话中。[接入方式](#本机会话间投递)
 
 ---
 
@@ -131,6 +133,7 @@ Vibing Studio 自动探测本机已安装的命令行工具（`claude`、`codex`
 | :--- | :--- |
 | `app/` | macOS 原生应用（**Swift 5 + AppKit + WKWebView**）：本地桥接（`Local.swift`、`ClaudeCode.swift`）、原生浏览器与 AVKit 视图（`WebPanes.swift`）、静态链接 FreeRDP 助手（`RdpPanes.swift`、`Helpers/vs-rdp.c`）、Mac 对 Mac H.265 屏幕共享（`ScreenShare.swift`）、触控 ID 设备密钥（`AuthKey.swift`）、原地更新器（`AppUpdate.swift`）。 |
 | `ui/` | 跨平台共享工作台界面（`terminal.html`）：TUI 引擎（`live.js`）、GUI 外壳（`studio/gui.js`）、工作区框架（`studio/studio.js`、`claudeapp.js`）、各连接器（`claude.js`、`codex.js`、`ext.js`、`dsh.js`、`pi.js`）、活动监视器（`trace.js`）、访达（`dash.js`）、收藏（`clips.js`）、远程桌面（`rdp.js`、`macdesk.js`）以及内置的 CodeMirror 6 / xterm.js / Mermaid。 |
+| `windows/` | 将共用的 Electron 桌面应用打包为 Windows x64 安装程序。 |
 | `linux/` | Linux 桌面版（Electron + `@lydell/node-pty`），实现完全一致的 `window.nadosNative` v1 桥协议，打包 `x64` 与 `arm64` 的 `AppImage` 和 `.deb`。 |
 | `ios/` | iPhone / iPad 通用原生应用（**SwiftUI + WKWebView** + `Widget/VSIslandWidget.swift` 灵动岛实时活动组件）。 |
 | `server/` | Linux 无头服务器守护进程（`vibing-studio-server`）及带校验的一键安装脚本（`install.sh`）。 |
@@ -143,14 +146,17 @@ Vibing Studio 自动探测本机已安装的命令行工具（`claude`、`codex`
 
 ### 下载桌面版
 
-前往 [**GitHub Releases**](https://github.com/ApolloZhangOnGithub/vibing-studio/releases/latest) 下载对应架构的安装包：
+在仓库首页选择 **Releases**，按下表下载与你的平台和架构相符的安装包。
 
 | 平台 | 处理器架构 | 安装包文件 | 说明 |
 | :--- | :--- | :--- | :--- |
 | **macOS 14+** | Apple 芯片（M 系列） | `Vibing-Studio-*-macOS-AppleSilicon.zip` | 解压后将 `Vibing Studio.app` 拖入「应用程序」 |
 | **macOS 14+** | Intel（x86_64） | `Vibing-Studio-*-macOS-Intel.zip` | 解压后将 `Vibing Studio.app` 拖入「应用程序」 |
+| **Windows** | x64 | `Vibing-Studio-*-Windows-x64-Setup.exe` | 运行安装程序，为当前 Windows 用户安装。 |
 | **Linux** | x86_64 | `Vibing-Studio-*-Linux-amd64.deb` / `x86_64.AppImage` | `sudo apt install ./Vibing-Studio-*.deb` 或 `chmod +x` 直接运行 |
 | **Linux** | ARM64 | `Vibing-Studio-*-Linux-arm64.deb` / `arm64.AppImage` | AppImage 版本支持自动检查并原地更新 |
+
+Windows 版内置本机 PowerShell 终端和文件浏览器。使用 Agent 前，请先安装并登录对应的 Windows CLI。调用 Bash 的工作流还需要 Git for Windows。
 
 ### 三步开始使用
 
@@ -224,6 +230,14 @@ CONFIG=debug DEV=1 ./tools/build-app.sh
 open "Vibing Studio.app" --args --url http://localhost:8787/terminal.html
 ```
 
+### Windows 桌面版
+
+在已安装 Node.js 和 npm 的 Windows 或 macOS 上，从仓库根目录执行。构建完成后会输出 x64 安装包的路径。
+
+```sh
+node windows/build.mjs
+```
+
 ### Linux 桌面版（Electron）
 
 ```bash
@@ -274,5 +288,29 @@ python3 tools/e2e/run.py --build fav_ui eco_embed   # 重编测试 App 并运行
 Vibing Studio 基于 [**MIT License**](LICENSE) 开源。
 
 <p align="center">
-  <sub><a href="app/README.md">macOS 原生实现说明</a> &middot; <a href="tools/e2e/README.md">端到端测试指南</a> &middot; <a href="docs/CHANGELOG.dev.md">开发日志</a> &middot; <a href="https://github.com/ApolloZhangOnGithub/vibing-studio/issues">提交问题反馈</a></sub>
+  <sub><a href="app/README.md">macOS 原生实现说明</a> &middot; <a href="tools/e2e/README.md">端到端测试指南</a> &middot; <a href="docs/CHANGELOG.dev.md">开发日志</a> &middot; 问题反馈请使用仓库的 Issues 页</sub>
 </p>
+
+### 本机会话间投递
+
+启用 Studio 的本机 Codex 连接器后，Studio 会安装 `~/.local/bin/studio-session` 和 Codex 的 `vibing-studio-sessions` 技能。Codex 可以查找本机的 Codex 和 AGY 会话，然后直接投递。收件方可以在原会话看到正文和发送方的回信地址。发件命令从 Codex 环境读取当前线程 ID。
+
+```sh
+studio-session list '项目名称片段'
+studio-session send '连接器:UUID' '请把构建结果发回这个会话'
+```
+
+也可以按唯一的完整标题发送。Codex 使用原生队列并尝试恢复会话，AGY 使用 Studio 的发送通道。投递回执表示消息已入队或已交给连接器。双方可以用同一工具回信。
+
+### 会话通信 MCP（本机）
+
+Studio 在新建或接管 Google Antigravity 会话时，使用连接器的 Python 3.9 或以上版本，从安装包加载消息工具，自动填入当前会话地址。每个收件会话都沿用自己的地址。终端里独立运行的 `agy` 需要由 Studio 接管后才能用这套自动接入。
+
+手动接入支持 stdio MCP 的客户端时，可用 `python3 -B "/完整路径/ui/studio/session_mcp.py" --session "连接器:会话ID" --title "会话名称"`。在客户端配置中将命令和各参数分开填写。同一会话重连时沿用原 ID，不同会话各用自己的 ID。
+
+工具 `list_sessions` 返回已注册的收件地址，`send_message` 将消息写入收件箱，
+`read_messages` 按顺序读取，可用最后一条的 ID 继续。收件方通过发送方 ID 回复。
+消息保存在当前用户的本机 SQLite 数据库中。收件方下次读取时可见，离线期间也能收件。
+处理完消息后调用 `acknowledge_messages(through=消息ID)`。确认位置跨重启保存，默认读取尚未确认的消息。传 `after=0` 可以回看历史。
+
+MCP 客户端可用 `find_conversations` 搜索 Studio 会话，调用 `message_conversation` 直接投递。`list_sessions` 和 `send_message` 用于离线邮箱。

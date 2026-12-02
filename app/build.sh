@@ -36,7 +36,7 @@ fi
 mkdir -p build "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
 # ---- 编译 ----
-FLAGS=(-swift-version 5 -target "$ARCH-apple-macos14.0" -module-name Paimon -import-objc-header Sources/Shim.h) # Shim.h：Swift 调不了的变参 C 函数（shm_open）
+FLAGS=(-swift-version 5 -target "$ARCH-apple-macos14.0" -module-name Paimon -file-prefix-map "$PWD=." -debug-prefix-map "$PWD=." -import-objc-header Sources/Shim.h)
 if [ "$CONFIG" = debug ]; then FLAGS+=(-Onone -g -D DEBUG); else FLAGS+=(-O); fi
 if [ "${UNIVERSAL:-}" = 1 ]; then
   for A in arm64 x86_64; do
@@ -53,12 +53,13 @@ sed -e "s/__VERSION__/$VERSION/" -e "s/__BUILD__/$BUILD/" -e "s/__COPYRIGHT__/©
 if [ "$MODE" = terminal ]; then
   /usr/libexec/PlistBuddy -c "Set :CFBundleName $SHOWN" -c "Set :CFBundleDisplayName $SHOWN" -c "Set :CFBundleIdentifier $BID" -c "Set :CFBundleIconFile $ICON" -c "Add :PaimonMode string terminal" "$APP/Contents/Info.plist"
   /usr/libexec/PlistBuddy -c "Merge DocTypes.plist" "$APP/Contents/Info.plist" # 能打开的文件（「打开方式」里有它；打开的交给页面，见 AppDelegate 的 application(_:open:)）
-  # 本地界面（Sources/LocalUI.swift）：界面文件从这台 Mac 上读，不用部署网站——先用仓库里的 public/（改了按 ⌘R 就生效），这台 Mac 上没有仓库时用 App 里带的一份
+  # 在仓库根目录运行的开发版可直接使用旁边的 ui/。
   UIDIR="${UIDIR:-$(cd ../ui && pwd)}" # 独立的 vibing-studio：界面在旁边的 ui/（老地方 teyvat-mac-simulator 里是 ../../public）
-  # 发出去的（tools/release-mac.sh 设 RELEASE=1）不记仓库路径：别的 Mac 上同一个用户名、「文稿」走 iCloud 时这个路径也在，App 就读那份正在改的仓库，不跟网站走
-  [ "${RELEASE:-}" = 1 ] || plutil -insert VibingUIDir -string "$UIDIR" "$APP/Contents/Info.plist" # 路径里有空格：plutil 照原样写
+  if [ "${RELEASE:-}" != 1 ] && [ "$(dirname "$DEST_APP")/ui" -ef "$UIDIR" ]; then
+    plutil -insert VibingSiblingUI -bool YES "$APP/Contents/Info.plist"
+  fi
   mkdir -p "$APP/Contents/Resources/web"
-  rsync -a --exclude '.DS_Store' --exclude 'downloads' "$UIDIR/" "$APP/Contents/Resources/web/" # downloads/：发出去的 App 本身，不带
+  rsync -a --exclude '.DS_Store' --exclude 'downloads' --exclude '__pycache__' --exclude '*.py[co]' "$UIDIR/" "$APP/Contents/Resources/web/"
   mkdir -p "$APP/Contents/Resources/bin"
   cp Resources/bin/paimon Resources/bin/tcb "$APP/Contents/Resources/bin/"
   chmod 755 "$APP/Contents/Resources/bin/paimon" "$APP/Contents/Resources/bin/tcb"
@@ -67,15 +68,22 @@ if [ "$MODE" = terminal ]; then
   cp Helpers/vs-rdp.c "$APP/Contents/Resources/vs-rdp.c"
   #   先用 tools/build-freerdp.sh 编的静态 FreeRDP（OpenSSL、H.264 解码都链进去）：这个助手只靠系统自带的东西，哪台 Mac 都直接能用，不用装 Homebrew、FreeRDP
   FRDP=""; for p in /opt/homebrew/opt/freerdp /usr/local/opt/freerdp; do [ -f "$p/lib/libfreerdp3.dylib" ] && { FRDP="$p"; break; }; done
-  FS="$HOME/Library/Caches/VibingStudio/frdp/$ARCH"
-  if [ -f "$FS/lib/libfreerdp3.a" ] && [ -f "$FS/lib/libavcodec.a" ]; then
-    xcrun clang -O2 -w -target "$ARCH-apple-macos14.0" Helpers/vs-rdp.c -I"$FS/include/freerdp3" -I"$FS/include/winpr3" -L"$FS/lib" -L"$FS/lib/freerdp3" \
+  FS="$HOME/Library/Caches/VibingStudio/frdp/portable/$ARCH"
+  if [ ! -f "$FS/.freerdp-video" ] && [ -f "$HOME/Library/Caches/VibingStudio/frdp/$ARCH/.freerdp-video" ]; then
+    ../tools/build-freerdp.sh "$ARCH"
+  fi
+  if [ -f "$FS/.freerdp-video" ]; then
+    xcrun clang -O2 -w -Wl,-S -target "$ARCH-apple-macos14.0" Helpers/vs-rdp.c -I"$FS/include/freerdp3" -I"$FS/include/winpr3" -L"$FS/lib" -L"$FS/lib/freerdp3" \
       -lfreerdp-client3 -lremdesk-common -lrdpsnd-common -lfreerdp3 -lwinpr3 -lavcodec -lswscale -lavutil -lssl -lcrypto -lz \
       -framework CoreFoundation -framework Foundation -framework IOKit -framework Security -framework AudioToolbox -framework CoreAudio -framework AVFoundation \
-      -framework CoreServices -framework Carbon -framework Cocoa -framework CoreVideo -framework CoreMedia -framework VideoToolbox -o "$APP/Contents/Resources/bin/vs-rdp" 2>&1 | grep -v '^ld: warning' || true
+      -framework CoreServices -framework Carbon -framework Cocoa -framework CoreVideo -framework CoreMedia -framework VideoToolbox -o "$APP/Contents/Resources/bin/vs-rdp"
   elif [ -n "$FRDP" ] && lipo -archs "$FRDP/lib/libfreerdp3.dylib" 2>/dev/null | grep -qw "$ARCH"; then
     xcrun clang -O2 -w -target "$ARCH-apple-macos14.0" Helpers/vs-rdp.c -I"$FRDP/include/freerdp3" -I"$FRDP/include/winpr3" -L"$FRDP/lib" -lfreerdp3 -lfreerdp-client3 -lwinpr3 -o "$APP/Contents/Resources/bin/vs-rdp"
   fi # 编不了（没有 FreeRDP、芯片不对）：不带；App 先试着跑，跑不起来就现编
+  if [ -f "$APP/Contents/Resources/bin/vs-rdp" ] && LC_ALL=C grep -aFq "$HOME/" "$APP/Contents/Resources/bin/vs-rdp"; then
+    echo "远程桌面助手含有构建机器的主目录，请重新构建可分发依赖。" >&2
+    exit 1
+  fi
 fi
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 cp Resources/bridge.js "$APP/Contents/Resources/bridge.js"

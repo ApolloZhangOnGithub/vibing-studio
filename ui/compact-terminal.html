@@ -1,0 +1,89 @@
+<!doctype html>
+<html class="termapp"><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self'">
+<link rel="stylesheet" href="vendor/xterm/xterm.css"><link rel="stylesheet" href="panes.css">
+<link rel="stylesheet" href="studio/studio.css"><link rel="stylesheet" href="studio/browser.css">
+<style>
+* { box-sizing: border-box }
+body { margin: 0; height: 100vh; display: flex; flex-direction: column; font: 12px system-ui; }
+#terminal { padding: 5px 6px; flex: 1; min-height: 0; overflow: hidden; }
+#strip { display:flex; flex:none; height:30px; }
+#strip > .tab { display:flex; align-items:center; flex:1; min-width:0; max-width:none; border:0; }
+#strip > .tab > span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+#strip .st-tacts { position:static; background:var(--st-tab-selected,var(--st-bg)); }
+#strip .st-tacts svg { stroke-width:1; }
+#strip #pin[aria-pressed="true"] {
+  background:transparent;
+  color:var(--st-blue, #397de7);
+}
+#strip #pin[aria-pressed="true"] path { fill:currentColor; }
+#terminal .xterm-scrollable-element > .scrollbar { display:none !important; }
+#terminal .xterm-viewport { scrollbar-width:none; }
+#terminal .xterm-viewport::-webkit-scrollbar { display:none; }
+</style>
+<body><header class="termwin"><div id="strip" class="tabs gtabs"><div class="st-tacts"><button id="dock" aria-label="放回原分屏"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3H3v10h10V9M13 3L7 9M7 5v4h4"/></svg></button><button id="pin" aria-label="置顶" aria-pressed="false"></button></div></div></header>
+<div id="terminal"></div>
+<script src="vendor/xterm/xterm.js"></script><script src="vendor/xterm/addon-fit.js"></script><script src="vendor/xterm/addon-unicode11.js"></script>
+<script>
+const send = (action, fields) => webkit.messageHandlers.compact.postMessage({action, ...fields});
+let term;
+function setPinned(on) {
+  const pin = document.querySelector("#pin");
+  pin.setAttribute("aria-pressed", String(on));
+  pin.title = on ? "取消置顶" : "置顶";
+  pin.setAttribute("aria-label", pin.title);
+}
+document.querySelector("#pin").onclick = () => send("pin");
+document.querySelector("#dock").onclick = () => send("dock");
+function feed(data, done) {
+  if (data) term.write(Uint8Array.from(atob(data), c => c.charCodeAt(0)), done);
+  else done?.();
+}
+function applyAppearance(value) {
+  if (!value.theme) return;
+  const tools = document.querySelector("#strip .st-tacts");
+  const tab = document.querySelector("#strip .tab");
+  tab?.querySelector(".tmux-light")?.remove();
+  if (tab && value.tmuxLight) tab.insertAdjacentHTML("beforeend", value.tmuxLight);
+  tools.querySelector('[data-t="tmux-status"]')?.remove();
+  if (value.tmuxButton) {
+    tools.insertAdjacentHTML("afterbegin",value.tmuxButton);
+    tools.firstElementChild.onclick = () => send("tmux-status");
+  }
+  for (const [key,color] of Object.entries(value.vars || {})) document.documentElement.style.setProperty(key,color);
+  document.documentElement.classList.toggle("light",value.light);
+  document.documentElement.style.colorScheme = value.light ? "light" : "dark";
+  document.documentElement.style.background = document.body.style.background = value.theme.background;
+  document.body.style.color = value.theme.foreground;
+  if (term) term.options.theme = value.theme;
+}
+function start(options, replay, appearance) {
+  const {tab,pin,...terminalOptions} = options;
+  document.querySelector("#pin").innerHTML = pin;
+  if (tab) document.querySelector("#strip").insertAdjacentHTML("afterbegin",tab);
+  setPinned(false);
+  options = terminalOptions;
+  if (appearance.theme) options.theme = appearance.theme;
+  document.body.style.background = options.theme.background;
+  document.body.style.color = options.theme.foreground;
+  term = new Terminal({...options, allowProposedApi: true, macOptionIsMeta: true});
+  const fit = new FitAddon.FitAddon();
+  term.loadAddon(fit);
+  term.loadAddon(new Unicode11Addon.Unicode11Addon());
+  term.unicode.activeVersion = "11";
+  const host = document.getElementById("terminal");
+  term.open(host);
+  applyAppearance(appearance);
+
+  fit.fit();
+  term.onResize(size => send("size", size));
+  send("size", {cols: term.cols, rows: term.rows});
+  feed(replay, () => {
+    term.onData(text => send("input", {text}));
+    send("painted");
+  });
+  new ResizeObserver(() => fit.fit()).observe(host);
+  term.focus();
+}
+window.webkit?.messageHandlers?.compact?.postMessage({action:"ready"});
+</script>

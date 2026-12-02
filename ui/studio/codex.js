@@ -64,14 +64,43 @@
   var shq = function (s) { return "'" + String(s).replace(/'/g, "'\\''") + "'"; };
   // 问本机共享的 Codex app-server 守护进程（Codex app、终端里的 codex 都连着它）：官方协议（codex app-server generate-json-schema），
   //   控制 socket（~/.codex/app-server-control/app-server-control.sock）上是 WebSocket——握手、initialize、再发这一个请求，打出它的回答（一行 JSON）
-  var CXRPC_PL = 'use IO::Socket::UNIX; use JSON::PP; my ($sp, $m, $pa) = @ARGV; my $s = IO::Socket::UNIX->new(Peer => $sp) or do { print qq({"error":"noconn"}\\n); exit 0 }; $SIG{ALRM} = sub { print qq({"error":"timeout"}\\n); exit 0 }; alarm 8;' +
+  var CX_SOCKET_PL = 'use IO::Socket::UNIX; use JSON::PP; my ($sp, $m, $pa) = @ARGV; my $s = IO::Socket::UNIX->new(Peer => $sp) or do { print qq({"error":"noconn"}\\n); exit 0 }; $SIG{ALRM} = sub { print qq({"error":"timeout"}\\n); exit 0 }; alarm 8;' +
     ' print $s "GET / HTTP/1.1\\r\\nHost: localhost\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\\r\\nSec-WebSocket-Version: 13\\r\\n\\r\\n"; $s->flush;' +
     ' my $h = q(); while ($h !~ /\\r\\n\\r\\n/) { sysread($s, my $c, 1) or exit 0; $h .= $c } $h =~ / 101 / or do { print qq({"error":"nows"}\\n); exit 0 };' +
     ' sub sw { my $d = shift; my $l = length $d; my $f = chr(129) . ($l < 126 ? chr(128 | $l) : $l < 65536 ? chr(254) . pack(q(n), $l) : chr(255) . pack(q(Q>), $l)); my @k = map { int rand 256 } 1..4; $f .= pack(q(C4), @k); my $i = 0; $f .= join q(), map { chr(ord($_) ^ $k[$i++ % 4]) } split //, $d; print $s $f; $s->flush }' +
     ' sub rd { my $n = shift; my $b = q(); while (length($b) < $n) { sysread($s, my $c, $n - length $b) or exit 0; $b .= $c } $b }' +
     ' sub rw { my ($a, $b) = unpack(q(C2), rd(2)); my $l = $b & 127; $l = unpack(q(n), rd(2)) if $l == 126; $l = unpack(q(Q>), rd(8)) if $l == 127; return ($a & 15, $l ? rd($l) : q()) }' +
-    ' sw(q({"id":1,"method":"initialize","params":{"clientInfo":{"name":"vibing-studio","version":"1"},"capabilities":{"experimentalApi":true}}}));' +
+    ' sw(q({"id":1,"method":"initialize","params":{"clientInfo":{"name":"vibing-studio","version":"1"},"capabilities":{"experimentalApi":true}}}));';
+  var CXRPC_PL = CX_SOCKET_PL +
     ' while (1) { my ($o, $p) = rw(); next unless $o == 1; if ($p =~ /"id":1[,}]/) { if (exists decode_json($p)->{error}) { print $p; exit 0 } sw(q({"method":"initialized"})); sw(qq({"id":2,"method":"$m","params":$pa})); } elsif ($p =~ /"id":2[,}]/) { print $p, "\\n"; exit 0 } }';
+  // The three independent catalog reads share initialization. Forward raw JSON
+  // pages for WebKit to decode; notifications have no response ID.
+  const CX_CATALOG_PL = CX_SOCKET_PL + String.raw`
+    my @calls = @{decode_json($pa)};
+    my %pending;
+    while (1) {
+      my ($opcode, $payload) = rw();
+      next unless $opcode == 1;
+      my ($id) = $payload =~ /^\s*\{\s*"id"\s*:\s*(\d+)\s*[,}]/;
+      if (!defined $id) {
+        my $message = decode_json($payload);
+        next if exists $message->{method};
+        $id = $message->{id};
+      }
+      next unless defined $id;
+      if ($id == 1) {
+        if (exists decode_json($payload)->{error}) { print $payload; exit 0; }
+        sw(q({"method":"initialized"}));
+        for my $i (0..$#calls) {
+          my $rid = $i + 2;
+          $pending{$rid} = 1;
+          sw(encode_json({id=>$rid, method=>$calls[$i][0], params=>$calls[$i][1]}));
+        }
+      } elsif (delete $pending{$id}) {
+        print $payload, "\n";
+        exit 0 unless %pending;
+      }
+    }`;
   // → { result } / { error }；连不上（守护进程没在跑）→ { error: "noconn" }
   // Codex 的模型目录（model/list）：十分钟问一次；名字照它的 displayName（gpt-6-astra → GPT-6 Astra），没读到就按 id 拼一个像样的
   var CXCAT = {at: 0, list: [], pending: null};
@@ -119,7 +148,14 @@
       if (start.code) throw new Error("无法启动 Codex 服务：" + (start.err || start.out || "启动失败").trim().slice(-240));
     }
   }
+  function windowsRpc(calls, wait, secs) {
+    const native = window.nadosNative;
+    if (native?.platform !== "windows") return null;
+    return native.call("codex.rpc", {calls, wait, secs}).catch(e => ({error: String(e.message || e)}));
+  }
   function cxRpc(method, params) {
+    const native = windowsRpc([[method, params || {}]]);
+    if (native) return native;
     return LOC.exec({ cmd: "/usr/bin/perl -e '" + CXRPC_PL + "' \"$HOME/.codex/app-server-control/app-server-control.sock\" " + shq(method) + " " + shq(JSON.stringify(params || {})) }).then(function (r) {
       var m = /\{[^\n]*\}/.exec(String(r && r.out || "")); if (!m) return { error: "noreply" };
       try { return JSON.parse(m[0]); } catch (e) { return { error: "badjson" }; }
@@ -168,6 +204,8 @@
   //   等到这样的通知（如 "method":"thread/compacted"）再回（最多 secs 秒）。回最后一个请求的回答
   var CXSEQ_PL = "use IO::Socket::UNIX; use JSON::PP; my ($sp, $cj, $wait, $to) = @ARGV; my @calls = @{ decode_json($cj) }; my $s = IO::Socket::UNIX->new(Peer => $sp) or do { print qq({\"error\":\"noconn\"}\\n); exit 0 }; my $last = qq({\"error\":\"timeout\"}); $SIG{ALRM} = sub { print $last, \"\\n\"; exit 0 }; alarm($to || 8); print $s \"GET / HTTP/1.1\\r\\nHost: localhost\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\\r\\nSec-WebSocket-Version: 13\\r\\n\\r\\n\"; $s->flush; my $h = q(); while ($h !~ /\\r\\n\\r\\n/) { sysread($s, my $c, 1) or exit 0; $h .= $c } $h =~ / 101 / or do { print qq({\"error\":\"nows\"}\\n); exit 0 }; sub sw { my $d = shift; utf8::encode($d) if utf8::is_utf8($d); my $l = length $d; my $f = chr(129) . ($l < 126 ? chr(128 | $l) : $l < 65536 ? chr(254) . pack(q(n), $l) : chr(255) . pack(q(Q>), $l)); my @k = map { int rand 256 } 1..4; $f .= pack(q(C4), @k); my $i = 0; $f .= join q(), map { chr(ord($_) ^ $k[$i++ % 4]) } split //, $d; print $s $f; $s->flush } sub rd { my $n = shift; my $b = q(); while (length($b) < $n) { sysread($s, my $c, $n - length $b) or exit 0; $b .= $c } $b } sub rw { my ($a, $b) = unpack(q(C2), rd(2)); my $l = $b & 127; $l = unpack(q(n), rd(2)) if $l == 126; $l = unpack(q(Q>), rd(8)) if $l == 127; return ($a & 15, $l ? rd($l) : q()) } my $js = JSON::PP->new->canonical; my $n = 1; my $waiting = 0; sw(q({\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"vibing-studio\",\"version\":\"1\"},\"capabilities\":{\"experimentalApi\":true}}})); while (1) { my ($o, $p) = rw(); next unless $o == 1;   if ($waiting) { if ($p =~ /$wait/) { print $last, \"\\n\"; exit 0 } next }   next unless $p =~ /\"id\":(\\d+)[,}]/ && $1 == $n;   if ($n == 1) { if (exists $js->decode($p)->{error}) { print $p; exit 0 } sw(q({\"method\":\"initialized\"})) } else { $last = $p; if (exists $js->decode($p)->{error}) { print $p, \"\\n\"; exit 0 } }   if (@calls) { $last = q({\"error\":\"timeout\"}); my $c = shift @calls; $n++; sw($js->encode({ id => $n, method => $c->[0], params => $c->[1] })) }   elsif ($wait) { $waiting = 1 } else { print $p, \"\\n\"; exit 0 } }";
   function cxSeq(calls, wait, secs) {
+    const native = windowsRpc(calls, wait, secs);
+    if (native) return native;
     return LOC.exec({ cmd: "/usr/bin/perl -e '" + CXSEQ_PL + "' \"$HOME/.codex/app-server-control/app-server-control.sock\" " + shq(JSON.stringify(calls)) + " " + shq(wait || "") + " " + (secs || 8), timeout: ((secs || 8) + 5) * 1000 }).then(function (r) {
       var m = /\{[^\n]*\}/.exec(String(r && r.out || "")); if (!m) return { error: "noreply" };
       try { return JSON.parse(m[0]); } catch (e) { return { error: "badjson" }; }
@@ -216,23 +254,39 @@
       if (json !== keptList) { localStorage.setItem(taskCacheKey, json); keptList = json; }
     } catch (_) {}
   }
+  async function batchRead(calls) {
+    if (window.nadosNative?.platform === "windows") return Promise.all(calls.map(([method, params]) => cxRpc(method, params)));
+    const socket = '"$HOME/.codex/app-server-control/app-server-control.sock"';
+    const run = await LOC.exec({cmd:"/usr/bin/perl -e " + shq(CX_CATALOG_PL) + " " + socket + " batch/read " + shq(JSON.stringify(calls))});
+    const replies = new Map();
+    for (const line of run.out.trim().split("\n")) {
+      if (!line) continue;
+      const reply = JSON.parse(line);
+      if ((reply.id == null || reply.id === 1) && reply.error) throw new Error(reply.error.message || reply.error);
+      replies.set(reply.id, reply);
+    }
+    return calls.map((_, index) => replies.get(index + 2));
+  }
   // Follow every cursor. Compressed segments, internal threads and uncommitted
   // journal entries are not independent tasks.
-  async function taskPages(method, params, limit = 64) {
-    var data = [], cursor = null, seen = new Set();
-    do {
-      var reply = await cxRpc(method, Object.assign({limit: limit, cursor: cursor}, params));
-      if (!Array.isArray(reply.result?.data)) throw new Error(reply.error?.message || reply.error || method);
-      data.push(...reply.result.data);
-      cursor = reply.result.nextCursor;
-      if (cursor && seen.has(cursor)) throw new Error("Repeated Codex task cursor");
-      seen.add(cursor);
-    } while (cursor);
-    return data;
-  }
-  function listedTasks(archived) {
-    return taskPages("thread/list", {archived: archived, currentAccountOnly: true, useStateDbOnly: true,
-      sourceKinds: taskSources, sortKey: "updated_at"}, 100);
+  async function catalogPages() {
+    const list = archived => ["thread/list", {archived, currentAccountOnly:true, useStateDbOnly:true,
+      sourceKinds:taskSources, sortKey:"updated_at", limit:100, cursor:null}];
+    const calls = [list(false), list(true), ["thread/loaded/list", {limit:64, cursor:null}]];
+    const pages = await batchRead(calls);
+    return Promise.all(calls.map(async ([method, params], i) => {
+      const data = [], seen = new Set();
+      let reply = pages[i];
+      while (true) {
+        if (!Array.isArray(reply?.result?.data)) throw new Error(reply?.error?.message || reply?.error || method);
+        data.push(...reply.result.data);
+        const cursor = reply.result.nextCursor;
+        if (!cursor) return data;
+        if (seen.has(cursor)) throw new Error("Repeated Codex task cursor");
+        seen.add(cursor);
+        reply = await cxRpc(method, {...params, cursor});
+      }
+    }));
   }
   // 最后一句（助手说的）：列表里第二行
   function readLast(f) {
@@ -282,7 +336,7 @@
   }
   async function taskCatalog() {
     try {
-      return await Promise.all([listedTasks(false), listedTasks(true), taskPages("thread/loaded/list", {})]);
+      return await catalogPages();
     } catch (error) {
       if (error.message !== "noconn") throw error;
       // With the daemon stopped, use its on-disk index. If it contains multiple
@@ -363,6 +417,55 @@
   // ======== 一段会话：同 claude.js 的 Runtime（每种外壳只认这些）========
   var rts = {};
   var TOOL = { exec_command: "Bash", shell: "Bash", local_shell: "Bash", write_stdin: "TaskOutput", apply_patch: "Edit", update_plan: "TodoWrite", view_image: "Read", spawn_agent: "Agent", send_input: "SendMessage", tool_search: "ToolSearch" };
+  const childIdPattern = new RegExp("^" + uuidPattern + "$", "i");
+  function childThreadId(value) {
+    return typeof value === "string" && childIdPattern.test(value) ? value.toLowerCase() : undefined;
+  }
+  function collaborationInput(args, target) {
+    const readable = value => typeof value === "string" && !/^gAAAA[A-Za-z0-9_=-]{80,}$/.test(value) ? value : "";
+    const raw = args.message || args.prompt || args.task, message = readable(raw);
+    const receiver = args.receiverThreadIds?.length === 1 ? args.receiverThreadIds[0] : null;
+    const id = childThreadId(args.agentThreadId || receiver);
+    const inheritance = args.fork_turns ?? args.fork_context ?? args.forkTurns ?? args.forkContext;
+    return { collaboration: true, target: String(target || args.target || ""),
+      childThreadId:id, forked:inheritance === "all" ? true : inheritance === "none" ? false : forkRecords.get(id)?.forked,
+      message, summary: readable(args.summary), protectedMessage: !!raw && !message,
+      model: args.model, effort: args.reasoning_effort || args.reasoningEffort };
+  }
+  function agentCheckKind(name) {
+    return name === "wait_agent" || name === "waitAgent" ? "wait" :
+      name === "list_agents" || name === "listAgents" ? "list" : null;
+  }
+  function agentCheckResult(p, output) {
+    const raw = (Array.isArray(output) ? output : [output]).map(block =>
+      typeof block === "string" ? block : block?.text ?? JSON.stringify(block)).join("\n").trimEnd();
+    p.detail = raw ? raw.split(/\r?\n/) : [];
+    let data;
+    try { data = JSON.parse(raw); } catch (_) { /* Aborted calls and older results can be plain text. */ }
+    const failure = data?.error?.message || data?.error || (/^(?:aborted|failed|error|collab tool (?:failed|error))\b/i.test(raw.trim()) && raw.trim());
+    if (failure) {
+      p.status = "error";
+      p.summary = p.error = typeof failure === "string" ? failure : JSON.stringify(failure);
+      return;
+    }
+    p.status = "done";
+    if (p.agentCheck === "list" && Array.isArray(data?.agents)) {
+      const counts = new Map();
+      for (const agent of data.agents) {
+        const value = agent?.agent_status;
+        // States with a payload use an externally tagged enum, e.g. {completed: "..."}.
+        const tags = value && typeof value === "object" ? Object.keys(value) : [];
+        const state = typeof value === "string" ? value : tags.length === 1 ? tags[0] : "";
+        if (state) counts.set(state, (counts.get(state) || 0) + 1);
+      }
+      const n = data.agents.length;
+      p.summary = [n + (n === 1 ? " agent" : " agents"), ...Array.from(counts, ([state, count]) => count + " " + state)].join(" · ");
+    } else if (p.agentCheck === "wait" && data?.timed_out === true) {
+      p.summary = "Timed out";
+    } else {
+      p.summary = typeof data?.message === "string" ? data.message : (!data && raw) || (raw ? "Completed" : "No output");
+    }
+  }
   function scriptCall(code) {
     var source = code.trim().replace(/^\/\/\s*@exec:[^\n]*\n/, "").trim();
     // Prefer the expression which returned the result over setup on the same line.
@@ -377,8 +480,40 @@
     }
     return {name: "Code", input: {description: clip(description || source, 140), language: "javascript", code: code}};
   }
+  function patchPath(path, cwd) {
+    if (!path || !cwd || /^(?:\/|~\/|[A-Za-z]:[\\/])/.test(path)) return path;
+    return cwd.replace(/\/$/, "") + "/" + path;
+  }
+  function patchPart(patch, cwd, fromScript) {
+    const files = Array.from(patch.matchAll(/^\*\*\* (?:Add|Update|Delete) File: (.+)$/gm), m => m[1].trim());
+    const first = files[0] || "";
+    const unresolved = fromScript && first.includes("${");
+    return {name: "Edit", input: {files, patch, file_path: unresolved ? "" : patchPath(first, cwd),
+      patchLabel: unresolved ? first.split("/").pop() : ""}};
+  }
+  function recordedChanges(changes, cwd) {
+    const entries = Array.isArray(changes) ? changes.map(c => [c.path, c]) : Object.entries(changes || {});
+    return entries.filter(([path]) => typeof path === "string" && path).map(([path, c]) => ({
+      path: patchPath(path, cwd), destination: patchPath(c.move_path || c.kind?.movePath || c.kind?.move_path || path, cwd)
+    }));
+  }
+  // FileChange carries the paths actually used after code-mode interpolation.
+  // Nested calls can have an executor ID different from the outer call ID.
+  function matchPatchPaths(input, changes) {
+    if (input.files.length !== changes.length) return null;
+    const remaining = changes.slice(), ordered = [];
+    for (const raw of input.files) {
+      const suffix = raw.slice(raw.lastIndexOf("}") + 1).replace(/^(?:\.\/|\/)+/, "");
+      const exact = remaining.find(change => change.path === raw);
+      const matches = exact ? [exact] : remaining.filter(change => suffix && change.path.endsWith("/" + suffix));
+      if (matches.length !== 1) return null;
+      ordered.push(matches[0].destination);
+      remaining.splice(remaining.indexOf(matches[0]), 1);
+    }
+    return ordered;
+  }
   // 一次工具调用 → Paimon 的一格：名字对到 Claude Code 那一套（筛选、外壳都认），参数放进 input
-  function toolPart(p, at) {
+  function toolPart(p, cwd) {
     var name = p.name || "", args = {}, input = {};
     if (p.type === "function_call") { try { args = JSON.parse(p.arguments || "{}") || {}; } catch (e) { args = { raw: p.arguments }; } }
     if (p.type === "web_search_call") {
@@ -389,10 +524,14 @@
     if (p.type === "local_shell_call") { var cm = (p.action && p.action.command) || []; return { name: "Bash", input: { command: Array.isArray(cm) ? cm.join(" ") : String(cm) } }; }
     if (p.type === "tool_search_call") return { name: "ToolSearch", input: { query: (p.arguments && p.arguments.query) || "" } };
     if (p.namespace && /^mcp__/.test(p.namespace)) return { name: p.namespace.replace(/_+$/, "") + "__" + name.replace(/^_+/, ""), input: args };
+    if (!p.namespace || p.namespace === "collaboration") {
+      const agentCheck = agentCheckKind(name);
+      if (agentCheck) return {name, input:args, agentCheck};
+      if (name === "spawn_agent") return {name:"Agent", input:collaborationInput(args, args.task_name)};
+      if (name === "followup_task" || name === "send_message") return {name, input: collaborationInput(args)};
+    }
     if (p.type === "custom_tool_call" && name === "apply_patch") {
-      var files = [], m, re = /^\*\*\* (Add|Update|Delete) File: (.+)$/gm;
-      while ((m = re.exec(p.input || ""))) files.push(m[2].trim());
-      return { name: "Edit", input: { file_path: files[0] || "", files: files, patch: p.input || "" } };
+      return patchPart(p.input || "", cwd, false);
     }
     if (p.type === "custom_tool_call" && name === "exec") { // 写一段脚本调别的工具（Codex 的 code mode）：按它调的第一个工具来叫
       var code = p.input || "", calls = /tools\.(\w+)\s*\(/g, inner = calls.exec(code), q = function (k) { var r = new RegExp(k + '\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)"').exec(code); try { return r ? JSON.parse('"' + r[1] + '"') : ""; } catch (e) { return r ? r[1] : ""; } };
@@ -407,16 +546,21 @@
       }
       if (iname === "write_stdin") { var sm = /session_id\s*:\s*(\d+)/.exec(code); return sm ? { name: "TaskOutput", input: { task_id: sm[1], chars: q("chars") } } : scriptCall(code); }
       if (iname === "web__run") return q("q") ? { name: "web_search", input: { query: q("q") } } : { name: "WebFetch", input: { url: q("ref_id") || q("url") } };
-      if (iname === "apply_patch") { var pt = jsArg(code, "apply_patch"), fl = [], fm, fre = /^\*\*\* (Add|Update|Delete) File: (.+)$/gm; while ((fm = fre.exec(pt))) fl.push(fm[2].trim()); return { name: "Edit", input: { file_path: fl[0] || "", files: fl, patch: pt } }; } // 补丁本身在 tools.apply_patch("…") 的参数里
+      if (iname === "apply_patch") return patchPart(jsArg(code, "apply_patch"), cwd, true);
       if (iname === "view_image") return { name: "Read", input: { file_path: q("path") } };
       return scriptCall(code);
+    }
+    if (name === "sleep" && Number.isFinite(args.duration_ms) && args.duration_ms > 0) {
+      const ms = args.duration_ms;
+      const duration = ms % 3600000 === 0 ? ms / 3600000 + "h" : ms % 60000 === 0 ? ms / 60000 + "m" : ms < 1000 ? ms + "ms" : ms / 1000 + "s";
+      return { name, input: { ...args, description: duration } };
     }
     var mapped = TOOL[name] || name;
     if (mapped === "Bash") input = { command: args.cmd || (Array.isArray(args.command) ? args.command.join(" ") : args.command) || "", workdir: args.workdir || "" };
     else if (mapped === "TaskOutput") input = { task_id: String(args.session_id || ""), chars: args.chars || "" };
     else if (mapped === "TodoWrite") input = { todos: (args.plan || []).map(function (x) { return { content: x.step, status: x.status }; }) };
     else if (mapped === "Read") input = { file_path: args.path || "" };
-    else if (mapped === "Agent") input = { description: clip(args.message || args.task || args.prompt || "", 120), prompt: args.message || args.task || args.prompt || "", subagent_type: args.agent_type || "" };
+    else if (mapped === "Agent") input = collaborationInput(args, args.task_name);
     else input = args;
     return { name: mapped, input: input };
   }
@@ -425,7 +569,7 @@
   function outputOf(o) {
     var s = typeof o === "string" ? o : Array.isArray(o) ? o.map(function (b) { return b && (b.text || b.output || "") || ""; }).join("\n") : o && typeof o === "object" ? (o.output || o.content || JSON.stringify(o)) : "";
     var code = null, sess = null, m;
-    try { var j = JSON.parse(s); if (j && typeof j === "object") { if (j.metadata && j.metadata.exit_code !== undefined) code = j.metadata.exit_code; if (j.exit_code !== undefined) code = j.exit_code; if (typeof j.output === "string") s = j.output; } } catch (e) { /* 不是 JSON */ }
+    try { var j = JSON.parse(s); if (j && typeof j === "object") { if (j.metadata && j.metadata.exit_code !== undefined) code = j.metadata.exit_code; if (j.exit_code !== undefined) code = j.exit_code; if (j.session_id != null && j.chunk_id) sess = j.session_id; if (typeof j.output === "string") s = j.output; } } catch (e) { /* 不是 JSON */ }
     if ((m = /Process exited with code (-?\d+)/.exec(s))) code = +m[1];
     else if ((m = /Process running with session ID (\d+)/.exec(s))) sess = +m[1];
     if ((m = /\nOutput:\n([\s\S]*)$/.exec(s))) s = m[1];
@@ -439,6 +583,22 @@
   }
   function result(p, o) {
     p.secs = Math.max(0, Math.round(((p.turn && p.turn.last) || p.t0) - p.t0) / 1000);
+    if (p.agentCheck) return agentCheckResult(p, o);
+    if (p.name === "wait") {
+      const raw = (Array.isArray(o) ? o : [o]).map(b => typeof b === "string" ? b : b?.text || "").join("\n");
+      const duration = /^Wall time:?\s*([\d.]+)\s*seconds?/im.exec(raw);
+      const header = /^Script (running|completed|failed|terminated)\b/i.exec(raw);
+      const body = header ? raw.replace(/^Script [^\n]*(?:\nWall time[^\n]*)?(?:\nOutput:[^\S\n]*)?\n?/, "") : raw;
+      const r = outputOf(body), failed = header?.[1] === "failed" || (r.code != null && r.code !== 0);
+      p.status = failed ? "error" : "done";
+      p.summary = (failed ? "Failed" : header?.[1] === "running" ? "Still running" : header?.[1] === "terminated" ? "Terminated" : "Finished waiting") + (duration ? " · " + duration[1] + "s" : "");
+      p.detail = [];
+      if (r.sess != null) p.detail.push("Terminal session " + r.sess);
+      if (r.code != null) p.detail.push("Exit code " + r.code);
+      if (r.text.trim()) p.detail = p.detail.concat(r.text.trimEnd().split(/\r?\n/));
+      else p.detail.push("No new output");
+      return;
+    }
     if (p.name === "Code" && p.input.language === "javascript") {
       var blocks = Array.isArray(o) ? o : [o], output = [], failed = false;
       blocks.forEach(function (block) {
@@ -469,18 +629,25 @@
     while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
     p.exitCode = r.code;
     var err = r.code !== null && r.code !== 0;
+    if (p.input.collaboration) {
+      let receipt;
+      try { receipt = JSON.parse(r.text); } catch (_) { /* Some collaboration tools return plain text. */ }
+      const error = receipt?.error?.message || receipt?.error || (err || /^(?:error\b|failed\b|aborted\b|collab tool (?:failed|error)\b)/i.test(r.text.trim()) ? r.text.trim() : "");
+      if (error || err) {
+        p.status = "error";
+        p.error = typeof error === "string" && error || "Tool call failed";
+      } else {
+        p.status = "done";
+        p.input.acknowledged = true;
+        if (typeof receipt?.task_name === "string") p.input.target = receipt.task_name;
+        const child = childThreadId(receipt?.agent_id);
+        if (child && !p.input.childThreadId) p.input.childThreadId = child;
+      }
+      return;
+    }
     if (r.sess !== null && p.name === "Bash") { p.status = "running"; p.sess = r.sess; p.detail = lines.slice(-400); return; } // 还在跑：之后等它的输出接在这里（Codex 自己也是这样显示）
     p.status = err ? "error" : "done";
     if (err) { p.error = (lines.filter(Boolean).slice(-1)[0] || "exit code " + r.code).slice(0, 300); p.detail = lines; return; }
-    if (p.name === "wait") {
-      var raw = Array.isArray(o) ? o.map(x => x.text || "").join("\n") : String(o || "");
-      var output = lines.find(line => line.trim() && !/^(Script (completed|running)|Wall time:|Output:|Original token count:)/i.test(line));
-      var duration = /^Wall time:\s*([\d.]+)\s*seconds?/im.exec(raw);
-      p.summary = output ? output.trim().slice(0, 160) :
-        (/Script running/i.test(raw) ? "Still running" : "Finished waiting") + (duration ? " · " + duration[1] + "s" : "");
-      p.detail = lines.length ? lines : [p.summary];
-      return;
-    }
     if (p.name === "Edit") {
       var d = [], add = 0, del = 0, pl = String(p.input.patch || "").split("\n");
       pl.forEach(function (l) { if (/^\*\*\* /.test(l)) { if (d.length) d.push({ t: "…" }); return; } if (l[0] === "+") { d.push({ t: "+", l: l.slice(1) }); add++; } else if (l[0] === "-") { d.push({ t: "-", l: l.slice(1) }); del++; } else if (l[0] === " ") d.push({ t: " ", l: l.slice(1) }); });
@@ -524,36 +691,175 @@
       } else {
         var name = item.tool || item.name || item.type, input = item.arguments || {}, output = null;
         if (item.type === "commandExecution") { name = "Bash"; input = {command:item.command, workdir:item.cwd}; output = item.aggregatedOutput; }
-        else if (item.type === "fileChange") { name = "Edit"; input = {file_path:item.changes[0]?.path || ""}; output = item.changes.map(c => c.diff).join("\n"); }
+        else if (item.type === "fileChange") { name = "Edit"; const files = recordedChanges(item.changes, item.cwd).map(c => c.destination); input = {file_path:files[0] || "", files}; output = item.changes.map(c => c.diff).join("\n"); }
         else if (item.type === "webSearch") { name = "web_search"; input = {query:item.query || item.action?.query || ""}; }
         else if (item.type === "imageView") { name = "Read"; input = {file_path:item.path}; }
-        else if (item.type === "collabAgentToolCall") { name = TOOL[item.tool] || item.tool; input = {description:item.prompt, ids:item.receiverThreadIds}; }
+        else if (item.type === "subAgentActivity" && ["started", "interacted", "completed"].includes(item.kind)) {
+          name = item.kind === "started" ? "Agent" : item.kind === "completed" ? "Agent completed" : "Agent interaction";
+          input = collaborationInput(item, item.agentPath || item.agentThreadId);
+          input.acknowledged = true;
+        }
+        else if (item.type === "collabAgentToolCall") {
+          name = item.tool === "spawnAgent" ? "Agent" : TOOL[item.tool] || item.tool;
+          if (item.tool === "wait") name = "wait_agent";
+          input = name === "Agent" || name === "send_message" || name === "followup_task" ?
+            collaborationInput(item, item.receiverThreadIds?.join(", ")) :
+            {description:item.prompt, ids:item.receiverThreadIds};
+          if (input.collaboration) input.acknowledged = item.status === "completed";
+          if (agentCheckKind(name)) {
+            input = item.arguments || (item.receiverThreadIds?.length ? {ids:item.receiverThreadIds} : {});
+            output = item.error || item.output || (Object.keys(item.agentsStates || {}).length ? item.agentsStates : null);
+          }
+        }
         else if (item.type === "mcpToolCall") { name = "mcp__" + item.server + "__" + item.tool; output = item.error || item.result?.content; }
         else if (item.type === "dynamicToolCall") { output = item.contentItems; }
         else { output = item.output || item.review || null; }
         var part = {kind:"tool", name:name, input:input, id:item.id, t0:at, turn:row, status:"done"};
-        if (output != null) result(part, typeof output === "string" ? output : JSON.stringify(output));
-        if (item.status === "failed" || item.exitCode) part.status = "error";
+        const agentCheck = agentCheckKind(name);
+        if (agentCheck && (!item.namespace || item.namespace === "collaboration")) part.agentCheck = agentCheck;
+        if (output != null) result(part, part.agentCheck || name === "wait" ? output : typeof output === "string" ? output : JSON.stringify(output));
+        if (item.status === "interrupted" || (item.status === "inProgress" && turn.status === "interrupted" && item.exitCode == null)) {
+          part.status = "interrupted";
+          const ended = item.completedAtMs ?? (turn.completedAt && turn.completedAt * 1000);
+          if (item.durationMs != null) part.secs = item.durationMs / 1000;
+          else if (ended && item.startedAtMs != null) part.secs = Math.max(0, (ended - item.startedAtMs) / 1000);
+        } else if (item.status === "failed" || item.exitCode) {
+          part.status = "error";
+          if (part.agentCheck && !part.error) part.error = item.error?.message || (typeof item.error === "string" ? item.error : "Failed");
+        }
+        else if ((part.agentCheck || input.collaboration) && item.status === "inProgress") part.status = "running";
         row.parts.push(part);
       }
       row.last = item.completedAtMs || at;
     }
-    if (row && turn.completedAt) {
+    if (row && turn.status === "interrupted") {
+      row.error = "Interrupted · Codex";
+      if (turn.completedAt) row.last = turn.completedAt * 1000;
+    } else if (row && turn.completedAt) {
       row.last = turn.completedAt * 1000;
       row.stats = {secs: Math.max(1, Math.round((turn.durationMs ?? row.last - row.at) / 1000)), verb:"Worked", at:row.last};
     }
     return rows;
+  }
+  // Codex writes the forked context into a new child's rollout, but its UI transcript
+  // starts at the child session_meta's ordinal. Count on the file host (also over SSH).
+  const childBoundaryPython = String.raw`import io, json, os, sys
+
+def metadata(path, sid, boundary):
+    if not os.path.isfile(path) and os.path.isfile(path + ".zst"):
+        path += ".zst"
+    if path.endswith(".zst"):
+        try:
+            from compression import zstd
+        except ImportError:
+            import zstandard as zstd
+        stream = io.BufferedReader(zstd.open(path, "rb"))
+    else:
+        stream = open(path, "rb")
+    with stream as f:
+        header = f.readline()
+        if not header.endswith(b"\n"):
+            return {"start": -1}
+        record = json.loads(header)
+        meta = record["payload"]
+        if record["type"] != "session_meta" or sid not in (meta.get("id"), meta.get("session_id")):
+            raise ValueError("Invalid Codex session header")
+        source = meta.get("source")
+        spawn = source.get("subagent", {}).get("thread_spawn") if isinstance(source, dict) else None
+        if meta.get("thread_source") != "subagent" and not isinstance(spawn, dict):
+            return {"start": 0, "child": False}
+        parent = meta.get("forked_from_id")
+        data = {"child": True, "start": 0, "at": meta.get("timestamp"),
+                "label": meta.get("agent_path") or (spawn or {}).get("agent_path"),
+                "parent": parent or meta.get("parent_thread_id") or (spawn or {}).get("parent_thread_id")}
+        if parent and not boundary:
+            return dict(data, forked=True)
+        # A logical continuation's ordinal is relative to the original thread, not this segment.
+        # Its earlier authored turns are paged through the native thread API.
+        if meta.get("history_base"):
+            if parent:
+                data["forked"] = True
+            return data
+        second = f.readline()
+        if not second.endswith(b"\n"):
+            return dict(data, start=-1, **({"forked": True} if parent else {}))
+        copied = json.loads(second)["type"] == "session_meta"
+        data["forked"] = bool(parent or copied)
+        if not boundary or not copied:
+            return data
+        ordinal = meta.get("subagent_history_start_ordinal")
+        if isinstance(ordinal, int) and ordinal >= 2:
+            remaining = ordinal - 2
+            while remaining:
+                start = f.tell()
+                block = f.read(256 * 1024)
+                if not block:
+                    return dict(data, start=-1)
+                count = block.count(b"\n")
+                if count < remaining:
+                    remaining -= count
+                    continue
+                i = -1
+                for _ in range(remaining):
+                    i = block.index(b"\n", i + 1)
+                return dict(data, start=start + i + 1)
+            return dict(data, start=f.tell())
+        # Older copied rollouts may lack an ordinal. A native event addressed to
+        # this child establishes the first owned turn; otherwise wait for more.
+        turn = None
+        while True:
+            pos = f.tell()
+            line = f.readline()
+            if not line.endswith(b"\n"):
+                return dict(data, start=-1)
+            event = json.loads(line)
+            payload = event["payload"]
+            if event["type"] == "event_msg" and payload.get("type") == "task_started":
+                turn = pos
+            if payload.get("thread_id") == sid:
+                return dict(data, start=pos if turn is None or payload.get("type") == "thread_settings_applied" else turn)
+
+if sys.argv[1] == "bound":
+    print(json.dumps(metadata(sys.argv[2], sys.argv[3], True)))
+else:
+    result = {}
+    for sid, path in json.loads(sys.argv[2]):
+        try:
+            result[sid] = metadata(path, sid, False)
+        except (OSError, ImportError, ValueError):
+            pass
+    print(json.dumps(result))`;
+  const forkRecords = new Map();
+  function forkFromThread(t) {
+    const spawn = t?.source?.subAgent?.thread_spawn;
+    if (!t || t.threadSource !== "subagent" && !spawn) return;
+    return {child:true, forked:"forkedFromId" in t ? !!t.forkedFromId : undefined,
+      parent:t.forkedFromId || t.parentThreadId || spawn?.parent_thread_id,
+      at:t.createdAt ? t.createdAt * 1000 : undefined, label:spawn?.agent_path};
   }
   function Runtime(aid, info, historyOnly) {
     var rt = this, sid = aid.slice(3), subs = [], turns = [], sess = { id: sid, title: info.title || sid.slice(0, 8), turns: turns, todo: { items: [] }, ctx: 0, window: 0, updated: info.mtime || 0 };
     rt.tabLightReady = false;
     var agent = rt.agent = { id: aid, name: sess.title, effort: "", access: "rw", model: info.model || "", current: sid, goal: null, archived: false, claude: true, connector: "codex" };
     rt.info = info; rt.sid = sid; rt.label = "Codex";
+    rt.forkOrigin = null;
+    function applyOrigin(meta) {
+      if (!meta?.child) return;
+      info.subagent = true;
+      if (typeof meta.forked !== "boolean") return;
+      forkRecords.set(sid, meta);
+      rt.forkOrigin = meta.forked && childThreadId(meta.parent) ? {
+        parentId:meta.parent, parentLabel:byId[meta.parent]?.title,
+        childId:sid, childLabel:meta.label || sess.title,
+        at:typeof meta.at === "number" ? meta.at : Date.parse(meta.at) || 0
+      } : null;
+    }
     var emit = function (t, d) { subs.slice().forEach(function (f) { try { f(t, d); } catch (e) { console.error(e); } }); };
     rt.on = function (fn) { subs.push(fn); if (subs.length === 1) start(); return function () { subs = subs.filter(function (f) { return f !== fn; }); if (!subs.length) stop(); }; };
     rt.fire = emit;
     var reconnectingWrites = new Set();
-    rt.reconnectLabel = () => reconnectingWrites.size ? "Reconnecting to server" : "";
+    var reconnectingTurn = false;
+    rt.reconnectLabel = () => reconnectingWrites.size || reconnectingTurn ? "Reconnecting to server" : "";
     async function sessionWrite(request) {
       var token = {};
       try {
@@ -568,6 +874,115 @@
     }
     rt.session = function () { return sess; };
     rt.stream = null; rt.tasks = []; rt.queued = null;
+    const children = new Map();
+    let indexRefreshQueued = false;
+    function childTask(id, label, at, indexed = false) {
+      if (!childThreadId(id) || id === sid) return null;
+      let task = children.get(id);
+      if (!task) {
+        task = {kind:"agent", id, desc:label || id, forked:forkRecords.get(id)?.forked, status:"unknown", t0:at || 0};
+        children.set(id, task);
+        rt.tasks.push(task);
+        if (!indexed && !historyOnly && !loadingNow && task.forked === undefined && !indexRefreshQueued) {
+          indexRefreshQueued = true;
+          queueMicrotask(() => {
+            indexRefreshQueued = false;
+            readChildIndex(gen).catch(() => {});
+          });
+        }
+      } else if (label) task.desc = label;
+      return task;
+    }
+    function childState(task, status, at) {
+      if (!task || !status || at < (task.stateAt || 0)) return;
+      task.stateAt = at;
+      task.status = status;
+      task.end = status === "running" ? 0 : at;
+    }
+    function childActivity(item, at, call) {
+      const id = childThreadId(item.agent_thread_id || item.agentThreadId), kind = item.kind;
+      if (!id) return;
+      const task = kind === "interacted" ? children.get(id) : childTask(id, item.agent_path || item.agentPath, kind === "started" ? at : 0);
+      if (!task) return;
+      if (call?.name === "Agent" && typeof call.input.forked === "boolean") task.forked = call.input.forked;
+      if (item.model) task.type = [item.model, item.reasoning_effort || item.reasoningEffort].filter(Boolean).join(" · ");
+      const status = kind === "started" || kind === "interacted" && call?.name === "followup_task" ? "running" :
+        kind === "completed" ? "done" : kind === "interrupted" ? "stopped" : null;
+      childState(task, status, at);
+    }
+    function legacyChildActivity(item, at) {
+      const states = item.agents_states || item.agentsStates || {}, names = item.receiver_agents || item.receiverAgents || [];
+      for (const id of item.receiver_thread_ids || item.receiverThreadIds || []) {
+        const agent = names.find(a => (a.thread_id || a.threadId) === id);
+        const spawning = ["spawn_agent", "spawnAgent"].includes(item.tool) && item.status === "completed";
+        const task = spawning ? childTask(id, agent?.agent_path || agent?.agentPath || agent?.agentNickname, at) : children.get(id);
+        const state = states[id]?.status;
+        childState(task, {pendingInit:"running", pending_init:"running", running:"running", completed:"done", errored:"error", interrupted:"stopped", shutdown:"stopped"}[state], at);
+      }
+    }
+    // The transcript opens at its tail. Use the indexed parent edge to find children
+    // from earlier pages and ask for their latest turn without loading their messages.
+    async function readChildIndex(generation) {
+      if (historyOnly || !childThreadId(sid)) return;
+      const sql = "SELECT t.id,t.agent_path,t.agent_nickname,t.model,t.reasoning_effort,t.created_at_ms,t.rollout_path FROM thread_spawn_edges e JOIN threads t ON t.id=e.child_thread_id WHERE e.parent_thread_id='" + sid + "'";
+      const result = await LOC.exec({cmd:"sqlite3 -readonly -json " + shq(home() + "/.codex/state_5.sqlite") + " " + shq(sql)});
+      if (generation !== gen || result.code) return;
+      const pending = [], indexed = JSON.parse(result.out || "[]");
+      const missing = indexed.filter(row => !forkRecords.has(row.id));
+      if (missing.length) {
+        // Read the tiny native headers together on the file host, including when the daemon is offline.
+        const args = missing.map(row => [row.id, row.rollout_path]);
+        const headers = await LOC.exec({cmd:"python3 -c " + shq(childBoundaryPython) + " headers " + shq(JSON.stringify(args))});
+        if (generation !== gen) return;
+        const metadata = headers.code ? {} : JSON.parse(headers.out || "{}");
+        for (const [id, meta] of Object.entries(metadata)) if (typeof meta.forked === "boolean") forkRecords.set(id, meta);
+        const unresolved = missing.filter(row => !forkRecords.has(row.id));
+        for (let i = 0; i < unresolved.length; i += 32) {
+          const group = unresolved.slice(i, i + 32);
+          const replies = await batchRead(group.map(row => ["thread/read", {threadId:row.id, includeTurns:false}])).catch(() => []);
+          if (generation !== gen) return;
+          replies.forEach((reply, n) => {
+            const meta = forkFromThread(reply?.result?.thread);
+            if (typeof meta?.forked === "boolean") forkRecords.set(group[n].id, meta);
+          });
+        }
+      }
+      for (const row of indexed) {
+        const task = childTask(row.id, row.agent_path || row.agent_nickname, row.created_at_ms, true);
+        if (!task) continue;
+        const forked = forkRecords.get(row.id)?.forked;
+        if (typeof forked === "boolean") task.forked = forked;
+        task.t0 = row.created_at_ms || task.t0;
+        if (row.model) task.type = [row.model, row.reasoning_effort].filter(Boolean).join(" · ");
+        if (task.status === "unknown" || task.status === "running") pending.push(task);
+      }
+      for (const turn of turns) {
+        let changed = false;
+        for (const part of turn.parts || []) {
+          if (part.name !== "Agent") continue;
+          const forked = forkRecords.get(part.input?.childThreadId)?.forked;
+          if (typeof forked === "boolean" && part.input.forked !== forked) { part.input.forked = forked; changed = true; }
+        }
+        if (changed) emit("turn", turn);
+      }
+      if (children.size) emit("tasks");
+      for (let i = 0; i < pending.length; i += 32) {
+        const page = pending.slice(i, i + 32);
+        const initial = page.map(task => task.stateAt || 0);
+        const replies = await batchRead(page.map(task => ["thread/turns/list", {threadId:task.id, limit:1, sortDirection:"desc", itemsView:"notLoaded"}]));
+        if (generation !== gen) return;
+        replies.forEach((reply, index) => {
+          const turn = reply?.result?.data?.[0], status = {inProgress:"running", completed:"done", interrupted:"stopped", failed:"error"}[turn?.status];
+          const at = (turn?.completedAt || turn?.startedAt || 0) * 1000, task = page[index];
+          // Turn timestamps have second precision. A newer journal notification
+          // received during the request takes precedence over the snapshot.
+          if (status && (task.stateAt || 0) === initial[index] && at + 999 >= initial[index]) {
+            childState(task, status, Math.max(at, initial[index]));
+          }
+        });
+        emit("tasks");
+      }
+    }
     var serverQueue = [], queueReadAt = 0, readingQueue = false, deliveredQueueKeys = new Set();
     function syncQueue() {
       if (readingQueue || Date.now() - queueReadAt < 3000 || !/^[a-f0-9-]{36}$/i.test(sid)) return;
@@ -662,10 +1077,10 @@
     ["setEffort", "setModel", "setAccess", "rename", "setGoal", "clearGoal", "clear", "resume", "bang", "detachBash", "stopTask", "wakeUp", "receive", "afterReload"].forEach(function (k) { rt[k] = function () { return false; }; });
     rt.turnOf = function () { return null; };
     rt.historical = function () { return false; };
-    var historyStart = 0, readingHistory = false, inherited = false, parentCursor, firstRawTurn;
-    rt.more = function () { return historyStart > 0 || inherited; };
+    var historyStart = 0, historyFloor = 0, pendingFloorSize = null, readingHistory = false, inherited = false, parentCursor, firstRawTurn;
+    rt.more = function () { return historyStart > historyFloor || inherited; };
     function startOfSegment(page) {
-      if (page.start) return;
+      if (page.start !== historyFloor) return;
       for (var line of page.lines) {
         if (!line.includes('"session_meta"') && !line.includes('"task_started"')) continue;
         var record;
@@ -704,13 +1119,21 @@
       readingHistory = true;
       rt.historyProgress = -1; emit("historyProgress");
       try {
-        if (historyStart) {
+        if (historyStart > historyFloor) {
           var page = await readPage(historyStart);
           if (gen !== generation) return false;
           const segment = new Runtime(aid, Object.assign({}, info), true);
           await segment.readHistory(page.lines, () => gen === generation);
           if (gen !== generation) return false;
           rows = segment.session().turns;
+          for (const older of segment.tasks) {
+            const task = childTask(older.id, null, older.t0, true);
+            if (!task) continue;
+            if (task.desc === task.id) task.desc = older.desc;
+            task.t0 = task.t0 && older.t0 ? Math.min(task.t0, older.t0) : task.t0 || older.t0;
+            if (!task.type) task.type = older.type;
+            if (older.stateAt) childState(task, older.status, older.stateAt);
+          }
           historyStart = page.start;
           startOfSegment(page);
         } else {
@@ -725,6 +1148,8 @@
           rows = older.data.reverse().flatMap(historyTurn);
           parentCursor = older.nextCursor; inherited = !!parentCursor;
         }
+        // A separately loaded page can end exactly where a goal continuation begins.
+        if (turns[0]?.goalContinuation && rows.length) delete rows[rows.length - 1].stats;
         turns.unshift.apply(turns, rows);
         restorePromptOrder();
         emit("prepend");
@@ -739,6 +1164,9 @@
 
     // ---- 读记录 ----
     var offset = 0, pollT = 0, cur = null, byCall = {}, loading = null, running = null;
+    var previousNativeTurn = null, reportedEnd = null;
+    rt.interruptedLabel = () => !busy && reportedEnd?.status === "interrupted" ? "Interrupted" : "";
+
     // 它在想吗（同 Claude Code 转圈那一行的 thinking / still thinking / deep in thought：live.js 的 thinkPhrase 问 rt.thinkSince）：
     //   最后一条是要它回的（你的话、开始一问、工具的结果）、它还没写出东西（推理、回复、工具调用）——这段时间它在推理。用户 2026-10-28：Codex 以前只写 Working
     var pendingPolls = new Map(), compactSince = 0, compactEnd = 0, compactCheck = 0, checkingCompact = false;
@@ -867,7 +1295,7 @@
     }
     function ensureTurn(at) { if (!cur) { cur = { ask: "", parts: [], at: at, cont: true }; turns.push(cur); if (rt.stream) rt.stream.turn = cur; } return cur; }
     // 还在跑的命令（exec_command 先返回了、session ID N）：之后 write_stdin 等它的输出——不另起一格，接在那条命令下面（同 Codex 自己）
-    var sessOf = {}, runAt = 0;
+    var sessOf = {}, cellSources = new Map(), runAt = 0;
     function pollOf(p) {
       var a = {};
       if (p.type === "function_call" && p.name === "write_stdin") { try { a = JSON.parse(p.arguments || "{}") || {}; } catch (e) { return null; } return a.session_id != null ? { sess: +a.session_id, chars: String(a.chars || "") } : null; }
@@ -891,7 +1319,15 @@
       return tgt.turn;
     }
     // 一问做完 / 停下：还挂着「在跑」的工具不再转（后台还在跑的命令，之后再等它的输出照样接上：sessOf 留着）
-    function settle(t) { (t.parts || []).forEach(function (q) { if (q.kind === "tool" && q.status === "running") q.status = "done"; }); }
+    function settle(t, interruptedAt) {
+      for (const part of t.parts || []) {
+        if (part.kind !== "tool" || part.status !== "running") continue;
+        if (interruptedAt != null && part.sess == null) {
+          part.status = "interrupted";
+          part.secs = Math.max(0, (interruptedAt - part.t0) / 1000);
+        } else part.status = "done";
+      }
+    }
     function assistantText(text, phase, at, source, id) {
       text = assistantDisplayText(text);
       if (!text || !text.trim()) return null;
@@ -908,8 +1344,18 @@
       if (!line || line.length < 10) return null;
       var j; try { j = JSON.parse(line); } catch (e) { return null; }
       var p = j.payload || {}, at = ts(j.timestamp);
+      if (reportedEnd && (j.type === "response_item" || j.type === "event_msg" && p.turn_id === reportedEnd.id &&
+          ["task_started", "task_complete", "turn_aborted", "item_started"].includes(p.type))) {
+        // New activity on the same journal supersedes an earlier daemon snapshot.
+        running = reportedEnd.id;
+        if (cur && cur === reportedEnd.row) {
+          delete cur.error;
+          delete cur.stats;
+        }
+        reportedEnd = null;
+      }
       if (j.type === "session_meta") { info.cwd = p.cwd || info.cwd; return null; }
-      if (j.type === "turn_context") { if (p.model) agent.model = p.model; var cs = p.collaboration_mode && p.collaboration_mode.settings; if (p.effort || (cs && cs.reasoning_effort)) agent.effort = effortSel || p.effort || cs.reasoning_effort; return null; }
+      if (j.type === "turn_context") { info.cwd = p.cwd || info.cwd; if (p.model) agent.model = p.model; var cs = p.collaboration_mode && p.collaboration_mode.settings; if (p.effort || (cs && cs.reasoning_effort)) agent.effort = effortSel || p.effort || cs.reasoning_effort; return null; }
       if (j.type === "compacted") { compactSince = 0; compactEnd = at;
         if (cur) {
           cur.beforeCompaction = true;
@@ -934,6 +1380,42 @@
         c.compact.entries = entries.sort((a, b) => (a.order || 0) - (b.order || 0));
         turns.push(c); return c; }
       if (j.type === "event_msg") {
+        if ((p.type === "item_completed" && p.item?.type === "FileChange") || p.type === "patch_apply_end") {
+          const item = p.item || p, changes = recordedChanges(item.changes, info.cwd);
+          if (!cur || !changes.length) return null;
+          const direct = byCall[item.id || p.call_id];
+          const edits = direct?.name === "Edit" ? [direct] :
+            cur.parts.filter(part => part.name === "Edit" && part.status === "running" && !part.recordedPatch);
+          const matches = edits.map(edit => ({edit, files: matchPatchPaths(edit.input, changes)})).filter(m => m.files);
+          if (!matches.length && edits.length === 1 && changes.length === 1 && direct === edits[0]) {
+            matches.push({edit: edits[0], files: [changes[0].destination]});
+          }
+          if (matches.length !== 1) return null;
+          const {edit, files} = matches[0];
+          edit.recordedPatch = true;
+          edit.input.files = files;
+          edit.input.file_path = files[0];
+          return edit.turn;
+        }
+        if (p.type === "item_completed" && p.item?.type === "CollabAgentToolCall") legacyChildActivity(p.item, at);
+        if (p.type === "item_completed" && p.item?.type === "SubAgentActivity") {
+          const item = p.item, call = byCall[item.id];
+          childActivity(item, at, call);
+          if (call?.input?.collaboration) {
+            const child = childThreadId(item.agent_thread_id);
+            if (child) {
+              call.input.childThreadId = child;
+              const forked = forkRecords.get(child)?.forked;
+              if (typeof forked === "boolean") call.input.forked = forked;
+            }
+            if (item.agent_path) call.input.target = item.agent_path;
+            if (item.model) call.input.model = item.model;
+            if (item.reasoning_effort) call.input.effort = item.reasoning_effort;
+            call.input.acknowledged = true;
+            call.status = "done";
+            return call.turn;
+          }
+        }
         if (p.type === "item_completed" && p.item && p.item.type === "AgentMessage") {
           var message = p.item;
           return assistantText((message.content || []).map(function (block) { return block.type === "Text" ? block.text : ""; }).filter(Boolean).join("\n"), message.phase, at, "item", message.id);
@@ -954,7 +1436,18 @@
             return cur;
           }
         }
-        if (p.type === "task_started") { pendingPolls.clear(); compactSince = 0; running = p.turn_id || "?"; runAt = p.started_at ? p.started_at * 1000 : at; if (rt.stream) { rt.stream.t0 = runAt; rt.stream.phaseAt = 0; } lastIn = Math.max(lastIn, at); if (at >= sentAt - 2000) sentAt = 0; return null; } // 排进去的那句开始跑了：不再靠「刚排进去」算在跑（跑完马上停转）
+        if (p.type === "task_started") {
+          reportedEnd = null;
+          previousNativeTurn = cur;
+          if (cur) settle(cur);
+          cur = null;
+          pendingPolls.clear(); compactSince = 0;
+          running = p.turn_id || "?"; runAt = p.started_at ? p.started_at * 1000 : at;
+          if (rt.stream) { rt.stream.t0 = runAt; rt.stream.phaseAt = 0; rt.stream.turn = {parts:[]}; }
+          lastIn = Math.max(lastIn, at);
+          if (at >= sentAt - 2000) sentAt = 0;
+          return null;
+        }
         if (p.type === "task_complete") { if (running && running !== "?" && p.turn_id && p.turn_id !== running) return null; turnEndedAt = Math.max(turnEndedAt, at); assistantText(p.last_agent_message, "final_answer", at, "completion"); if (at >= sentAt) sentAt = 0; running = null; if (cur) { settle(cur); var dsec = p.duration_ms ? p.duration_ms / 1000 : p.completed_at && p.started_at ? p.completed_at - p.started_at : ((cur.last || at) - cur.at) / 1000; cur.stats = { secs: Math.max(1, Math.round(dsec)), verb: "Worked", at: at }; cur.last = at; } return cur; }
         if (p.type === "turn_aborted") { if (running && running !== "?" && p.turn_id && p.turn_id !== running) return null; if (at >= sentAt) sentAt = 0;
           turnEndedAt = Math.max(turnEndedAt, at);
@@ -963,7 +1456,12 @@
           if (stranded.length) {
             stranded.filter(x => !x.err).forEach(x => storeFailure(x, "追加消息尚未写入会话记录，请确认后重试"));
           }
-          running = null; if (cur) { settle(cur); cur.error = "Interrupted by user"; return cur; } return null; }
+          running = null;
+          if (!cur) return null;
+          settle(cur, at);
+          cur.error = "Interrupted by user"; cur.last = at;
+          return cur;
+        }
         if (p.type === "token_count" && p.info) { var u = p.info.last_token_usage || {}; if (u.total_tokens || u.input_tokens) contextUsage = u; if (u.total_tokens || u.input_tokens) sess.ctx = u.total_tokens || ((u.input_tokens || 0) + (u.output_tokens || 0)); if (p.info.model_context_window) sess.window = p.info.model_context_window; return null; }
         if (p.item && /^(contextCompaction|context_compaction)$/i.test(p.item.type)) {
           if (p.type === "item_started") compactSince = p.started_at_ms || at;
@@ -987,8 +1485,25 @@
         return null;
       }
       if (j.type !== "response_item") return null;
+      if (info.subagent && p.type === "agent_message") {
+        const task = /^Message Type: NEW_TASK\r?\nTask name: [^\n]+\r?\nSender: [^\n]+\r?\nPayload:\s*([\s\S]*)$/.exec(textOf(p.content));
+        if (task?.[1].trim() && !/^gAAAA[A-Za-z0-9_=-]{80,}$/.test(task[1].trim())) return newTurn(task[1].trim(), at);
+      }
       if (p.type === "message") {
-        if (p.role === "user") { var u = userOf(p.content); if ((!u.text.trim() && !u.images.length) || synthetic(u.text)) return null; lastIn = Math.max(lastIn, at); return newTurn(u.text, at, u.images); }
+        if (p.role === "user") {
+          var u = userOf(p.content);
+          if (/^\s*<codex_internal_context\b[^>]*\bsource=["']goal["'][^>]*>/.test(u.text)) {
+            // Codex ended a native turn, then continued the same goal without a user prompt.
+            var previous = previousNativeTurn || cur;
+            if (previous) delete previous.stats;
+            cur = null;
+            ensureTurn(runAt || at).goalContinuation = true;
+            return previous;
+          }
+          if ((!u.text.trim() && !u.images.length) || synthetic(u.text)) return null;
+          lastIn = Math.max(lastIn, at);
+          return newTurn(u.text, at, u.images);
+        }
         return p.role === "assistant" ? assistantText(textOf(p.content), p.phase, at, "response", p.id) : null;
       }
       if (p.type === "reasoning") {
@@ -1004,8 +1519,10 @@
         var po = pollOf(p), tg = po && sessOf[po.sess];
         if (po && !po.chars && (p.call_id || p.id)) pendingPolls.set(p.call_id || p.id, at);
         if (tg && (p.call_id || p.id)) { byCall[p.call_id || p.id] = { poll: tg, chars: po.chars }; return null; }
-        var tp = toolPart(p, at), t3 = ensureTurn(at);
+        var tp = toolPart(p, info.cwd), t3 = ensureTurn(at);
         var part = { kind: "tool", name: tp.name, input: tp.input || {}, status: p.type === "web_search_call" ? "done" : "running", id: p.call_id || p.id, t0: at, turn: t3 };
+        if (tp.agentCheck) part.agentCheck = tp.agentCheck;
+        if (part.name === "wait" && cellSources.has(part.input.cell_id)) part.waitTarget = cellSources.get(part.input.cell_id);
         if (p.type === "web_search_call") part.summary = part.name === "web_search" ? "Did 1 search" : "Opened page";
         if (tp.name === "TodoWrite" && tp.input.todos) sess.todo.items = tp.input.todos.map(function (x, i) { return { id: String(i + 1), subject: x.content, status: x.status }; });
         if (part.id) byCall[part.id] = part;
@@ -1018,8 +1535,36 @@
         pendingPolls.delete(p.call_id);
         var pp = byCall[p.call_id];
         if (!pp) return null;
+        // Codex replaces the entire tool response with this receipt on cancellation.
+        // Check the envelope before parsing stdout, which can contain the same words.
+        const aborted = typeof p.output === "string" && /^aborted by user after (\d+(?:\.\d+)?)s$/.exec(p.output);
+        if (aborted) {
+          if (pp.poll) { delete byCall[p.call_id]; return null; }
+          pp.status = "interrupted";
+          pp.secs = Number(aborted[1]);
+          pp.turn.last = at;
+          return pp.turn;
+        }
+        if (pp.name !== "wait") {
+          const first = Array.isArray(p.output) ? p.output[0]?.text : p.output;
+          const cell = typeof first === "string" && /^Script running with cell ID (\S+)/.exec(first);
+          if (cell) {
+            const source = pp.poll || pp, input = source.input || {};
+            const terminal = source.sess ?? input.task_id;
+            // A code cell can launch a shell command and then poll it in the same script.
+            const launches = input.code?.match(/\btools\.exec_command\s*\(/g);
+            const literal = launches?.length === 1 && /\btools\.exec_command\s*\(\s*\{\s*(?:cmd|"cmd"|'cmd')\s*:\s*/.exec(input.code);
+            const shell = literal && jsString(input.code.slice(literal.index + literal[0].length), input.code);
+            const command = input.command || shell || input.code || "";
+            const label = [terminal && "Terminal " + terminal, (!shell && input.description) || command.trim().split(/\s*\n\s*/).slice(0, 2).join(" · ").slice(0, 150)].filter(Boolean).join(" · ");
+            cellSources.set(cell[1], { label: label || source.name, command });
+          }
+        }
         if (pp.poll) { delete byCall[p.call_id]; return more(pp.poll, p.output, at, pp.chars); }
         if (!pp.nativeCommand) result(pp, p.output);
+        if (pp.name === "Agent" && pp.status === "done" && pp.input.childThreadId && !children.has(pp.input.childThreadId)) {
+          childTask(pp.input.childThreadId, pp.input.target, pp.t0);
+        }
         if (pp.status === "running" && pp.sess != null) sessOf[pp.sess] = pp;
         if (pp.turn) pp.turn.last = at;
         return pp.turn;
@@ -1028,7 +1573,7 @@
     }
     // 记录在哪：列表里有；刷新后第一次打开、列表还没扫到的：先扫一遍
     rt.adopt = function (entry) {
-      var changed = info.path !== entry.path, oldEffort = info.reasoningEffort;
+      var changed = "path" in entry && info.path !== entry.path, oldEffort = info.reasoningEffort;
       Object.assign(info, entry);
       if (entry.reasoningEffort && entry.reasoningEffort !== oldEffort) emit("config");
       sess.title = agent.name = info.title;
@@ -1037,7 +1582,7 @@
     };
     async function withPath() {
       if (info.path || info.fresh || (info.listed === false && info.live)) return info.path;
-      await scan(true);
+      if (!info.subagent) await scan(true);
       if (threadId(sid) !== sid) rekey(threadId(sid), true);
       var x = byId[sid];
       if (x) {
@@ -1048,11 +1593,24 @@
       }
       // An existing tab may refer directly to a child outside the task list.
       var reply = await cxRpc("thread/read", {threadId: sid, includeTurns: false}), t = reply.result?.thread;
+      if (!t?.path && childThreadId(sid) && ["noconn", "timeout", "noreply"].includes(reply.error)) {
+        // A clicked activity or restored tab carries the exact UUID. The indexed source
+        // must identify a child; the same display path can occur under another parent.
+        var db = shq(home() + "/.codex/state_5.sqlite");
+        var sql = "SELECT rollout_path AS path, coalesce(nullif(name,''),agent_path) AS name FROM threads "
+          + "WHERE id='" + sid + "' AND json_type(CASE WHEN json_valid(source) THEN source ELSE '{}' END,'$.subagent.thread_spawn')='object'";
+        var lookup = await LOC.exec({cmd:"sqlite3 -readonly -json " + db + " " + shq(sql)});
+        if (!lookup.code) {
+          t = JSON.parse(lookup.out || "[]")[0];
+          if (t) info.subagent = true;
+        }
+      }
       if (!t?.path) throw new Error("找不到 Codex 会话：" + sid);
+      applyOrigin(forkFromThread(t));
       var st = await LOC.stat(t.path).catch(() => null);
       var packed = !st && await LOC.stat(t.path + ".zst").catch(() => null);
       info.path = packed ? t.path + ".zst" : t.path;
-      sess.title = agent.name = t.name || t.preview?.split("\n", 1)[0] || sess.title;
+      sess.title = agent.name = t.name || t.source?.subAgent?.thread_spawn?.agent_path || t.preview?.split("\n", 1)[0] || sess.title;
       return info.path;
     }
     // 跟着读新写进来的：同一时间只有一次在读（两次从同一个位置读，同一段会接上两遍）；重读了，之前没回来的读作废（gen）；
@@ -1065,19 +1623,20 @@
       return { end: end, lines: end > a ? dec(u8.subarray(a, end)).split("\n") : [] };
     }
     async function readPage(end, firstBytes = TAIL) {
+      if (end <= historyFloor) return {start:end, end, lines:[]};
       var cursor = end, suffix = new Uint8Array(0), groups = [], consumed = end;
       do {
-        var start = Math.max(0, cursor - (cursor === end ? firstBytes : TAIL));
+        var start = Math.max(historyFloor, cursor - (cursor === end ? firstBytes : TAIL));
         var block = new Uint8Array(await LOC.read(info.path, { offset: start, max: cursor - start }));
         if (block.length !== cursor - start) throw new Error("Codex 历史记录传输不完整");
         var bytes = new Uint8Array(block.length + suffix.length);
         bytes.set(block); bytes.set(suffix, block.length);
-        var first = start ? bytes.indexOf(10) + 1 : 0;
-        if (!start || first) {
+        var first = start > historyFloor ? bytes.indexOf(10) + 1 : 0;
+        if (start === historyFloor || first) {
           var last = bytes.lastIndexOf(10) + 1;
           if (cursor === end || !groups.length) consumed = start + last;
           var lines = dec(bytes.subarray(first, last)).split("\n");
-          var boundary = start ? lines.findIndex(function (line) {
+          var boundary = start > historyFloor ? lines.findIndex(function (line) {
             if (!line.includes('"task_started"')) return false;
             try { var j = JSON.parse(line); return j.type === "event_msg" && j.payload.type === "task_started"; } catch (_) { return false; }
           }) : 0;
@@ -1090,11 +1649,12 @@
         }
         suffix = first ? bytes.slice(0, first) : bytes;
         cursor = start;
-      } while (cursor);
+      } while (cursor > historyFloor);
     }
     async function openPage(st) {
       var key = LOC.hostKey("cx-history:" + (window.TSU_UID || 0) + ":" + info.path);
       var [meta, cached] = await LOC.cachedHistory(key).catch(() => []);
+      if (cached && cached.start < historyFloor) cached = null;
       if (cached && meta.size === st.size && meta.mtime === st.mtime) return cached;
       var page;
       if (cached && st.size > meta.size && st.size - cached.end <= TAIL && meta.tail) {
@@ -1113,41 +1673,83 @@
       }
       return page;
     }
+    let retryHistoryAt = 0;
+    rt.historyReady = () => loading || load();
     function load() {
       var g = ++gen;
+      retryHistoryAt = 0;
       loadingNow = true;
       rt.historyProgress = -1; emit("historyProgress");
       loading = withPath().then(async function (pth) {
         if (g !== gen) return;
         if (!pth) { rt.tabLightReady = !!(info.fresh || info.live); emit("reset"); emit("status"); return; }
         if (pth.endsWith(".zst")) {
-          var latest = await listTurns(null, 4, "full");
+          historyFloor = 0; pendingFloorSize = null;
+          const [latest, detail] = await Promise.all([listTurns(null, 4, "full"),
+            forkRecords.has(sid) ? null : cxRpc("thread/read", {threadId:sid, includeTurns:false})]);
+          if (g === gen) applyOrigin(forkFromThread(detail?.result?.thread) || forkRecords.get(sid));
           if (g !== gen) return;
-          var rows = latest.data.reverse().flatMap(historyTurn);
+          children.clear(); rt.tasks.length = 0;
+          const recent = latest.data.reverse();
+          for (const turn of recent) for (const item of turn.items) {
+            const at = item.completedAtMs || item.startedAtMs || (turn.startedAt || 0) * 1000;
+            if (item.type === "subAgentActivity") childActivity(item, at);
+            if (item.type === "collabAgentToolCall") legacyChildActivity(item, at);
+          }
+          var rows = recent.flatMap(historyTurn);
+          readChildIndex(g).catch(() => {});
           turns.length = 0;
           turns.push(...rows);
           restorePromptOrder();
           historyStart = 0; parentCursor = latest.nextCursor; inherited = !!parentCursor;
-          offset = 0; cur = null; running = null; liveBusy(); rt.tabLightReady = true;
+          offset = 0; cur = previousNativeTurn = reportedEnd = null; running = null; liveBusy(); rt.tabLightReady = true;
           emit("reset"); emit("status");
           return;
         }
         var st = await LOC.stat(pth);
         if (g !== gen) return;
         if (!st) throw new Error("会话记录不存在");
+        // The first record also identifies children restored directly from a cached path.
+        // Never tail a partly written fork or an unclassified file on a failed first read.
+        pendingFloorSize = st.size; offset = historyFloor = historyStart = st.size; inherited = false;
+        const cacheKey = LOC.hostKey("cx-origin:" + pth);
+        let stamp;
+        try { stamp = JSON.parse(sessionStorage.getItem(cacheKey)); } catch (_) {}
+        let meta = stamp?.size === st.size && stamp.mtime === st.mtime ? stamp.meta : null;
+        if (!meta) {
+          const reply = await LOC.exec({cmd:"python3 -c " + shq(childBoundaryPython) + " bound " + shq(pth) + " " + shq(sid)});
+          if (g !== gen) return;
+          if (reply.code) throw new Error("无法读取 Codex 会话的历史分界");
+          meta = JSON.parse(reply.out);
+          if (meta.start >= 0 && meta.start <= st.size) {
+            try { sessionStorage.setItem(cacheKey, JSON.stringify({size:st.size, mtime:st.mtime, meta})); } catch (_) {}
+          }
+        }
+        applyOrigin(meta);
+        if (Number.isSafeInteger(meta.start) && meta.start >= 0 && meta.start <= st.size) {
+          historyFloor = historyStart = offset = meta.start; pendingFloorSize = null;
+        }
         return openPage(st).then(function (page) {
           if (g !== gen) return;
-          pendingPolls.clear(); compactSince = compactEnd = 0; turns.length = 0; cur = null; byCall = {}; sessOf = {}; running = null; runAt = 0;
+          pendingPolls.clear(); compactSince = compactEnd = 0; turns.length = 0; cur = previousNativeTurn = reportedEnd = null; byCall = {}; sessOf = {}; cellSources.clear(); running = null; runAt = 0;
           historyStart = page.start; inherited = false; parentCursor = undefined; firstRawTurn = null;
           startOfSegment(page);
+          children.clear(); rt.tasks.length = 0;
           page.lines.forEach(feedLine);
+          readChildIndex(g).catch(() => {});
           offset = page.end;
           sess.updated = st.mtime;
           turns.forEach(function (t) { if (t !== cur || !running) settle(t); });
           liveBusy(); rt.tabLightReady = true;
           emit("reset"); emit("status");
         });
-      }).catch(function (e) { if (g !== gen) return; turns.length = 0; if (!info.fresh) turns.push({ note: tr("无法读取会话：" + e.message), at: 0 }); emit("reset"); })
+      }).catch(function (e) {
+        if (g !== gen) return;
+        retryHistoryAt = Date.now() + 10000;
+        turns.length = 0;
+        if (!info.fresh) turns.push({note:tr("无法读取会话：" + e.message), at:0});
+        emit("reset");
+      })
         .then(function () { if (g === gen) { loadingNow = false; if (!readingHistory) { rt.historyProgress = null; emit("historyProgress"); } } });
       return loading;
     }
@@ -1171,13 +1773,16 @@
       if (!quotaRequest && Date.now() - quotaReadAt >= 60000) readAccountQuota();
       syncGoal();
       syncQueue();
-      if (!info.path || info.path.endsWith(".zst") || loadingNow) return;
+      if (loadingNow) return;
+      if (retryHistoryAt) { if (Date.now() >= retryHistoryAt) load(); return; }
+      if (!info.path || info.path.endsWith(".zst")) return;
       if (pollBusy) { pollAgain = true; return; }
       pollBusy = true;
       var g = gen;
       LOC.stat(info.path).then(function (st) {
         if (g !== gen || !st) return;
-        if (st.size < offset) return load(); // 文件变短了（被改写）：重建
+        if (pendingFloorSize !== null) { if (st.size !== pendingFloorSize) return load(); return; }
+        if (st.size < offset || offset < historyFloor) return load(); // 文件变短了（被改写）：重建
         if (st.size <= offset) { liveBusy(); return; } // 没新写的：在不在跑也要重新看（Codex 退出了、一问停在半截，转圈要停）
         return LOC.read(info.path, { offset: offset, max: Math.min(st.size - offset, TAIL) }).then(function (buf) {
           if (g !== gen) return;
@@ -1219,29 +1824,47 @@
       emit("status"); emit("state");
       if (!historyOnly) document.dispatchEvent(new Event("tsu-cx"));
     }
-    // 在跑：这边起的 codex exec 还没退；或者记录里一问开了头还没结束，而且它正开在 Codex 里（守护进程载入着）或者文件一分钟内写过（没开着又停在半截的：Codex 退出了，不一直转）；
-    //   刚排进 Codex 的（codex queue）：它开始写之前的十秒也算
     var statusCheckAt = 0, checkingStatus = false;
+    function setTurnReconnect(v) {
+      if (reconnectingTurn === v) return;
+      reconnectingTurn = v;
+      emit("status"); emit("state");
+    }
     function liveBusy() {
       checkCompact();
       if (rt.stream) { rt.stream.specialStatus = phase(); rt.stream.phaseAt = compactSince || pendingPolls.values().next().value || 0; }
       if (proc && proc.alive()) return;
       var now = Date.now(), recent = now - (sess.updated || 0) < 60000;
       var catalogBusy = info.live?.status === "busy" && info.live.sampledAt > turnEndedAt && now - info.live.sampledAt < 30000;
-      setBusy(catalogBusy || sendingCount > 0 || !!running && (recent || live() && busy) || now - sentAt < 10000);
-      if (!running || recent || checkingStatus || now < statusCheckAt || !live()) return;
-      var turnId = running, seen = sess.updated;
-      checkingStatus = true;
-      statusCheckAt = now + 10000;
-      cxRpc("thread/read", { threadId: sid, includeTurns: false }).then(function (reply) {
-        checkingStatus = false;
-        if (sendingCount || turnId !== running || seen !== sess.updated || proc && proc.alive()) return;
-        var thread = reply && reply.result && reply.result.thread;
-        var active = thread && thread.status && thread.status.type === "active";
-        if (!thread) return;
-        if (!active) running = null;
-        setBusy(!!active);
-      });
+      if (!running || recent || catalogBusy) setTurnReconnect(false);
+      setBusy(catalogBusy || sendingCount > 0 || !!running || now - sentAt < 10000);
+      // A quiet file and a daemon that has unloaded the thread do not end a turn.
+      // Reconcile its own ID. A restart can interrupt it without writing turn_aborted.
+      if (!running || recent || catalogBusy || checkingStatus || now < statusCheckAt) return;
+      var turnId = running, seen = offset, generation = gen;
+      checkingStatus = true; statusCheckAt = now + 10000;
+      const current = () => generation === gen && turnId === running && seen === offset && !sendingCount && !proc?.alive();
+      listTurns(null, 1, "notLoaded").then(function (result) {
+        if (!current()) return;
+        var turn = result.data[0];
+        if (!turn || turn.id !== turnId) return;
+        setTurnReconnect(false);
+        if (turn.status === "inProgress") { setBusy(true); return; }
+        if (!["interrupted", "completed", "failed"].includes(turn.status)) return;
+        var row = ensureTurn(runAt);
+        reportedEnd = {id:turnId, status:turn.status, row};
+        running = null; pendingPolls.clear(); compactSince = 0;
+        turnEndedAt = Math.max(turnEndedAt, now);
+        if (turn.status === "completed" && turn.completedAt) {
+          row.last = turn.completedAt * 1000;
+          row.stats = {secs:Math.max(1, Math.round((turn.durationMs ?? row.last - runAt) / 1000)), verb:"Worked", at:row.last};
+        } else if (turn.status === "interrupted") row.error = "Interrupted · Codex";
+        else if (turn.status === "failed") row.error = turn.error?.message || "Codex turn failed";
+        settle(row, turn.status === "interrupted" ? (turn.completedAt ? turn.completedAt * 1000 : row.last) : null);
+        setBusy(false); emit("turn", row); emit("status");
+      }).catch(function () {
+        if (current()) setTurnReconnect(true);
+      }).finally(function () { checkingStatus = false; });
     }
     var live = function () { var x = byId[sid]; return !!(x && x.live); };
     rt.elsewhere = function () { return live() && !(proc && proc.alive()); };
@@ -1684,7 +2307,19 @@
   if (CON && CON.provide) CON.provide("codex", { newSession: newSession });
   window.TSU_CODEX_USAGE = readAccountQuota;
   window.TSU_CODEX = on() ? API : null;
-  if (CON) CON.watch(function (id, v) { if (id !== "codex") return; window.TSU_CODEX = v ? API : null; if (v) scan(true); else { LIST = []; document.dispatchEvent(new Event("tsu-cx")); } });
-  if (on()) setTimeout(function () { scan(true); }, 1200);
-  setInterval(function () { if (on() && !document.hidden) scan(); }, 10000);
+  async function installSessionTool() {
+    if (!LOC.studioHelper || window.nadosNative?.remote) return;
+    try {
+      const path = await LOC.studioHelper("studio_session.py");
+      const result = await LOC.exec({cmd: "python3 " + shq(path) + " install"});
+      if (result.code) console.warn("studio-session install:", result.err || result.out);
+    } catch (error) { console.warn("studio-session install:", error); }
+  }
+  if (CON) CON.watch(function (id, v) { if (id !== "codex") return; window.TSU_CODEX = v ? API : null; if (v) { installSessionTool(); scan(true); } else { LIST = []; document.dispatchEvent(new Event("tsu-cx")); } });
+  if (on()) setTimeout(function () { installSessionTool(); scan(true); }, 1200);
+  setInterval(function () {
+    if (!on() || document.hidden) return;
+    if (document.hasFocus() || LIST.some(x => x.live?.status === "busy") || Date.now() - lastScan >= 60000) scan();
+  }, 10000);
+  window.addEventListener("focus", function () { if (on()) scan(); });
 })();

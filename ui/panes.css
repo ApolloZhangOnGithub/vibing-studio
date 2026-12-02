@@ -88,7 +88,7 @@ html.termapp .tpane.agentfoot:not(.tl) .term, html.termapp .tpane.agentfoot:not(
 .tpane .term .drow.tsd, .tpane .term .drow.tsd .dhi { background: transparent; } /* 整行选中（live.js 给 tsd）：露出选区那一层 */
 .tpane .term .drow.tsd, .tpane .term .drow.tsd .dnum { color: #000; }
 .tpane .term .ttu-box.tsb { filter: brightness(0); } /* 选中的表格线跟选中文字一样变黑（tsb：不能叫 sel——下面选区那一层的规则会把它们挪到左上角，选区的框跟着从最上面画到最下面，整片变蓝） */
-.tpane .term > .sel { position: absolute; left: 0; top: 0; z-index: -1; pointer-events: none; user-select: none; -webkit-user-select: none; }
+.tpane .term > .sel { position: absolute; width: 1px; height: 1px; left: 0; top: 0; z-index: -1; pointer-events: none; user-select: none; -webkit-user-select: none; }
 .tpane .term > .sel > div { position: absolute; background: #b5d5ff; }
 /* 按着拖选时（live.js 给这一格加 tsel）：盖在对话上的几层不接鼠标，拖到边上自动滚时选区接着往新露出来的字里长 */
 .tpane.tsel .vs-stickyw, .tpane.tsel .vs-sticky, .tpane.tsel .topgap, .tpane.tsel .botgap, .tpane.tsel .jump { pointer-events: none; }
@@ -205,7 +205,8 @@ html.light .about-card { background: rgba(246, 246, 246, 0.97); color: #1d1d1f; 
 .tpane.tl .term .grp.trsw.open:hover::before { background: rgba(0, 0, 0, .085); }
 .tpane .term .grp.uopen .grp.trsw { margin: 0; padding: 0; } /* 嵌在点开的灰块里：外面那层已经伸到两边了 */
 /* 文件路径（同 Claude Code 的 FilePathLink，照 iTerm2 截图取的）：只有一条虚线，和字同色（正文 199 灰），4px 实、3px 空——不是白的，也不再叠一条点线 */
-.tpane .term a[href*="#vs-file:"], .tpane.tl .term a[href*="#vs-file:"] {
+.tpane .term a.vs-codex-child,
+.tpane .term a[href*="#vs-file:"], .tpane.tl .term a[href*="#vs-file:"], .st-doc a[href*="#vs-file:"] {
   /* Keep the rule inside the last terminal row, including at fractional font sizes. */
   -webkit-box-decoration-break: clone;
   box-decoration-break: clone;
@@ -215,7 +216,7 @@ html.light .about-card { background: rgba(246, 246, 246, 0.97); color: #1d1d1f; 
   background-position: left bottom;
   text-decoration: none;
 }
-.tpane .term a[href*="#vs-file:"] span { background: none !important; }
+:is(.tpane .term, .st-doc) a[href*="#vs-file:"] span { background: none !important; text-decoration: none; }
 .tpane.tl .term .grp .gdet::before { background: #ececec; }
 
 /* 真终端（xterm.js）：铺满面板，我们自己的屏幕、输入栏藏起来 */
@@ -348,18 +349,18 @@ html.st-reduced .ts-pml.s-work { animation: none; }
 .tpane .term .cx-imgref { color: #48aaff; }
 .tpane.tl .term .cx-imgref { color: #0063b5; }
 
-.tpane .term .cx-turn a[href^="http"] { color: #80aefa; }
-.tpane.tl .term .cx-turn a[href^="http"] { color: #2050a5; }
+.tpane .term .cx-turn a[href^="http"], .st-doc a[href^="http"]:not(.st-doc-refs a) { color: #80aefa; }
+.tpane.tl .term .cx-turn a[href^="http"], .st-doc.ttu-light a[href^="http"]:not(.st-doc-refs a) { color: #2050a5; }
 /* Local file references also have an HTTPS address when Studio is served over HTTPS. */
 /* TTU places wide characters in separate inline blocks. Paint one rule on the
    link fragment so its cells and ANSI style spans cannot draw extra lines. */
-.tpane .term a:is([href^="https://"], [href^="http://"]):not([href*="#vs-file:"], [href*="#vs-flow:"]) {
+:is(.tpane .term, .st-doc) a:is([href^="https://"], [href^="http://"]):not([href*="#vs-file:"], [href*="#vs-flow:"]) {
   text-decoration: none;
   background: linear-gradient(currentColor, currentColor) left bottom / 100% 1px no-repeat;
   -webkit-box-decoration-break: clone;
   box-decoration-break: clone;
 }
-.tpane .term a:is([href^="https://"], [href^="http://"]):not([href*="#vs-file:"], [href*="#vs-flow:"]) span {
+:is(.tpane .term, .st-doc) a:is([href^="https://"], [href^="http://"]):not([href*="#vs-file:"], [href*="#vs-flow:"]) span {
   background-image: none !important;
   text-decoration: none;
 }
@@ -396,9 +397,11 @@ html.st-reduced .ts-pml.s-work { animation: none; }
 .dsh-stat-detail span:first-child { opacity: .75; }
 .dsh-stat-detail span:last-child { text-align: right; }
 .dsh-stat-detail > div:first-child span { border-bottom: 1px solid color-mix(in srgb,currentColor 20%,transparent); padding-bottom: 3px; margin-bottom: 3px; opacity: 1; }
-.tab .tab-working-dot, .tab .tab-schedule-dot { background: #e6ad19; }
+.tab .tab-working-dot { background: #d77757; } /* Working 的 TUI 基色 */
+.tab .tab-schedule-dot { background: #e6ad19; }
 .tab .tab-reconnect-dot { background: #df4545; }
 .gv-spin.gv-reconnect { color: #df4545; }
+.tab .tmux-idle-dot { background: var(--st-fg, currentColor); opacity: .7; }
 .tab .tab-idle-dot { background: #39a65b; }
 
 .st-tacts button[data-t="text-filter"] svg { width: 15px; flex: none; }
@@ -408,10 +411,9 @@ html.st-reduced .ts-pml.s-work { animation: none; }
 .tpane .dense-latest.running-tail:not(.open) { height: 5lh; }
 .dense-latest-gui:not(.expanded) { max-height: 5lh; overflow: hidden; }
 
-/* Keep the last row by the composer even when collapsed history fits in the viewport. */
+/* Keep transcript rows at their natural height as history grows. */
 .screen.transcript-at-end, .gv-scroll.transcript-at-end { display: flex; flex-direction: column; }
 .screen.transcript-at-end > *, .gv-scroll.transcript-at-end > * { flex-shrink: 0; }
-.screen.transcript-at-end > .page, .gv-scroll.transcript-at-end > .gv-list { margin-top: auto; }
 .gv-scroll.transcript-at-end > .gv-col { width: 100%; }
 
 .cx-footer-choice { pointer-events: auto; appearance: none; font: inherit; color: inherit; padding: 0; border: 0; background: transparent; cursor: pointer; }
@@ -455,3 +457,21 @@ a[href*="#vs-flow:"]:focus:not(:focus-visible) { outline:none }
 .cx-pending .vs-queue-icon, .gv-pq .vs-queue-icon { pointer-events: auto; }
 .gv .gv-bubble.vs-queue-row { padding-inline-start: 2em; }
 .gv-bubble .vs-queue-icon { top: calc(7px + .5lh); }
+
+.agent-footer-tasks .st-todoi { font: inherit; min-height: 0; padding: 0; line-height: inherit; }
+.agent-footer-tasks .st-todoi { align-items: center; cursor: default; }
+[data-footer-choice="#agent-tasks"], [data-footer-choice="#agent-goal"] { cursor: default; }
+
+.tab .tab-compact-dot { background: #b1b9f9; }
+.light .tab .tab-compact-dot { background: #5769f7; }
+.gtabs > .pty-away-tab { display: none !important; }
+.pty-away > .xt { visibility: hidden; }
+.split > .tgroup:has(.pty-away:only-child),
+.split > .tgroup:has(.pty-away:only-child) + .divider,
+.split > .divider:has(+ .tgroup .pty-away:only-child) { display: none; }
+.split > .tgroup:has(.pty-away:only-child) ~ :last-child,
+.split:has(> .tgroup:last-child .pty-away:only-child) > :first-child { flex: 1 !important; }
+
+.ts-it:has(> .ts-origin-pin) { position: relative; }
+.ts-origin-pin { position: absolute; left: 1px; top: 50%; transform: translateY(-50%); display: flex; width: 12px; height: 12px; color: var(--st-dim); pointer-events: none; }
+.ts-origin-pin svg, .ts-origin-pin img { width: 100%; height: 100%; }

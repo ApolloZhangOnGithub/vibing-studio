@@ -4,7 +4,7 @@
 //      没登录（给的是登录页）就照旧直接打开网站，登录流程一点不变；断网就用上次拿到的那一段，照样打开本地界面
 //   2. 本地的 terminal.html 插上那一段，里面 <script src>、<link href> 改成 vibing-ui://ui/…（下面的 SchemeHandler 从本地读），
 //      交给 WKWebView.loadSimulatedRequest：看上去就是网站给的页面（源不变）
-//   界面文件在哪（先有先用）：defaults 里的 uiDir > 编译时记下的仓库 public/（Info.plist 的 VibingUIDir：这台 Mac 上有就用它，改了就生效）> App 里带的一份（Resources/web）
+//   搜索顺序：uiDir 偏好、NADOS_UI_DIR、开发版旁边的 ui/、包内 Resources/web。
 //   关掉：defaults write beer.paimon.terminal localUI -bool NO（就回到从网站加载）
 import Foundation
 import WebKit
@@ -20,7 +20,9 @@ enum LocalUI {
     var cands: [String] = []
     if let s = UserDefaults.standard.string(forKey: "uiDir"), !s.isEmpty { cands.append((s as NSString).expandingTildeInPath) }
     if let s = ProcessInfo.processInfo.environment["NADOS_UI_DIR"], !s.isEmpty { cands.append(s) }
-    if let s = Bundle.main.object(forInfoDictionaryKey: "VibingUIDir") as? String, !s.isEmpty { cands.append(s) }
+    if Bundle.main.object(forInfoDictionaryKey: "VibingSiblingUI") as? Bool == true {
+      cands.append(Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("ui").path)
+    }
     if let r = Bundle.main.resourceURL?.appendingPathComponent("web").path { cands.append(r) }
     for c in cands where fm.fileExists(atPath: (c as NSString).appendingPathComponent("terminal.html")) { return URL(fileURLWithPath: c, isDirectory: true).standardizedFileURL }
     return nil
@@ -36,7 +38,7 @@ enum LocalUI {
   }
   static func localBuild() -> Int { build(of: dir.flatMap { try? Data(contentsOf: $0.appendingPathComponent("version.json")) }) }
 
-  // 只有 App 里带的那一份（别的 Mac 上：没有仓库、没有部署过的本地界面）：联网时用网站上的（总是最新的），断网才用带的这份
+  // 安装包自带的界面和网站版本相同时优先使用网站。
   static var bundledOnly: Bool {
     guard let d = dir, let r = Bundle.main.resourceURL?.appendingPathComponent("web") else { return false }
     return d.standardizedFileURL.path == r.standardizedFileURL.path
@@ -82,7 +84,7 @@ enum LocalUI {
     return out
   }
 
-  private static func inlined(_ html: String, dir d: URL) -> String {
+  static func inlined(_ html: String, dir d: URL) -> String {
     let re = try! NSRegularExpression(pattern: "<script\\b[^>]*\\ssrc=\"(?![a-z][\\w+.-]*:|//)([\\w./-]+\\.js)\"[^>]*>\\s*</script>|<link\\b[^>]*\\shref=\"(?![a-z][\\w+.-]*:|//)([\\w./-]+\\.css)\"[^>]*>", options: [.caseInsensitive])
     let ns = html as NSString
     var out = "", last = 0

@@ -7,15 +7,15 @@
 <p><strong>One native workbench for every coding agent — authentic TUI fidelity inside a modern multi-pane desktop app.</strong></p>
 
 <p>
-  <a href="https://github.com/ApolloZhangOnGithub/vibing-studio/releases/latest"><img src="https://img.shields.io/github/v/release/ApolloZhangOnGithub/vibing-studio?style=flat-square&label=release&color=2563eb" alt="Latest Release" /></a>
   <img src="https://img.shields.io/badge/macOS-14%2B%20Swift%20Native-18181b?style=flat-square" alt="macOS 14+ Swift Native" />
+  <img src="https://img.shields.io/badge/Windows-x64-18181b?style=flat-square" alt="Windows x64" />
   <img src="https://img.shields.io/badge/Linux-AppImage%20%7C%20.deb-18181b?style=flat-square" alt="Linux AppImage and deb" />
   <img src="https://img.shields.io/badge/iOS-17%2B%20Dynamic%20Island-18181b?style=flat-square" alt="iOS 17+ Dynamic Island" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-18181b?style=flat-square" alt="MIT License" /></a>
 </p>
 
 <p>
-  <a href="https://github.com/ApolloZhangOnGithub/vibing-studio/releases/latest"><strong>Download Latest</strong></a> &nbsp;&middot;&nbsp; <a href="#supported-harnesses">Connectors</a> &nbsp;&middot;&nbsp; <a href="#features">Features</a> &nbsp;&middot;&nbsp; <a href="#architecture">Architecture</a> &nbsp;&middot;&nbsp; <a href="#installation">Install</a> &nbsp;&middot;&nbsp; <a href="#building-from-source">Build</a> &nbsp;&middot;&nbsp; <a href="README.zh-CN.md"><strong>简体中文</strong></a>
+  <a href="#desktop-downloads"><strong>Download Latest</strong></a> &nbsp;&middot;&nbsp; <a href="#supported-harnesses">Connectors</a> &nbsp;&middot;&nbsp; <a href="#features">Features</a> &nbsp;&middot;&nbsp; <a href="#architecture">Architecture</a> &nbsp;&middot;&nbsp; <a href="#installation">Install</a> &nbsp;&middot;&nbsp; <a href="#building-from-source">Build</a> &nbsp;&middot;&nbsp; <a href="README.zh-CN.md"><strong>简体中文</strong></a>
 </p>
 
 <img src="docs/assets/hero.png" alt="Vibing Studio split-pane workbench running Claude Code and Codex side by side" width="100%" />
@@ -52,6 +52,8 @@ Vibing Studio automatically detects installed agent CLIs (`claude`, `codex`, `ag
 | **pi** | `~/.pi/agent/sessions` tree-structured JSONL, `pi -p --mode json` | New & continue sessions, automatic active-branch tracking across `/tree` forks, image attachments, `/name`, `/model`, thinking effort | Packages, extensions, skills, and prompt templates inspector |
 
 > An optional **Studio Assistant** can also operate across open agents and workbench layout (`AgentActivity`, `ReadAgent`, `CreateAgent`, `InterruptAgent`, `OpenTab`, `SetLayout`), and remains disabled unless explicitly enabled.
+
+**Message another local conversation.** Enable the Codex connector, or start or resume a Google Antigravity conversation in Studio. Ask “Send the build results to the Release checks conversation in Studio and ask it to reply here.” Use the recipient's actual title. Enabling Codex installs the `vibing-studio-sessions` skill for the current user. Studio gives each managed Antigravity conversation its own messaging tools using the connector's Python 3.9+ interpreter. The recipient sees the message and the sender’s return address in the original conversation.
 
 ---
 
@@ -131,6 +133,7 @@ Right-click any prompt or reply to **bookmark** it or drop an orange **flag** ma
 | :--- | :--- |
 | `app/` | Native macOS app (**Swift 5 + AppKit + WKWebView**): local bridge (`Local.swift`, `ClaudeCode.swift`), native browser & AVKit panes (`WebPanes.swift`), statically linked FreeRDP helper (`RdpPanes.swift`, `Helpers/vs-rdp.c`), Mac-to-Mac H.265 Screen Sharing (`ScreenShare.swift`), Touch ID (`AuthKey.swift`), in-place updater (`AppUpdate.swift`). |
 | `ui/` | Shared workbench UI (`terminal.html`): TUI engine (`live.js`), GUI wrapper (`studio/gui.js`), workspace chrome (`studio/studio.js`, `claudeapp.js`), connectors (`claude.js`, `codex.js`, `ext.js`, `dsh.js`, `pi.js`), Activity Monitor (`trace.js`), Finder (`dash.js`), Favorites (`clips.js`), Remote Desktop (`rdp.js`, `macdesk.js`), and vendored CodeMirror 6 / xterm.js / Mermaid. |
+| `windows/` | Windows x64 installer for the shared Electron desktop app. |
 | `linux/` | Linux desktop app (Electron + `@lydell/node-pty`) implementing the identical `window.nadosNative` v1 bridge, packaging `AppImage` and `.deb` for `x64` and `arm64`. |
 | `ios/` | Universal iPhone & iPad native app (**SwiftUI + WKWebView** + `Widget/VSIslandWidget.swift` Dynamic Island Live Activity). |
 | `server/` | Headless Linux server daemon (`vibing-studio-server`) and self-verifying one-line installer (`install.sh`). |
@@ -143,14 +146,17 @@ Right-click any prompt or reply to **bookmark** it or drop an orange **flag** ma
 
 ### Desktop Downloads
 
-Download the latest release from [**GitHub Releases**](https://github.com/ApolloZhangOnGithub/vibing-studio/releases/latest):
+Open **Releases** on the repository home page and choose the package for your platform.
 
 | Platform | Architecture | Release Asset | Notes |
 | :--- | :--- | :--- | :--- |
 | **macOS 14+** | Apple Silicon (M-series) | `Vibing-Studio-*-macOS-AppleSilicon.zip` | Unzip and drag `Vibing Studio.app` into `/Applications` |
 | **macOS 14+** | Intel (x86_64) | `Vibing-Studio-*-macOS-Intel.zip` | Unzip and drag `Vibing Studio.app` into `/Applications` |
+| **Windows** | x64 | `Vibing-Studio-*-Windows-x64-Setup.exe` | Run the installer for your Windows account. |
 | **Linux** | x86_64 | `Vibing-Studio-*-Linux-amd64.deb` / `x86_64.AppImage` | `sudo apt install ./Vibing-Studio-*.deb` or `chmod +x *.AppImage` |
 | **Linux** | ARM64 | `Vibing-Studio-*-Linux-arm64.deb` / `arm64.AppImage` | AppImage supports automatic self-updates |
+
+Windows includes a local PowerShell terminal and file browser. Install and sign in to each Windows agent CLI you want to use. Workflows that invoke Bash require Git for Windows.
 
 ### First-Run Setup
 
@@ -224,6 +230,14 @@ CONFIG=debug DEV=1 ./tools/build-app.sh
 open "Vibing Studio.app" --args --url http://localhost:8787/terminal.html
 ```
 
+### Windows Desktop App
+
+With Node.js and npm installed, run this from the repository root on Windows or macOS. The build prints the path to the x64 installer.
+
+```sh
+node windows/build.mjs
+```
+
 ### Linux Desktop App (Electron)
 
 ```bash
@@ -274,5 +288,5 @@ python3 tools/e2e/run.py --build fav_ui eco_embed   # Rebuild test app & run spe
 Vibing Studio is released under the [**MIT License**](LICENSE).
 
 <p align="center">
-  <sub><a href="app/README.md">macOS Native Internals</a> &middot; <a href="tools/e2e/README.md">E2E Test Harness</a> &middot; <a href="docs/CHANGELOG.dev.md">Development Changelog</a> &middot; <a href="https://github.com/ApolloZhangOnGithub/vibing-studio/issues">Report an Issue</a></sub>
+  <sub><a href="app/README.md">macOS Native Internals</a> &middot; <a href="tools/e2e/README.md">E2E Test Harness</a> &middot; <a href="docs/CHANGELOG.dev.md">Development Changelog</a> &middot; Report issues from the repository’s Issues tab</sub>
 </p>

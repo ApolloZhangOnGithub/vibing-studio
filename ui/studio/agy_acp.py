@@ -40,7 +40,8 @@ def exchange(marker, request):
                     sys.exit(event["error"])
                 if "result" in event:
                     return event["result"]
-                print(json.dumps(event), flush=True)
+                if not request.get("peer"):
+                    print(json.dumps(event), flush=True)
         sys.exit("agy 连接已关闭，请检查会话记录")
 
 
@@ -115,7 +116,7 @@ async def serve(marker, cwd, transcript, has_background):
         def send(packet):
             proc.stdin.write((json.dumps({"jsonrpc": "2.0", **packet}) + "\n").encode())
 
-        async def rpc(method, params):
+        async def rpc(method, params, submitted=None):
             nonlocal sequence
             sequence += 1
             key = sequence
@@ -123,6 +124,9 @@ async def serve(marker, cwd, transcript, has_background):
             outstanding[key] = future
             try:
                 send({"id": key, "method": method, "params": params})
+                if submitted:
+                    await proc.stdin.drain()
+                    submitted()
                 return await future
             finally:
                 outstanding.pop(key, None)
@@ -153,6 +157,8 @@ async def serve(marker, cwd, transcript, has_background):
                     elif packet.get("method") == "session/update" and loaded:
                         update = packet["params"]["update"]
                         kind = update.get("sessionUpdate")
+                        if current and kind == "tool_call":
+                            emit(current, {"thinking": False, "step": "acp"})
                         if kind in ("tool_call", "tool_call_update"):
                             tool = update.get("toolCallId")
                             if update.get("status") in ("completed", "failed", "cancelled"):
@@ -179,7 +185,10 @@ async def serve(marker, cwd, transcript, has_background):
                     async with serial:
                         if not loaded:
                             await rpc("initialize", {"protocolVersion":1, "clientCapabilities":{}})
-                            resumed = await rpc("session/resume", {"sessionId":sid, "cwd":cwd, "mcpServers":[]})
+                            servers = [{"name": "vibing-studio", "command": sys.executable, "args": [
+                                "-B", str(Path(__file__).resolve().with_name("session_mcp.py")),
+                                "--session", "agy:" + sid], "env": []}]
+                            resumed = await rpc("session/resume", {"sessionId":sid, "cwd":cwd, "mcpServers":servers})
                             config.update({o["id"]: o for o in resumed.get("configOptions", [])})
                             loaded = True
                         if request.get("open"):
@@ -208,13 +217,19 @@ async def serve(marker, cwd, transcript, has_background):
                             emit(writer, {"configured": model})
                         # ACP updates identify the session, not the originating prompt.
                         # During steering the transcript supplies authoritative turn ownership.
-                        current = None if active_prompts else writer
+                        current = None if active_prompts or request.get("peer") else writer
                         if not active_prompts:
                             publish_turn(int(time.time() * 1000))
                         active_prompts.add(writer)
                     try:
-                        await rpc("session/prompt", {"sessionId":sid, "prompt":prompt_parts(request["message"])})
-                        emit(writer, {"result":{"sent":True}})
+                        if request.get("peer"):
+                            # Return after handing plain text to ACP. Its eventual reply is persisted
+                            # in the recipient transcript, independently of the sender connection.
+                            await rpc("session/prompt", {"sessionId":sid, "prompt":[{"type":"text", "text":request["message"]}]},
+                                      submitted=lambda: emit(writer, {"result":{"submitted":True}}))
+                        else:
+                            await rpc("session/prompt", {"sessionId":sid, "prompt":prompt_parts(request["message"])})
+                            emit(writer, {"result":{"sent":True}})
                     finally:
                         active_prompts.discard(writer)
                         if not active_prompts:

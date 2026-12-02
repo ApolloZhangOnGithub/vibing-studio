@@ -3,7 +3,7 @@
 用一个单独的测试 App（`beer.paimon.terminal.rdptest`，假的家目录，本机的网页服务）跑一遍主要功能，看改了以后有没有坏。
 
 ```bash
-python3 tools/e2e/run.py                    # 全部
+python3 tools/e2e/run.py --all              # 显式运行全部
 python3 tools/e2e/run.py rdp_static fav_ui  # 挑几个
 python3 tools/e2e/run.py --build            # 先重编测试 App（改了 app/ 里的原生代码时）
 ```

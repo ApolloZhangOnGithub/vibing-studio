@@ -194,8 +194,8 @@
     var os = /Windows/.test(ua) ? "Windows" : /Android/.test(ua) ? "Android" : /Mac OS X|Macintosh/.test(ua) ? "Mac" : /Linux/.test(ua) ? "Linux" : "";
     return os ? b + "（" + os + "）" : b;
   };
-  // 在那台 Mac 上问「允许」时写的名字：App 里是这台电脑自己的名字（sync.js 认出来记着的「Kezhen 的 MacBook Pro」）
-  var cname = hybrid ? (localStorage.getItem("tsu-device-auto") || (/Linux/.test(ua) ? "Linux" : "Mac")) : isPhone ? "iPhone" : isPad ? "iPad" : brName();
+  // 在那台 Mac 上问「允许」时写的名字：App 里是这台电脑自己的名字（sync.js 认出来记着的「工作室的 MacBook Pro」）
+  var cname = hybrid ? (localStorage.getItem("tsu-device-auto") || (/Windows/.test(ua) ? "Windows" : /Linux/.test(ua) ? "Linux" : "Mac")) : isPhone ? "iPhone" : isPad ? "iPad" : brName();
   var ws = null, up = false, outQ = [], offQ = [], pend = {}, parts = {}, subs = {}, seq = 0, retry = 0, state = "connecting", hostInfo = null;
   root.classList.add("remote-mac");
   if (hybrid) root.classList.add("remote-win");

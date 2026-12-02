@@ -11,6 +11,8 @@ const path = require("path");
 const cp = require("child_process");
 const { StringDecoder } = require("string_decoder");
 const CC = require("./cc");
+const { WINDOWS, nativePath, viewPath } = require("./paths");
+const win = require("./windows");
 
 let ptyLib = null;
 try { ptyLib = require("@lydell/node-pty"); } catch (e) { ptyLib = null; } // 没装上：终端用不了，别的照常
@@ -23,11 +25,11 @@ class BridgeError extends Error {
 }
 
 const COMMANDS = ["local.info", "pty.open", "pty.attach", "pty.list", "pty.gc", "pty.write", "pty.resize", "pty.pause", "pty.resume", "pty.close", "pty.cwd",
-  "exec.start", "exec.kill", "proc.start", "proc.write", "proc.close", "proc.kill", "fs.read", "fs.write", "fs.stat", "fs.glob", "fs.list", "fs.trash", "cc.sessions", "cc.find", "cc.search"];
+  "exec.start", "exec.kill", "proc.start", "proc.write", "proc.close", "proc.kill", "fs.read", "fs.write", "fs.stat", "fs.glob", "fs.list", "fs.trash", "fs.reveal", ...(WINDOWS ? ["fs.create", "fs.mkdir", "fs.rename", "connectors.detect"] : []), "cc.sessions", "cc.find", "cc.search"];
 
 const LINUX = process.platform === "linux";
 const real = (p) => { const s = path.resolve(p); try { return fs.realpathSync(s); } catch (e) { const d = path.dirname(s); return d === s ? s : path.join(real(d), path.basename(s)); } };
-const inside = (p, d) => p === d || p.startsWith(d.endsWith("/") ? d : d + "/");
+const inside = (p, d) => { const rel = path.relative(d, p); return rel !== ".." && !rel.startsWith(".." + path.sep) && !path.isAbsolute(rel); };
 const isDir = (p) => { try { return fs.statSync(p).isDirectory(); } catch (e) { return false; } };
 const int = (v, d) => (typeof v === "number" && isFinite(v) ? Math.trunc(v) : d);
 const which = (exe, PATH) => { for (const d of String(PATH || "").split(":")) { if (!d) continue; const f = path.join(d, exe); try { fs.accessSync(f, fs.constants.X_OK); if (!fs.statSync(f).isDirectory()) return f; } catch (e) { /* 没有 */ } } return null; };
@@ -92,10 +94,12 @@ class Screen {
 
 // ======== 进程在哪个目录、前台是什么程序（/proc；macOS 上开发时退回 lsof / ps）========
 function cwdOf(pid) {
+  if (WINDOWS) return null;
   if (LINUX) { try { return fs.readlinkSync("/proc/" + pid + "/cwd"); } catch (e) { return null; } }
   try { const out = cp.execFileSync("lsof", ["-a", "-p", String(pid), "-d", "cwd", "-Fn"], { encoding: "utf8", timeout: 1500 }); const m = /^n(.*)$/m.exec(out); return m ? m[1] : null; } catch (e) { return null; }
 }
-function fgOf(pid) { // 终端里前台进程组的组长
+function fgOf(pid) {
+  if (WINDOWS) return 0; // 终端里前台进程组的组长
   if (LINUX) {
     try { const st = fs.readFileSync("/proc/" + pid + "/stat", "utf8"), rest = st.slice(st.lastIndexOf(")") + 2).split(" "); const tpgid = +rest[5]; return tpgid > 0 ? tpgid : 0; } catch (e) { return 0; }
   }
@@ -113,14 +117,14 @@ function procLabel(pid) {
 
 // ======== glob：* ? [..] 在一段里，** 跨目录；.git、node_modules 不进（除非模式里写了）；最近改过的在前（同 Claude Code 的 Glob）========
 function glob(pattern, cwd, limit) {
-  const abs = pattern.startsWith("/") ? pattern : path.join(cwd, pattern);
-  const parts = abs.split("/").filter(Boolean);
-  let base = "/";
+  const abs = nativePath(pattern) || path.join(cwd, pattern);
+  let base = path.parse(abs).root;
+  const parts = abs.slice(base.length).split(path.sep).filter(Boolean);
   while (parts.length && !/[*?[]/.test(parts[0])) base = path.join(base, parts.shift());
   if (!parts.length) return fs.existsSync(base) ? [base] : [];
   base = real(base);
   const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
-  let re = "^" + escRe(base === "/" ? "" : base);
+  let re = "^" + escRe(viewPath(base).replace(/\/$/, ""));
   parts.forEach((seg, i) => {
     if (seg === "**") { re += i === parts.length - 1 ? "(?:/.*)?" : "(?:/[^/]+)*"; return; }
     re += "/";
@@ -130,7 +134,7 @@ function glob(pattern, cwd, limit) {
       if (ch === "*") re += "[^/]*"; else if (ch === "?") re += "[^/]"; else if (ch === "[") { re += "["; cls = true; } else re += escRe(ch);
     }
   });
-  const rx = new RegExp(re + "$"), skipGit = !pattern.includes(".git"), skipNM = !pattern.includes("node_modules");
+  const rx = new RegExp(re + "$", WINDOWS ? "i" : ""), skipGit = !pattern.includes(".git"), skipNM = !pattern.includes("node_modules");
   const out = [];
   let seen = 0;
   const stack = [base];
@@ -141,8 +145,8 @@ function glob(pattern, cwd, limit) {
     for (const e of ents) {
       seen++;
       if ((skipGit && e.name === ".git") || (skipNM && e.name === "node_modules")) continue;
-      const p = dir === "/" ? "/" + e.name : dir + "/" + e.name;
-      if (rx.test(p)) { let t = 0; try { t = fs.statSync(p).mtimeMs; } catch (x) { /* 没了 */ } out.push([p, t]); }
+      const p = path.join(dir, e.name);
+      if (rx.test(viewPath(p))) { let t = 0; try { t = fs.statSync(p).mtimeMs; } catch (x) { /* 没了 */ } out.push([p, t]); }
       if (e.isDirectory()) stack.push(p);
     }
   }
@@ -156,15 +160,16 @@ class Local {
     const ui = os.userInfo();
     this.home = os.homedir();
     this.user = ui.username;
-    this.shell = process.env.SHELL || ui.shell || "/bin/bash";
-    if (!fs.existsSync(this.shell)) this.shell = fs.existsSync("/bin/bash") ? "/bin/bash" : "/bin/sh";
+    this.shell = WINDOWS ? win.powershell(process.env.PATH) : (process.env.SHELL || ui.shell || "/bin/bash");
+    if (!WINDOWS && !fs.existsSync(this.shell)) this.shell = fs.existsSync("/bin/bash") ? "/bin/bash" : "/bin/sh";
     this.binDir = (opts && opts.binDir) || path.join(__dirname, "..", "bin");
     this.tmp = real(os.tmpdir());
     this.version = (opts && opts.version) || "0";
-    this.loginPath = withCommonDirs(process.env.PATH || "/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin");
+    this.loginPath = WINDOWS ? win.commandPath() : withCommonDirs(process.env.PATH || "/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin");
     this.ptys = new Map(); this.screens = new Map(); this.pending = new Map();
     this.jobs = new Map(); this.procs = new Map(); this.execPend = new Map();
     this.cc = new CC.Index();
+    if (WINDOWS) { this.bash = win.gitBash(this.loginPath); return; }
     // 你的登录 shell 里的 PATH（nvm、~/.local/bin……）：agent 的命令、长着跑的程序用它
     const p = cp.spawn(this.shell, ["-l", "-c", "printf '\\036%s' \"$PATH\""], { stdio: ["ignore", "pipe", "ignore"] });
     let out = "";
@@ -179,7 +184,7 @@ class Local {
     a = a || {};
     switch (cmd) {
       case "local.info":
-        return { home: this.home, user: this.user, shell: this.shell, tmp: this.tmp, host: os.hostname(), os: osName(), platform: process.platform, caps: ["pty.argv"], path: this.loginPath };
+        return { home: viewPath(this.home), user: this.user, shell: viewPath(this.shell), tmp: viewPath(this.tmp), host: os.hostname(), os: osName(), platform: process.platform, caps: ["pty.argv"], path: this.loginPath };
       case "pty.open": return this.ptyOpen(a);
       case "pty.attach": {
         const id = this.idArg(a), p = this.ptys.get(id);
@@ -204,7 +209,7 @@ class Local {
       case "pty.cwd": {
         const p = this.ptys.get(this.idArg(a));
         if (!p) return null;
-        const out = { cwd: cwdOf(p.term.pid) }, fg = fgOf(p.term.pid);
+        const out = { cwd: WINDOWS ? p.cwd : cwdOf(p.term.pid) }, fg = fgOf(p.term.pid);
         if (fg > 0 && fg !== p.term.pid) out.fg = { pid: fg, name: procLabel(fg), cwd: cwdOf(fg) };
         return out;
       }
@@ -215,6 +220,9 @@ class Local {
       case "proc.close": { const pr = this.procs.get(this.idArg(a)); if (pr) try { pr.child.stdin.end(); } catch (e) { /* 已经关了 */ } return null; }
       case "proc.kill": { const pr = this.procs.get(this.idArg(a)); if (pr) pr.kill(); return null; }
       case "fs.list": {
+        if (WINDOWS && a.path === "/") {
+          return Array.from("abcdefghijklmnopqrstuvwxyz").filter(d => isDir(d + ":/")).map(name => ({ name, dir: true, size: 0, mtime: 0, hidden: false, package: false, link: false }));
+        }
         const p = this.pathArg(a);
         let names;
         try { names = fs.readdirSync(p); } catch (e) { throw BridgeError.failed("Can't list " + p); }
@@ -254,6 +262,7 @@ class Local {
         return { bytes: d.length };
       }
       case "fs.stat": {
+        if (WINDOWS && a.path === "/") return { type: "dir", size: 0, mtime: 0, mode: 0 };
         const p = this.pathArg(a);
         let st;
         try { st = fs.statSync(p); } catch (e) { return null; }
@@ -262,7 +271,23 @@ class Local {
       case "fs.glob": {
         if (typeof a.pattern !== "string" || !a.pattern) throw BridgeError.args("fs.glob { pattern, cwd }");
         const acc = this.accessArgs(a), cwd = this.dirOr(a.cwd, acc.workdir), ex = this.extraArg(a);
-        return glob(a.pattern, cwd, int(a.limit, 500)).filter((p) => this.allowed(p, false, acc.access, acc.workdir, ex));
+        return glob(a.pattern, cwd, int(a.limit, 500)).filter((p) => this.allowed(p, false, acc.access, acc.workdir, ex)).map(viewPath);
+      }
+      case "connectors.detect": return win.detect(this.loginPath, this.bash);
+      case "fs.rename": return win.rename(this.pathArg({path:a.from}), this.pathArg(a), this.loginPath);
+      case "fs.create": {
+        const target = this.pathArg(a);
+        await fs.promises.mkdir(path.dirname(target), {recursive:true});
+        const file = await fs.promises.open(target, "wx");
+        await file.close();
+        return {ok:true};
+      }
+      case "fs.mkdir": await fs.promises.mkdir(this.pathArg(a), {recursive:true}); return {ok:true};
+      case "fs.reveal": {
+        const file = this.pathArg(a);
+        if (!fs.existsSync(file)) throw BridgeError.failed("No such file: " + a.path);
+        require("electron").shell.showItemInFolder(file);
+        return { ok: true };
       }
       case "fs.trash": { // 移到废纸篓（同访达的「移到废纸篓」）：Linux 是 freedesktop 的回收站（~/.local/share/Trash）
         const p = this.pathArg(a);
@@ -281,21 +306,24 @@ class Local {
   ptyOpen(a) {
     if (!ptyLib) throw BridgeError.failed("terminal support (node-pty) is not available");
     const id = this.idArg(a), cwd = this.dirOr(a.cwd, this.home);
-    const env = Object.assign({}, process.env);
+    const env = WINDOWS ? win.env(this.loginPath) : Object.assign({}, process.env);
     for (const k of Object.keys(env)) if (/^(ELECTRON_|CHROME_|GOOGLE_API_KEY|ORIGINAL_XDG_)/.test(k)) delete env[k];
     Object.assign(env, { TERM: "xterm-256color", COLORTERM: "truecolor", TERM_PROGRAM: "PaimonTerminal", TERM_PROGRAM_VERSION: this.version, TCB: "1",
-      PATH: this.binDir + ":" + (env.PATH || "/usr/local/bin:/usr/bin:/bin"), HOME: this.home, USER: this.user, SHELL: this.shell });
+      PATH: WINDOWS ? this.loginPath : this.binDir + ":" + (env.PATH || "/usr/local/bin:/usr/bin:/bin"), HOME: this.home, USER: this.user, SHELL: this.shell });
     if (!env.LANG) env.LANG = lang();
     // 登录 shell（同 Terminal、iTerm、GNOME 终端的「以登录 shell 运行」）；argv：直接跑这个程序（tmux 的终端）
-    let file = this.shell, args = ["-l"];
+    let file = this.shell, args = WINDOWS ? ["-NoLogo"] : ["-l"];
     if (Array.isArray(a.argv) && a.argv.length && a.argv[0]) {
+      if (WINDOWS) [file, ...args] = win.launch(a.argv, this.loginPath, this.bash);
+      else {
       file = String(a.argv[0]);
       if (!file.includes("/")) file = which(file, this.loginPath + ":" + (env.PATH || "")) || "";
       if (!file) throw BridgeError.failed("找不到程序：" + a.argv[0]);
       args = a.argv.slice(1).map(String);
+      }
     }
     const term = ptyLib.spawn(file, args, { name: "xterm-256color", cols: Math.max(2, int(a.cols, 80)), rows: Math.max(1, int(a.rows, 24)), cwd: cwd, env: env });
-    const P = { term: term, paused: false };
+    const P = { term: term, paused: false, cwd: viewPath(cwd) };
     this.ptys.set(id, P);
     this.screens.set(id, new Screen());
     term.onData((d) => this.queue(id, Buffer.from(d, "utf8")));
@@ -306,7 +334,7 @@ class Local {
     });
     return { id: id, pid: term.pid };
   }
-  ptyKill(p) { try { process.kill(-p.term.pid, "SIGHUP"); } catch (e) { /* 组没了 */ } try { p.term.kill("SIGHUP"); } catch (e) { /* 已经退了 */ } }
+  ptyKill(p) { if (WINDOWS) { try { p.term.kill(); } catch {} return; } try { process.kill(-p.term.pid, "SIGHUP"); } catch (e) { /* 组没了 */ } try { p.term.kill("SIGHUP"); } catch (e) { /* 已经退了 */ } }
   queue(id, d) { // 攒 8ms 一起推
     const q = this.pending.get(id);
     if (q) { q.push(d); return; }
@@ -331,28 +359,36 @@ class Local {
     // Linux：App 带的几个命令（open 替 macOS 的 open，界面「在文件管理器中显示」靠它）排在最前面——Debian 系的 /bin/open 是 openvt
     const env = { HOME: this.home, USER: this.user, LOGNAME: this.user, SHELL: this.shell, PATH: (LINUX ? this.binDir + ":" : "") + this.loginPath, TMPDIR: this.tmp + "/", LANG: process.env.LANG || lang(), TERM: "dumb", NO_COLOR: "1", PAGER: "cat", GIT_PAGER: "cat" };
     for (const k of ["SSH_AUTH_SOCK", "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"]) if (process.env[k]) env[k] = process.env[k];
-    return env;
+    return WINDOWS ? Object.assign(win.env(this.loginPath), env) : env;
   }
   execStart(a) {
     const id = this.idArg(a);
     if (typeof a.cmd !== "string") throw BridgeError.args("exec.start { id, cmd, cwd?, access?, workdir? }");
     const access = a.access || "user", workdir = this.dirOr(a.workdir, this.home), cwd = this.dirOr(a.cwd, workdir);
     // 退出时从第 3 号描述符报最后在哪个目录（命令里 cd 过，下一条接着在那里）
-    const zsh = which("zsh", this.loginPath);
-    let argv = zsh ? [zsh, "-f", "-c", "trap 'builtin print -rn -- \"$PWD\" >&3 2>/dev/null' EXIT\n" + a.cmd]
-      : ["/bin/bash", "--noprofile", "--norc", "-c", "trap 'builtin printf %s \"$PWD\" >&3 2>/dev/null' EXIT\n" + a.cmd];
-    if (access === "none" || access === "read") { const bw = which("bwrap", this.loginPath); if (bw) argv = [bw].concat(this.bwrapArgs(access, workdir, this.extraArg(a)), argv); }
-    const child = cp.spawn(argv[0], argv.slice(1), { cwd: cwd, env: this.execEnv(), stdio: ["ignore", "pipe", "pipe", "pipe"], detached: true });
-    let code = null, open = 3, dir = "";
-    const done = () => { if (open > 0 || code === null) return; this.flushExec(id); this.jobs.delete(id); this.out("exec.exit", { id: id, code: code, cwd: dir.startsWith("/") ? dir : null }); };
+    let argv, stdio = ["ignore", "pipe", "pipe"];
+    if (WINDOWS) {
+      if (access === "none" || access === "read") throw BridgeError.permission("Restricted shell execution is unavailable on Windows.");
+      argv = this.bash ? [this.bash, "--noprofile", "--norc", "-c", a.cmd]
+        : [this.shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n" + a.cmd + "\nif (!$?) { if ($LASTEXITCODE) { exit $LASTEXITCODE }; exit 1 }"];
+    } else {
+      const zsh = which("zsh", this.loginPath);
+      argv = zsh ? [zsh, "-f", "-c", "trap 'builtin print -rn -- \"$PWD\" >&3 2>/dev/null' EXIT\n" + a.cmd]
+        : ["/bin/bash", "--noprofile", "--norc", "-c", "trap 'builtin printf %s \"$PWD\" >&3 2>/dev/null' EXIT\n" + a.cmd];
+      if (access === "none" || access === "read") { const bw = which("bwrap", this.loginPath); if (bw) argv = [bw].concat(this.bwrapArgs(access, workdir, this.extraArg(a)), argv); }
+      stdio.push("pipe");
+    }
+    const child = cp.spawn(argv[0], argv.slice(1), { cwd, env: this.execEnv(), stdio, detached: !WINDOWS, windowsHide: true });
+    let code = null, open = stdio.length - 1, dir = "";
+    const done = () => { if (open > 0 || code === null || !this.jobs.has(id)) return; this.flushExec(id); this.jobs.delete(id); this.out("exec.exit", { id, code, cwd: dir.startsWith("/") ? dir : null }); };
     const dec = { o: new StringDecoder("utf8"), e: new StringDecoder("utf8") };
     child.stdout.on("data", (d) => this.queueExec(id, dec.o.write(d), false));
     child.stderr.on("data", (d) => this.queueExec(id, dec.e.write(d), true));
-    child.stdio[3].on("data", (d) => { dir += d.toString("utf8"); });
-    [child.stdout, child.stderr, child.stdio[3]].forEach((s, i) => s.on("close", () => { if (i < 2) { const r = (i ? dec.e : dec.o).end(); if (r) this.queueExec(id, r, i === 1); } open--; done(); }));
+    if (child.stdio[3]) child.stdio[3].on("data", (d) => { dir += d.toString("utf8"); });
+    child.stdio.slice(1).forEach((s, i) => s.on("close", () => { if (i < 2) { const r = (i ? dec.e : dec.o).end(); if (r) this.queueExec(id, r, i === 1); } open--; done(); }));
     child.on("error", (e) => { this.queueExec(id, String(e.message) + "\n", true); if (code === null) { code = 127; } open = 0; done(); });
     child.on("exit", (c, sig) => { code = sig ? 128 + (require("os").constants.signals[sig] || 0) : c; done(); });
-    this.jobs.set(id, { kill: () => { try { process.kill(-child.pid, "SIGTERM"); } catch (e) { /* 没了 */ } setTimeout(() => { try { process.kill(-child.pid, "SIGKILL"); } catch (e) { /* 没了 */ } }, 2000); } });
+    this.jobs.set(id, { kill: () => { if (WINDOWS) return win.kill(child); try { process.kill(-child.pid, "SIGTERM"); } catch (e) { /* 没了 */ } setTimeout(() => { try { process.kill(-child.pid, "SIGKILL"); } catch (e) { /* 没了 */ } }, 2000); } });
     return { id: id };
   }
   // bubblewrap（Linux 上的沙盒，同 macOS 的 Seatbelt 那套档位）：read——哪都能读、只能写工作目录和临时目录；none——家目录只能读写工作目录
@@ -384,11 +420,12 @@ class Local {
     const env = this.execEnv();
     env.TERM = "xterm-256color"; delete env.NO_COLOR; delete env.PAGER; delete env.GIT_PAGER;
     Object.assign(env, a.env && typeof a.env === "object" ? a.env : {});
-    let exe = String(a.argv[0]);
-    if (!exe.includes("/")) exe = which(exe, env.PATH) || exe;
-    const child = cp.spawn(exe, a.argv.slice(1).map(String), { cwd: this.dirOr(a.cwd, this.home), env: env, stdio: ["pipe", "pipe", "pipe"], detached: true });
+    let argv = a.argv.map(String);
+    if (WINDOWS) argv = win.launch(argv, env.PATH, this.bash);
+    else if (!argv[0].includes("/")) argv[0] = which(argv[0], env.PATH) || argv[0];
+    const child = cp.spawn(argv[0], argv.slice(1), { cwd: this.dirOr(a.cwd, this.home), env: env, stdio: ["pipe", "pipe", "pipe"], detached: !WINDOWS, windowsHide: true });
     let code = null, open = 2;
-    const done = () => { if (open > 0 || code === null) return; this.procs.delete(id); this.out("proc.exit", { id: id, code: code }); };
+    const done = () => { if (open > 0 || code === null) return; if (!this.procs.delete(id)) return; this.out("proc.exit", { id: id, code: code }); };
     const dec = { o: new StringDecoder("utf8"), e: new StringDecoder("utf8") };
     child.stdout.on("data", (d) => { const s = dec.o.write(d); if (s) this.out("proc.data", { id: id, o: s }); });
     child.stderr.on("data", (d) => { const s = dec.e.write(d); if (s) this.out("proc.data", { id: id, e: s }); });
@@ -396,16 +433,17 @@ class Local {
     child.stdin.on("error", () => { /* 程序先退了：写不进去就算了 */ });
     child.on("error", (e) => { this.out("proc.data", { id: id, e: "spawn " + a.argv[0] + ": " + e.message + "\n" }); if (code === null) code = 127; open = 0; done(); });
     child.on("exit", (c, sig) => { code = sig ? 128 + (os.constants.signals[sig] || 0) : c; done(); });
-    this.procs.set(id, { child: child, kill: () => { try { process.kill(-child.pid, "SIGTERM"); } catch (e) { /* 没了 */ } setTimeout(() => { try { process.kill(-child.pid, "SIGKILL"); } catch (e) { /* 没了 */ } }, 3000); } });
+    this.procs.set(id, { child: child, kill: () => { if (WINDOWS) return win.kill(child); try { process.kill(-child.pid, "SIGTERM"); } catch (e) { /* 没了 */ } setTimeout(() => { try { process.kill(-child.pid, "SIGKILL"); } catch (e) { /* 没了 */ } }, 3000); } });
     return { id: id, pid: child.pid || 0 };
   }
 
   // ---- 档位 ----
-  extraArg(a) { return (Array.isArray(a.extra) ? a.extra : []).map((p) => path.resolve(String(p))).filter((p) => inside(p, this.home + "/.paimon") && !p.includes("/../")); }
+  extraArg(a) { return (Array.isArray(a.extra) ? a.extra : []).map(nativePath).filter((p) => p && inside(p, path.join(this.home, ".paimon")) && !p.includes("/../")); }
   accessArgs(a) { return { access: a.access || "user", workdir: this.dirOr(a.workdir, this.home) }; }
   allowed(p, write, access, workdir, extra) {
     if (access === "user" || access === "rw") return true;
     const r = real(p), w = real(workdir), scratch = [w, this.tmp, "/tmp", this.home + "/.cache", this.home + "/.npm"].concat(extra || []);
+    if (WINDOWS) return (!write && access === "read") || [w, this.tmp].concat(extra || []).some(d => inside(r, d));
     if (write) return scratch.some((d) => inside(r, d)) || r === "/dev/null";
     if (access === "read") return true;
     return scratch.some((d) => inside(r, d)) || !(inside(r, "/home") || inside(r, "/media") || inside(r, "/mnt") || inside(r, "/Users") || inside(r, "/Volumes")); // none：你的文件只有工作目录能读
@@ -413,8 +451,8 @@ class Local {
 
   // ---- 小工具 ----
   idArg(a) { const s = a.id; if (typeof s !== "string" || !/^[A-Za-z0-9_-]{1,40}$/.test(s)) throw BridgeError.args("missing id"); return s; }
-  pathArg(a) { const s = a.path; if (typeof s !== "string" || !s.startsWith("/")) throw BridgeError.args("path must be absolute"); return path.normalize(s); }
-  dirOr(s, d) { return typeof s === "string" && s.startsWith("/") && isDir(s) ? s : d; }
+  pathArg(a) { const p = nativePath(a.path); if (!p) throw BridgeError.args("path must be absolute"); return p; }
+  dirOr(s, d) { const p = nativePath(s); return p && isDir(p) ? p : d; }
 
   dispose() {
     for (const p of this.ptys.values()) this.ptyKill(p);

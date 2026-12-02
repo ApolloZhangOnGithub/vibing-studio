@@ -131,11 +131,17 @@
   }
 
   // ---- 一次工具调用：一句话说它做了什么（同 Claude App：有 description 就用它）----
+  function scriptTitle(input, highlighted) {
+    const caption = clip(input.description || input.code, 90);
+    return "JavaScript · " + (highlighted ? codeHtml(caption, "javascript") : caption);
+  }
   function title(p) {
-    if (p.agyAction === "update_steps" && p.taskHeading) return p.taskHeading;
+    if ((p.agyAction === "update_steps" || p.agyAction === "invoke_subagent") && p.taskHeading) return p.taskHeading;
     var a = p.input || {}, n = p.name;
+    if (p.agentCheck) return p.agentCheck === "wait" ? (EN() ? "Wait" : "等待") : (EN() ? "List" : "列出");
+    if (a.collaboration) return [n === "Agent" ? "Spawn" : n === "followup_task" ? "Follow up" : n === "send_message" ? "Send message" : n, a.target].filter(Boolean).join(" ");
     if (n === "Bash") return a.description ? clip(a.description, 90) : "运行 " + clip(a.command, 70);
-    if (n === "Code" && a.language === "javascript") return "JavaScript · " + clip(a.description || a.code, 90);
+    if (n === "Code" && a.language === "javascript") return scriptTitle(a, false);
     if (n === "Read") return "读取 " + base(a.file_path);
     if (n === "Edit" || n === "MultiEdit") return "编辑 " + base(a.file_path);
     if (n === "Write") return "写入 " + base(a.file_path);
@@ -162,8 +168,31 @@
     if (mc) return clip(window.TSU_TERM?.mcpActionTitle(p) || (mc[1] + " · " + mc[2]), 90);
     return n;
   }
+  function titleHtml(p, sourceVisible) {
+    if (p.name === "Code" && p.input?.language === "javascript") {
+      return sourceVisible ? "JavaScript" : scriptTitle(p.input, true);
+    }
+    return esc(title(p));
+  }
   var isErr = function (p) { return p.status === "error"; };
   var running = function (p) { return p.status === "running" || p.status === "background"; };
+  function agentActivity(p) {
+    if (p.agentCheck) return "check";
+    return p.name === "Agent" && p.input?.collaboration ? "spawn" : "";
+  }
+  function childLink(input) {
+    const label = esc(input.target || input.childThreadId || (EN() ? "Subagent" : "子 Agent"));
+    return input.childThreadId ? '<a href="#vs-codex-child:' + esc(input.childThreadId) + '" data-codex-child="' + esc(input.childThreadId) + '">' + label + '</a>' : label;
+  }
+  function checkSummary(p, withOutput) {
+    const wait = p.agentCheck === "wait";
+    const result = isErr(p) && withOutput && p.detail?.length ? (EN() ? "Failed" : "调用失败") :
+      running(p) ? (wait ? (EN() ? "Waiting…" : "等待中") : (EN() ? "Listing…" : "正在列出")) :
+      p.error || p.summary || (isErr(p) ? (EN() ? "Failed" : "调用失败") : (EN() ? "No result recorded" : "未记录结果"));
+    const filter = !wait && p.input?.path_prefix;
+    const limit = wait && Number.isFinite(p.input?.timeout_ms) ? (EN() ? p.input.timeout_ms / 1000 + "s limit" : "超时 " + p.input.timeout_ms / 1000 + " 秒") : "";
+    return [result, filter, limit].filter(Boolean).join(" · ");
+  }
   function diffHtml(d) {
     return d.slice(0, 2000).map(function (x) { return x.t === "…" ? '<div class="gv-dl gv-dgap">⋯</div>' : '<div class="gv-dl' + (x.t === "+" ? " add" : x.t === "-" ? " del" : "") + '"><span class="gv-dn">' + (x.n || "") + "</span>" + esc((x.t === " " ? " " : x.t) + " " + x.l) + "</div>"; }).join("");
   }
@@ -172,7 +201,7 @@
   var vmv = function (k, view) { return window.TSU_TERM && TSU_TERM.viewMode ? TSU_TERM.viewMode(k, view) : (A.cfg || {})[k]; };
   // short：true = 预览（前 5 行）；"card" = 卡片（前 40 行，「… 另外 N 行」点开看全）；"all" = 全部（最后「收起」）；false / 不给 = 老样子（前 400 行，别处的快速查看用）
   //   k：这一条的键（「… 另外 N 行」点了记在 open[k + ":all"]）
-  function detail(p, short, rtx, view, k) { // view：拆出来的一格自己的筛选（没有就按设置）
+  function detail(p, short, rtx, view, k, grouped) { // view：拆出来的一格自己的筛选（没有就按设置）
     var lvl = short === true ? "peek" : short === "card" || short === "all" ? short : "old";
     var a = p.input || {}, out = "", lines = p.detail || [], n = { peek: 5, card: 40, all: 20000, old: 400 }[lvl];
     short = lvl === "peek";
@@ -181,6 +210,31 @@
       if (len <= n || lvl === "old" || lvl === "all") return "";
       return k ? '<button type="button" class="gv-more gv-morebtn" data-more="' + esc(k) + '">… 另外 ' + (len - n) + " 行</button>" : '<div class="gv-more">… 另外 ' + (len - n) + " 行</div>";
     };
+    if (p.status === "interrupted" && p.name !== "Bash" && !(p.name === "Code" && a.language === "javascript")) {
+      const params = typeof a === "string" ? a : Object.keys(a).length ? JSON.stringify(a, null, 2) : "";
+      const args = params.split("\n");
+      if (params) out += '<pre class="gv-cmd">' + esc(args.slice(0, n).join("\n")) + '</pre>' + more(args.length);
+      if (lines.length) out += '<pre class="gv-out">' + esc(lines.slice(0, n).join("\n")) + '</pre>' + more(lines.length);
+      return out;
+    }
+    if (a.collaboration) {
+      const body = a.message || a.summary || (a.protectedMessage && !short ? (EN() ? "Message encrypted in Codex history" : "Codex 历史仅保存了加密正文") : "");
+      const status = isErr(p) ? p.error || (EN() ? "Failed" : "调用失败") :
+        a.acknowledged ? ({Agent: EN() ? "Started" : "已启动", followup_task: EN() ? "Submitted" : "已提交", send_message: EN() ? "Sent" : "已发送", "Agent completed": EN() ? "Completed" : "已结束"}[p.name]) :
+        running(p) ? (EN() ? "Running…" : "进行中") : "";
+      const meta = grouped ? "" : [status, a.model, a.effort].filter(Boolean).join(" · ");
+      const ls = String(body).split("\n");
+      return (body ? '<pre class="gv-out">' + esc(ls.slice(0, n).join("\n")) + '</pre>' + more(ls.length) : "") +
+        (meta ? '<div class="gv-ch' + (isErr(p) ? " err" : "") + '">' + esc(meta) + '</div>' : "");
+    }
+    if (p.agentCheck) {
+      const args = '<pre class="gv-cmd">' + esc(p.name + "(" + JSON.stringify(a) + ")") + '</pre>';
+      if (lines.length === 1) {
+        try { lines = JSON.stringify(JSON.parse(lines[0]), null, 2).split("\n"); } catch (_) { /* Plain text result. */ }
+      }
+      return (grouped ? "" : '<div class="gv-ch' + (isErr(p) ? " err" : "") + '">' + esc(checkSummary(p, true)) + '</div>') +
+        args + (lines.length ? '<pre class="gv-out">' + esc(lines.slice(0, n).join("\n")) + '</pre>' + more(lines.length) : "");
+    }
     // 子 Agent（Agent、Claude Code 的 Task）：一行状态，再按设置挑几块——任务说明（交给它的 prompt）、过程（它的每一步，有记录的话）、结果（它的报告）
     if (p.name === "Agent" || p.name === "Task") {
       var tasks = (rtx && rtx.tasks) || [], ag = tasks.filter(function (x) { return x.id === p.agentId; })[0] || tasks.filter(function (x) { return x.desc === a.description; }).pop();
@@ -188,7 +242,7 @@
       var sec = function (h, body) { return '<div class="gv-sub"><div class="gv-subh">' + esc(h) + "</div>" + body + "</div>"; }, cut = function (txt, k) { var ls = String(txt).split("\n"); return { t: short ? ls.slice(0, k).join("\n") : txt, more: short && ls.length > k ? ls.length - k : 0 }; };
       out += '<div class="gv-ch' + (isErr(p) ? " err" : "") + '">' + esc(isErr(p) ? p.error || "" : ag ? (ag.status === "running" ? "运行中" : "完成") + " · " + ag.tools + " 次工具调用" : running(p) ? "运行中" : "完成") + "</div>";
       if (vmv("agentPrompt", view) === true && a.prompt) { var pc = cut(a.prompt, 3); out += sec("任务说明", '<pre class="gv-out">' + esc(pc.t) + "</pre>" + (pc.more ? '<div class="gv-more">… 另外 ' + pc.more + " 行</div>" : "")); }
-      if (vmv("agentSteps", view) !== false && steps.length) { var sv = short ? steps.slice(-3) : steps.slice(0, 50); out += sec("子 Agent 过程", sv.map(function (x) { return '<div class="gv-step">' + esc(title(x)) + "</div>"; }).join("") + (steps.length > sv.length ? '<div class="gv-more">… 共 ' + steps.length + " 步</div>" : "")); }
+      if (vmv("agentSteps", view) !== false && steps.length) { var sv = short ? steps.slice(-3) : steps.slice(0, 50); out += sec("子 Agent 过程", sv.map(function (x) { return '<div class="gv-step">' + titleHtml(x) + "</div>"; }).join("") + (steps.length > sv.length ? '<div class="gv-more">… 共 ' + steps.length + " 步</div>" : "")); }
       if (vmv("agentResult", view) !== false && report) { var rc = cut(report, 6); out += sec("结果", '<div class="gv-md">' + md(rc.t) + "</div>" + (rc.more ? '<div class="gv-more">… 另外 ' + rc.more + " 行</div>" : "")); }
       return out;
     }
@@ -196,20 +250,28 @@
       var source = a.code.split("\n");
       out += '<pre class="gv-cmd"><code>' + codeHtml(source.slice(0, n).join("\n"), "javascript") + "</code></pre>" + more(source.length);
       if (lines.length) out += '<pre class="gv-out' + (isErr(p) ? " err" : "") + '">' + esc(lines.slice(0, n).join("\n")) + "</pre>" + more(lines.length);
-      else if (!running(p)) out += '<div class="gv-ch">' + esc(p.error || (EN() ? "No output" : "无输出")) + "</div>";
+      else if (!running(p) && p.status !== "interrupted") out += '<div class="gv-ch">' + esc(p.error || (EN() ? "No output" : "无输出")) + "</div>";
       return out;
     }
     if (p.name === "Bash") {
       // 命令本身也会很长（一大段 heredoc、一行几百个字）：卡片里最多露 5 行的高度（小预览 3 行，按折行后看得见的行算，CSS 限高），
       //   放不下的底下淡出去、一个「展开完整命令」（画完量一下真放不下才露出来，fitCmds）；「全部」才整段（几乎没人一行一行看）
-      var full = String(a.command || ""), clip = lvl !== "all";
-      out += '<div class="gv-ch">Bash</div><pre class="gv-cmd' + (clip ? " gv-clip" + (short ? " gv-clip3" : "") : "") + '"><code><span class="gv-ps">$ </span>' + codeHtml(full.length > 20000 ? full.slice(0, 20000) + " …" : full, "shell") + "</code></pre>" +
-        (clip && k ? '<button type="button" class="gv-more gv-morebtn gv-cmdmore" data-more="' + esc(k) + '" hidden>' + (EN() ? "Show full command" : "展开完整命令") + "</button>" : "");
+      var full = String(a.command || ""), clipCommand = lvl !== "all";
+      out += '<div class="gv-ch">Bash</div><pre class="gv-cmd' + (clipCommand ? " gv-clip" + (short ? " gv-clip3" : "") : "") + '"><code><span class="gv-ps">$ </span>' + codeHtml(full.length > 20000 ? full.slice(0, 20000) + " …" : full, "shell") + "</code></pre>" +
+        (clipCommand && k ? '<button type="button" class="gv-more gv-morebtn gv-cmdmore" data-more="' + esc(k) + '" hidden>' + (EN() ? "Show full command" : "展开完整命令") + "</button>" : "");
       if (isErr(p) && !lines.length) out += '<pre class="gv-out err">' + esc(p.error || "") + "</pre>";
       else if (lines.length) out += '<pre class="gv-out' + (isErr(p) ? " err" : "") + '">' + esc(lines.slice(0, n).join("\n")) + "</pre>" + more(lines.length);
       return out;
     }
     if (p.diff) { var dn = lvl === "peek" ? 12 : lvl === "card" ? 60 : 2000; return '<div class="gv-ch">' + esc(p.summary || "") + '</div><div class="gv-diff">' + diffHtml(p.diff.slice(0, dn)) + "</div>" + (p.diff.length > dn ? (k && lvl !== "peek" ? '<button type="button" class="gv-more gv-morebtn" data-more="' + esc(k) + '">… 另外 ' + (p.diff.length - dn) + " 行改动</button>" : '<div class="gv-more">… 另外 ' + (p.diff.length - dn) + " 行改动</div>") : lvl === "all" && k && p.diff.length > 60 ? '<button type="button" class="gv-more gv-morebtn" data-more="' + esc(k) + '">' + (EN() ? "Show less" : "收起") + "</button>" : ""); }
+    if (short && p.spawnChildren && p.spawnBrief) return '<div class="gv-md">' + esc(p.spawnBrief) + '</div>' +
+      p.spawnChildren.map(child => '<div class="gv-step">' + esc(child.title) + (child.error || child.status === "failed" ? ' · Failed' : child.status === "running" ? ' · Running…' : '') + '</div>').join("");
+    if (p.spawnChildren) return p.spawnChildren.map(child => {
+      var state = child.error || (child.status === "failed" ? "Failed" : child.status === "running" ? "Running…" : "");
+      return '<div class="gv-sub"><strong>' + esc(child.title) + '</strong>' +
+        (state ? '<div class="gv-ch">' + esc(String(state)) + '</div>' : '') +
+        (child.prompt ? '<div class="gv-md">' + (short ? esc(clip(child.prompt.replace(/\s+/g, " "), 100)) : md(child.prompt)) + '</div>' : '') + '</div>';
+    }).join("");
     if (p.agyAction === "search_web" && (p.out || p.agyError)) {
       var result = String(p.agyError || p.out).split("\n");
       return '<div class="gv-md">' + md(result.slice(0, n).join("\n")) + "</div>" + more(result.length);
@@ -239,6 +301,7 @@
     V.titleTag = function () { return /^cc:/.test(agentId) && window.TSU_CLAUDE && TSU_CLAUDE.dupTag ? TSU_CLAUDE.dupTag(agentId.slice(3), agent.name) : ""; };
     V.working = function () { return !!rt.stream || (rt.state && rt.state() === "working"); };
     V.reconnectLabel = () => rt.reconnectLabel?.() || "";
+    V.errorLabel = () => rt.interruptedLabel?.() || "";
     V.waitingLabel = function () {
       if (V.reconnectLabel()) return V.reconnectLabel();
       if (rt.stream?.wait) return "Waiting for API response";
@@ -276,6 +339,7 @@
     var scroll = host.querySelector(".gv-scroll"), listEl = host.querySelector(".gv-list"), liveEl = host.querySelector(".gv-live"), ta = host.querySelector("textarea");
     var jumpB = host.querySelector(".gv-jump"), sendB = host.querySelector(".gv-send"), attEl = host.querySelector(".gv-att"), todoEl = host.querySelector(".gv-todo"), qEl = host.querySelector(".gv-queued"), fileIn = host.querySelector("input[type=file]");
     var blocks = new Map(), historyTop = new Map(), open = {}, attach = [], follow = true, shown = false;
+    var locatedSpawn = null, locatingSpawn = false;
     V.scrollEl = scroll;
     // 输入框这一列（在跑的那一行、排着的、输入框、下面一排）：能整列搬到别处——Studio 面板的 Agent 那一层（agent 的底部），标签页里就只剩对话
     var bottomEl = host.querySelector(".gv-bottom"), colEl = bottomEl.querySelector(":scope > .gv-col"), dockWrap = null;
@@ -330,8 +394,9 @@
     function tsw(t, html) { var e = html ? tsEl(t) : ""; return e ? '<div class="gv-tsb">' + e + html + "</div>" : html; }
     function turnHtml0(t, ti) {
       var h = "";
+      const textFilter = locatedSpawn && t.parts?.includes(locatedSpawn) ? null : P.textFilter;
       // 连接器那边压缩了上下文（Claude Code、Codex）：一条分隔线，点开是它写的摘要——不是用户的气泡
-      if (P.textFilter && ((t.compact && P.textFilter !== "body") || t.recap !== undefined || t.cmd !== undefined || t.bash !== undefined || t.system || (t.note && t.ask === undefined))) return "";
+      if (textFilter && ((t.compact && textFilter !== "body") || t.recap !== undefined || t.cmd !== undefined || t.bash !== undefined || t.system || (t.note && t.ask === undefined))) return "";
       if (t.compact) { // 压缩了上下文：一条分隔线（点开是摘要）；中英文照界面语言
         var ck = ti + ":c", co = !!open[ck], en1 = !!(window.TSU_I18N && TSU_I18N.lang && TSU_I18N.lang() === "en"), kt = t.compact.pre ? esc(String(Math.round(t.compact.pre / 1000))) + "k tokens" : "", kp = t.compact.post ? esc(String(Math.round(t.compact.post / 100) / 10)) + "k" : "";
         var ctl = en1 ? "Compacted" + (kt ? " · " + kt + " summarized" + (kp ? " to " + kp : "") : "") : "已压缩" + (kt ? " · " + kt + (kp ? " 压缩到 " + kp : "") : ""); // 同 TUI：压缩前、压缩后各多少
@@ -367,26 +432,39 @@
           h += '<div class="gv-user">' + tsEl(prompt.submittedAt || prompt.at) + '<div class="gv-bubble' + (prompt.pendingDelivery ? ' vs-queue-row' : '') + '">' + (prompt.pendingDelivery ? TT().queueIcon() : "") + imh + esc(ask).replace(/\n/g, "<br>") + "</div></div>";
         }
       }
-      if (P.textFilter) {
-        return h + TT().filteredParts(t, P.textFilter, rt).map(function (part) {
+      const interrupted = TT().isInterruptedTurn(t);
+      const genericStop = t.error === "Interrupted by user" || t.error === "Interrupted · Codex";
+      const lastCall = interrupted && t.parts?.findLast(part => part.kind === "tool");
+      let stopShown = false;
+      function turnStop() {
+        if (!interrupted || vm("sysErrors") === "hidden" || (genericStop && stopShown)) return "";
+        const label = genericStop ? (EN() ? "Interrupted" : "已中断") : t.error;
+        return tsw(t.stats?.at || t.last, '<div class="gv-note">' + esc(label) + '</div>');
+      }
+      if (textFilter) {
+        h += TT().filteredParts(t, textFilter, rt).map(function (part) {
           if (part.kind === "tool") {
             var index = t.parts.indexOf(part);
             var earlier = t.parts.slice(0, t.beforeCompaction ? index + 1 : index).filter(function (item) { return item.kind === "tool"; });
             var key = ti + ":tool-history", history = "";
             if (earlier.length) {
               var details = open[key] ? earlier.map(function (item) {
-                return '<div class="gv-st">' + esc(title(item)) + '</div>' + detail(item, "all", rt, P.view);
+                const stopped = item.status === "interrupted";
+                if (stopped && item === lastCall) stopShown = true;
+                return '<div class="gv-st">' + titleHtml(item, true) + (stopped ? toolTime(item) : "") + '</div>' + detail(item, "all", rt, P.view);
               }).join("") : "";
               history = '<div class="gv-group' + (open[key] ? ' open' : '') + '" data-k="' + key +
                 '"><button class="gv-sum">' + TT().toolHistoryTitle(earlier) + '<i></i></button>' +
                 (open[key] ? '<div class="gv-card gv-rows">' + details + '</div>' : '') + '</div>';
             }
             if (t.beforeCompaction) return history;
+            if (part === lastCall && part.status === "interrupted") stopShown = true;
             return '<div class="gv-ai latest-tool">' + history + '<div class="dense-latest-gui' + (open[ti + ":t" + index] ? " expanded" : "") + '">' + toolOne(part, ti + ":t" + index, "preview", false, true) + "</div></div>";
           }
           var i = t.parts?.indexOf(part) ?? -1;
           return '<div class="gv-ai"><div class="gv-md" data-reply="' + i + '">' + md(part.text) + '</div></div>';
         }).join("");
+        return h + turnStop();
       }
       var ai = "";
       var tm = vm("thinking") || "hidden", dl = detailMode();
@@ -395,7 +473,8 @@
         var k0 = ti + ":th", o0 = k0 in open ? open[k0] : tm === "expanded" || dl === "full";
         ai += '<div class="gv-think' + (o0 ? " open" : "") + '" data-k="' + k0 + '"><button class="gv-sum">' + (t.thought ? "思考了 " + t.thought + " 秒" : "思考") + "<i></i></button>" + (o0 && t.thinking ? '<div class="gv-det gv-thought">' + md(window.TSU_TRANSLATE?.thought(t.thinking, agentId, !!rt.stream && rt.stream.turn === t, cfg.translateShow === "only").body || t.thinking) + "</div>" : "") + "</div>";
       }
-      var parts = t.parts || [{ kind: "text", text: t.answer || "" }], group = [], gi = 0, merge = vm("mergeReads") !== false, live = TT().isCurrentToolTurn(t, rt), lastTool = -1;
+      var parts = t.parts || [{ kind: "text", text: t.answer || "" }], group = [], merge = vm("mergeReads") !== false, live = TT().isCurrentToolTurn(t, rt), lastTool = -1;
+      const overrides = vm("toolModes") || {};
       parts.forEach(function (p, i) { if (p.kind === "tool") lastTool = i; });
       // 最新的：最后一问（有工具调用的那一问里最后的那一次）——它所在的那一组展开、它露出结果的前几行
       var tsAll = rt.session().turns, latestTi = -1;
@@ -406,19 +485,37 @@
         if (!group.length) return;
         var g0 = group, hotG = ti === latestTi && g0[g0.length - 1].__i === lastTool;
         var rk = function (p) { return ti + ":t" + p.__i; }; // 每一条的键：这一问里第几段（组变长了、拆开了，展开的还是那一条）
-        ai += tsw(g0[0].t0 || lastEnd, g0.length === 1 || !merge ? g0.map(function (p) { return toolOne(p, rk(p), modeOf(p), hotG && p.__i === lastTool); }).join("") : toolGroup(g0, ti + ":g" + g0[0].__i, hotG, rk));
+        const activity = agentActivity(g0[0]);
+        const key = activity && g0[0].id ? activity + ":" + encodeURIComponent(g0[0].id) : ti + ":g" + g0[0].__i;
+        let html;
+        if (g0.length === 1 || !merge) html = g0.map(p => toolOne(p, rk(p), modeOf(p), hotG && p.__i === lastTool)).join("");
+        else if (activity) html = activityGroup(g0, key, activity, rk);
+        else html = toolGroup(g0, key, hotG, rk);
+        ai += tsw(g0[0].t0 || lastEnd, html);
         group = [];
       };
       parts.forEach(function (p, i) {
         if (p.kind === "tool") {
           lastEnd = Math.max(lastEnd, (p.t0 || lastEnd) + (p.secs || 0) * 1000);
           var m = modeOf(p);
-          if (m === "hidden" && !running(p)) return;
+          const activity = agentActivity(p), separate = activity && overrides[p.name];
+          if (group.length && (agentActivity(group[0]) !== activity || (activity && (p.thinkBefore?.length || separate)))) flushG();
+          if (m === "hidden" && !running(p) && p !== locatedSpawn) { if (activity) flushG(); return; }
+          if (p.status === "interrupted") {
+            flushG();
+            ai += tsw(p.t0, toolOne(p, ti + ":t" + i, m));
+            if (p === lastCall) stopShown = true;
+            return;
+          }
           Object.defineProperty(p, "__i", { value: i, configurable: true, enumerable: false }); // 在这一问里是第几段（键用它：展开的状态跟着这一条，不跟着分组）
           group.push(p);
+          if (separate) flushG();
           return;
         }
-        if ((p.kind === "agyThinking" || p.kind === "thinking") && tm === "hidden") return;
+        if ((p.kind === "agyThinking" || p.kind === "thinking") && tm === "hidden") {
+          if (group.length && agentActivity(group[0])) flushG();
+          return;
+        }
         flushG();
         if (p.kind === "agyThinking" || p.kind === "thinking") {
           var key = ti + ":th" + i, expanded = tm === "expanded" || open[key] === true;
@@ -462,6 +559,7 @@
       // 简洁：这一问中间的话、工具调用、思考收成一行（「12 个步骤」，点开看全），下面是最后的回答；在跑的这一问照常（看得到它在干什么）
       if (dl === "brief" && !live && ai) {
         var sk = ti + ":steps", so = !!open[sk], nSteps = parts.filter(function (x) { return x.kind === "tool" || (x.kind === "text" && String(x.text || "").trim()); }).length - (finalA ? 1 : 0);
+        if (!so) stopShown = false;
         var stl = (window.TSU_I18N && TSU_I18N.lang && TSU_I18N.lang() === "en") ? nSteps + (nSteps === 1 ? " step" : " steps") : nSteps + " 个步骤";
         ai = '<div class="gv-steps' + (so ? " open" : "") + '" data-k="' + sk + '"><button class="gv-sum"><span class="gv-st">' + esc(stl) + "</span><i></i></button>" + (so ? '<div class="gv-det">' + ai + "</div>" : "") + "</div>" + finalA;
       } else ai += finalA;
@@ -471,7 +569,8 @@
       var em = vm("sysErrors") || "full";
       if (em !== "hidden") {
         var tErr = (t.stats && t.stats.at) || lastEnd; // 出错的时间：这一问结束的时候
-        if (t.error) h += tsw(tErr, sysErr(t.error === "Interrupted by user" ? "已中断" : t.error, ti + ":err", em, !/^(Interrupted|Stopped)\b/.test(t.error)));
+        if (interrupted) h += turnStop();
+        else if (t.error) h += tsw(tErr, sysErr(t.error, ti + ":err", em, !/^(Interrupted|Stopped)\b/.test(t.error)));
         if (t.note && t.ask !== undefined) h += tsw(tErr, sysErr(t.note, ti + ":note", em, false));
       }
       return h;
@@ -508,20 +607,77 @@
       var o = k in open ? !!open[k] : m === "full";
       return '<div class="gv-syserr' + (bad ? " bad" : "") + (o ? " open" : "") + '" data-k="' + k + '"><button class="gv-sum" title="' + esc(o ? "" : text) + '"><span class="gv-sei">' + (bad ? ERR_IC : STOP_IC) + '</span><span class="gv-set">' + esc(text) + "</span></button></div>";
     }
+    function toolTime(p) {
+      if (p.status === "interrupted") return '<span class="gv-tm">' + esc(TT().toolInterruptionLabel(p)) + '</span>';
+      const ms = p.t0 && p.t1 ? p.t1 - p.t0 : (p.secs || 0) * 1000;
+      if (running(p) && p.t0) return '<span class="gv-tm gv-tick" data-t0="' + p.t0 + '"></span>';
+      return ms >= 1000 ? '<span class="gv-tm">' + esc(durC(ms)) + '</span>' : "";
+    }
+    function activityGroup(items, key, kind, rowKey) {
+      const spawn = kind === "spawn", live = items.some(running), failed = items.some(isErr);
+      if (locatingSpawn && items.includes(locatedSpawn)) open[key] = true;
+      const expanded = key in open ? !!open[key] : detailMode() === "full";
+      const en = EN(), n = items.length, waits = spawn ? 0 : items.filter(p => p.agentCheck === "wait").length;
+      const counts = [[waits, "wait", "次等待"], [n - waits, "list", "次列出"]].filter(([count]) => count).map(([count, noun, zh]) =>
+        en ? count + " " + noun + (count > 1 ? "s" : "") : count + " " + zh);
+      const heading = spawn ? (en ? "Spawn " + n + " subagents" : "创建 " + n + " 个子 Agent") :
+        (live ? (en ? "Checking agents" : "正在查看子 Agent") : (en ? "Checked agents" : "查看了子 Agent")) + " · " + counts.join(en ? ", " : "、");
+      const shared = field => spawn && items.every(p => p.input[field] === items[0].input[field]) && items[0].input[field];
+      const model = shared("model"), effort = shared("effort");
+      const text = [heading, model, effort].filter(Boolean).join(" · ");
+      let rows = "", omitted = 0;
+      items.forEach((p, i) => {
+        if (!spawn && !expanded && i < n - 3 && !isErr(p) && !running(p)) { omitted++; return; }
+        if (omitted) {
+          rows += '<div class="gv-activity-skip">' + esc(en ? "… " + omitted + " earlier" : "… 前面 " + omitted + " 条") + '</div>';
+          omitted = 0;
+        }
+        const k = rowKey(p), a = p.input || {};
+        const icon = spawn ? window.STUDIO?.subagentIcon?.(a.forked) || "" : "";
+        const name = spawn ? childLink(a) : esc(title(p));
+        const result = spawn ? (isErr(p) ? p.error || (en ? "Failed" : "调用失败") : running(p) ? (en ? "Starting…" : "正在启动") :
+          expanded && a.acknowledged ? (en ? "Started" : "已启动") : "") : checkSummary(p, expanded);
+        const meta = [expanded ? result : clip(result, 120), spawn && !model && a.model, spawn && !effort && a.effort].filter(Boolean).join(" · ");
+        const start = expanded && p.t0 && TT().tsFmt?.(p.t0);
+        rows += '<div class="gv-activity-item" data-k="' + k + '"><div class="gv-activity-line">' + icon +
+          '<span class="gv-activity-name">' + name + '</span>' +
+          (meta ? '<span class="gv-activity-meta' + (isErr(p) ? ' err' : '') + '">' + esc(meta) + '</span>' : "") +
+          (start ? '<time class="gv-tm" title="' + esc(start.full) + '">' + esc(start.hm) + '</time>' : "") +
+          (expanded ? toolTime(p) : "") + '</div>' +
+          (expanded ? detail(p, open[k + ":all"] ? "all" : "card", rt, P.view, k, true) : "") + '</div>';
+      });
+      return '<div class="gv-group gv-activity' + (expanded ? " open" : "") + (failed ? " bad" : "") + (live ? " run" : "") + '" data-kind="agent" data-k="' + key + '"><button type="button" class="gv-sum" aria-expanded="' + expanded + '"><span class="gv-st">' + esc(text) + '</span>' +
+        (live ? '<span class="gv-dots"></span>' : "") + '<i></i></button><div class="gv-activity-rows">' + rows + '</div></div>';
+    }
     // 一次工具调用：一行（标题 · 用时；出错红；在跑的带 …）+ 点开的卡片。图形界面默认收着（同终端界面的 TUI：一问里几十次调用全摊开没法看）：
     //   在跑的那条自动展开（跑完收回）；最新的那一条（最后一问里最后一次调用）露出结果的前几行；别的只有一行，点一下看卡片、再点收起。
     //   卡片里的输出先给 40 行，「… 另外 N 行」点开看全，最后「收起」。档位「只看调用」：只有这一行（点开照样看）；「隐藏」：不画（在跑的除外）
     function toolOne(p, k, m, hot, dense) {
-      var run = running(p), auto = run || (hot && m !== "call") || detailMode() === "full", o = k in open ? !!open[k] : !dense && auto, lvl = open[k + ":all"] ? "all" : o && !(k in open) && !run ? "peek" : "card", t = title(p);
+      var run = running(p), auto = run || (hot && m !== "call") || detailMode() === "full", o = k in open ? !!open[k] : !dense && auto, lvl = open[k + ":all"] ? "all" : o && !(k in open) && !run ? "peek" : "card";
       // 在跑的：用时不写进 HTML（每秒一变，整问重画一遍，看着的那一块就跳）——空的 span 带起点，旁边每秒填一次（tickTm）
-      var ms = p.t0 && p.t1 ? p.t1 - p.t0 : (p.secs || 0) * 1000, tm = run && p.t0 ? '<span class="gv-tm gv-tick" data-t0="' + p.t0 + '"></span>' : ms >= 1000 ? '<span class="gv-tm">' + esc(durC(ms)) + "</span>" : "";
-      return '<div class="gv-tool' + (o ? " open" : "") + (o && lvl === "peek" ? " peek" : "") + (run ? " run" : "") + '" data-k="' + k + '" data-kind="' + kindOf(p.name) + '"><button class="gv-sum"><span class="gv-st">' + esc(t) + "</span>" + (run ? '<span class="gv-dots"></span>' : "") + tm + "<i></i></button>" +
-        (o ? '<div class="gv-det gv-card' + (lvl === "peek" ? " gv-peek" : "") + '">' + detail(p, lvl === "peek" ? true : lvl, rt, P.view, k) + "</div>" : dense && run ? '<div class="gv-out">' + TT().runningPreview(p).map(esc).join("<br>") + "</div>" : dense ? detail(p, true, rt, P.view, k) : "") + "</div>";
+      const tm = toolTime(p);
+      const forkIcon = p.name === "Agent" && p.input?.collaboration ? window.STUDIO?.subagentIcon?.(p.input.forked) || "" : "";
+      const tail = (run ? '<span class="gv-dots"></span>' : "") + tm + "<i></i>";
+      const subtitle = p.agentCheck && !o && !dense ? ' · ' + clip(checkSummary(p), 120) : "";
+      const preview = dense && !o && !run && p.status !== "interrupted";
+      var head = '<button class="gv-sum" aria-expanded="' + o + '">' + forkIcon + '<span class="gv-st">' + titleHtml(p, o || preview) + esc(subtitle) + "</span>" + tail + "</button>";
+      if (p.input?.collaboration && p.input.childThreadId && p.input.target) {
+        const t = title(p), target = p.input.target, verb = t.slice(0, -target.length).trim();
+        head = '<span class="gv-sum"><button type="button" class="gv-sum" aria-expanded="' + o + '" aria-label="' + esc((EN() ? "Details for " : "调用详情 · ") + t) + '">' + forkIcon + esc(verb) + '</button>' +
+          '<span class="gv-st gv-res">' + childLink(p.input) + '</span>' + tail + "</span>";
+      }
+      return '<div class="gv-tool' + (o ? " open" : "") + (o && lvl === "peek" ? " peek" : "") + (run ? " run" : "") + (p.agentCheck && isErr(p) ? " err" : "") + '" data-k="' + k + '" data-kind="' + kindOf(p.name) + '">' + head +
+        (o ? '<div class="gv-det gv-card' + (lvl === "peek" ? " gv-peek" : "") + '">' + detail(p, lvl === "peek" ? true : lvl, rt, P.view, k) + "</div>" : dense && run ? '<div class="gv-out">' + TT().runningPreview(p).map(esc).join("<br>") + "</div>" : preview ? detail(p, true, rt, P.view, k) : "") + "</div>";
     }
     // 连着的几次工具调用（中间没说话）：一行汇总「运行了 12 条命令、读取了 3 个文件 · 6 分 3 秒」（这一组从第一条开始的总时长），点开是每一条一行；
     //   在跑的那组、最新的那组默认展开，只列最后 4 条（前面的「… 另外 N 条」点开，再点收起）；别的组收着
     function toolGroup(g, key, hot, rowKey) {
-      var live = g.some(running), o = key in open ? !!open[key] : live || hot || detailMode() === "full", allR = !!open[key + ":more"] || detailMode() === "full", MAXR = 4;
+      const MAXR = 4;
+      if (locatingSpawn && g.includes(locatedSpawn)) {
+        open[key] = true;
+        if (g.indexOf(locatedSpawn) < g.length - MAXR) open[key + ":more"] = true;
+      }
+      var live = g.some(running), o = key in open ? !!open[key] : live || hot || detailMode() === "full", allR = !!open[key + ":more"] || detailMode() === "full";
       var t0 = g.reduce(function (m0, p) { return p.t0 && (!m0 || p.t0 < m0) ? p.t0 : m0; }, 0), t1 = live ? 0 : g.reduce(function (m0, p) { return Math.max(m0, p.t1 || (p.t0 ? p.t0 + (p.secs || 0) * 1000 : 0)); }, 0);
       var bad = 0, head = sumText(g, live); // 失败的不单独标（同 Claude Code：组的那一行不写几个失败、不变红；点开那一条自己看）
       var rows = "";
@@ -608,6 +764,17 @@
     function redraw(t) { var el = blocks.get(t); if (el) paintTurn(t, el); else if (rt.session().turns.includes(t)) add(t); }
     // 输入框里的提示：连接器的会话（Claude Code、Codex）照它自己说的（后台会话能送进去、开在别的终端里只读、新会话……），同终端外壳的状态行
     var hintNow = function () { ta.placeholder = rt.hideInputHint ? "" : (rt.localQueued && rt.localQueued() ? "按 ↑ 编辑排队的消息" : "") || (V.claude && rt.hint && rt.hint()) || (rt.session().turns.length ? "回复…" : "要做什么？"); };
+    function syncForkOrigin() {
+      const html = rt.forkOrigin && !rt.more?.() && window.STUDIO?.forkOriginHtml?.(rt.forkOrigin);
+      let mark = listEl.querySelector(":scope > .gv-fork-origin");
+      if (!html) { mark?.remove(); return; }
+      if (!mark) {
+        mark = document.createElement("div");
+        mark.className = "gv-fork-origin";
+        listEl.prepend(mark);
+      }
+      if (mark._html !== html) { mark.innerHTML = html; mark._html = html; }
+    }
     function renderAll() {
       scroll.classList.toggle("transcript-at-end", !!P.textFilter || rt.session().turns.length > 0);
       pend.clear();
@@ -616,6 +783,7 @@
       replyIO.disconnect(); nearReplies.clear();
       listEl.textContent = "";
       blocks = new Map();
+      syncForkOrigin();
       rt.session().turns.forEach(function (t) { add(t); });
       status();
       bar();
@@ -644,6 +812,13 @@
     var colT = 0;
     listEl.addEventListener("dblclick", function () { clearTimeout(colT); });
     listEl.addEventListener("click", function (e) {
+      const child = e.target.closest("a[data-codex-child]");
+      if (child) {
+        e.preventDefault();
+        e.stopPropagation();
+        window.STUDIO.openCodexChild(child.dataset.codexChild, child.textContent, P);
+        return;
+      }
       var cb = e.target.closest && e.target.closest(".gv-tool.open > .gv-det, .gv-group.open > .gv-card");
       if (cb && e.detail === 1 && !String(document.getSelection()) && !e.target.closest("a[href], button, input, textarea, select, .gv-imgs img, [data-more], [data-gmore], .gv-sum")) {
         var cbox = cb.parentNode;
@@ -678,8 +853,10 @@
         if (tt) paintTurn(tt, tE);
         return;
       }
-      var s = e.target.closest(".gv-sum"), box = s && s.parentNode;
-      if (!s || !box.dataset.k) return;
+      var s = e.target.closest(".gv-sum");
+      if (s?.parentNode.classList.contains("gv-sum")) s = s.parentNode;
+      var box = s && s.parentNode;
+      if (!box || !box.dataset.k) return;
       open[box.dataset.k] = !box.classList.contains("open"); // 开着（设置是完整、或点开过）就收起，反之展开
       var tEl = box.closest(".gv-turn"), t = null, bk = box.dataset.k, y0 = s.getBoundingClientRect().top;
       blocks.forEach(function (el, k) { if (el === tEl) t = k; });
@@ -692,7 +869,10 @@
       paintTurn(t, tEl);
       // 点的那一行留在原处、内容往下展开（贴着底时以前是往上顶）
       var b2 = tEl.querySelector('[data-k="' + (window.CSS && CSS.escape ? CSS.escape(bk) : bk) + '"] > .gv-sum');
-      if (b2) { var dy = b2.getBoundingClientRect().top - y0; if (Math.abs(dy) >= 1) scroll.scrollTop += dy; }
+      if (b2) {
+        var dy = b2.getBoundingClientRect().top - y0; if (Math.abs(dy) >= 1) scroll.scrollTop += dy;
+        if (e.detail === 0) (b2.querySelector("button") || b2).focus({preventScroll:true});
+      }
     });
 
     // ---- 在跑：输入框上面那一行（转着的点 · 在做什么 · 用时 · token · 不显眼的「停止」）；排着的那条也在输入框上面 ----
@@ -742,7 +922,7 @@
         var since = waiting === "Waiting for background terminal" ? rt.backgroundWaitSince?.() : task && (Number(task.t0) || Date.parse(task.createdAt));
         var timeout = waiting === "Waiting for background terminal" && rt.backgroundWaitTimeout?.();
         var dh = waiting ? '<div class="gv-spin gv-wait">✳ ' + esc(waiting) + (since ? ' · ' + A.fmt.ccDur(Math.max(0, Date.now() - since)) + (timeout ? '/' + A.fmt.ccDur(timeout * 1000) : '') : '') + '</div>' : doneHtml(); liveEl.hidden = !dh; if (liveEl.dataset.h !== dh) { liveEl.dataset.h = dh; liveEl.innerHTML = dh; } }
-      var reconnect = V.reconnectLabel();
+      var reconnect = V.reconnectLabel() || V.errorLabel();
       if (reconnect && wl !== "hidden") {
         liveEl.hidden = false;
         var notice = '<div class="gv-spin gv-reconnect">' + esc(reconnect) + '</div>';
@@ -1263,8 +1443,8 @@
     var pend = new Set(), raf = 0;
     var soon = function (t) { if (t) pend.add(t); if (raf) return; raf = requestAnimationFrame(function () { raf = 0; pend.forEach(redraw); pend.clear(); status(); }); };
     var off1 = rt.on(function (type, data) {
-      if (type === "historyProgress") return;
       if (!shown) return;
+      if (type === "historyProgress") { syncForkOrigin(); return; }
       if (type === "append") {
         if (P.textFilter === "body") {
           var turns = rt.session().turns, prior = turns[turns.indexOf(data) - 1];
@@ -1353,6 +1533,30 @@
       follow = false;
       scroll.scrollTop = Math.max(0, el.offsetTop - scroll.clientHeight / 3);
       el.classList.remove("st-flash"); void el.offsetWidth; el.classList.add("st-flash");
+      return true;
+    };
+    V.revealCodexSpawn = function (turn, childId) {
+      const block = blocks.get(turn);
+      const index = turn.parts?.findIndex(p => p.name === "Agent" && p.input?.childThreadId === childId);
+      if (!block || index == null || index < 0) return false;
+      const ti = rt.session().turns.indexOf(turn);
+      locatedSpawn = turn.parts[index];
+      open[ti + ":steps"] = true;
+      follow = false;
+      block.classList.remove("gv-far");
+      locatingSpawn = true;
+      try { paintTurn(turn, block); } finally { locatingSpawn = false; }
+      const row = block.querySelector('[data-k="' + ti + ':t' + index + '"]');
+      if (!row) return false;
+      function centerRow() {
+        if (row.isConnected && !P.off) {
+          follow = false;
+          scroll.scrollTop += row.getBoundingClientRect().top - scroll.getBoundingClientRect().top - scroll.clientHeight / 3;
+        }
+      }
+      centerRow();
+      requestAnimationFrame(centerRow);
+      row.classList.remove("st-flash"); void row.offsetWidth; row.classList.add("st-flash");
       return true;
     };
   }

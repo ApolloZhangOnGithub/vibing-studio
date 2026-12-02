@@ -5,6 +5,7 @@
 // 会话文件只往后追加、可能很大（几百 MB）：只读两头（开头 256 KB、结尾 1 MB），之后只读新追加的
 "use strict";
 const fs = require("fs");
+const { WINDOWS, viewPath } = require("./paths");
 const os = require("os");
 const path = require("path");
 
@@ -97,7 +98,7 @@ class Index {
       let there = false;
       try { there = !!dir && fs.statSync(dir).isDirectory(); } catch (e) { there = false; }
       const short = s.id.slice(0, 8), job = lv ? (lv.kind === "bg" ? lv.job || short : "") : jobs.has(short) ? short : "";
-      const o = { id: s.id, path: s.path, cwd: dir, missing: !there, title: title, custom: !!s.custom, last: s.last, mtime: f.mtime, size: f.size, job: job, turnAt: s.turnAt, ctx: s.ctx, model: s.model };
+      const o = { id: s.id, path: viewPath(s.path), cwd: viewPath(dir), missing: !there, title: title, custom: !!s.custom, last: s.last, mtime: f.mtime, size: f.size, job: job, turnAt: s.turnAt, ctx: s.ctx, model: s.model };
       if (lv) o.live = { pid: lv.pid, kind: lv.kind, status: lv.status, name: lv.name, since: lv.started, statusAt: lv.statusAt };
       out.push(o);
     }
@@ -115,7 +116,7 @@ class Index {
       if (!cwd) cwd = this.resolve(s.project) || "";
       if (!cwd) cwd = s.cwd;
       const title = s.custom ? s.custom : lv && lv.named ? lv.name : s.ai ? s.ai : s.prompt;
-      const o = { id: s.id, path: f.p, cwd: cwd, title: title || s.id.slice(0, 8), last: s.last, mtime: f.mtime, size: f.size, turnAt: s.turnAt, ctx: s.ctx, model: s.model, job: this.jobOf(s.id, lv) };
+      const o = { id: s.id, path: viewPath(f.p), cwd: viewPath(cwd), title: title || s.id.slice(0, 8), last: s.last, mtime: f.mtime, size: f.size, turnAt: s.turnAt, ctx: s.ctx, model: s.model, job: this.jobOf(s.id, lv) };
       if (lv) o.live = { pid: lv.pid, kind: lv.kind, status: lv.status, name: lv.name, since: lv.started, statusAt: lv.statusAt };
       return o;
     }
@@ -144,6 +145,7 @@ class Index {
   }
   // 会话里记的目录都对不上（老的会话、目录挪过）：照项目名在磁盘上一级一级找
   resolve(project) {
+    if (WINDOWS) return null;
     if (this.dirs.has(project)) return this.dirs.get(project) || null;
     const target = norm(project);
     let found = null;
@@ -283,7 +285,7 @@ class Index {
       }
       if (total > 0) {
         const id = path.basename(f.p, ".jsonl"), s = this.cache.get(f.p), title = s ? s.custom || s.ai || s.prompt : "";
-        out.push({ id: id, path: f.p, title: title || id.slice(0, 8), count: total, hits: hits, size: data.length });
+        out.push({ id: id, path: viewPath(f.p), title: title || id.slice(0, 8), count: total, hits: hits, size: data.length });
       }
     }
     return out;

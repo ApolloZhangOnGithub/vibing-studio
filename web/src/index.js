@@ -86,16 +86,33 @@ async function site(req, env, url) {
     if (isPage || (req.headers.get("accept") || "").includes("text/html")) return loginPage(url.pathname + url.search);
     return new Response("Not signed in", { status: 401, headers: { "cache-control": "no-store" } });
   }
-  // Linux 版的 AppImage 一整个下载（/downloads/linux/latest/x64.AppImage、arm64）：网站上一个文件最多 25 MB，它切成了几段（tools/release-linux.sh）——
-  //   这里按 linux.json 一段段接着流出去，浏览器里点一下就是完整的一个文件（第一次装、deb 换成 AppImage 时用；装好以后 App 自己更新）
-  const la = /^\/downloads\/linux\/latest\/(x64|arm64)\.AppImage$/.exec(url.pathname);
-  if (la && env.ASSETS) {
-    const mr = await env.ASSETS.fetch(new Request(url.origin + "/downloads/linux.json"));
-    const m = mr.ok ? await mr.json().catch(() => null) : null, e = m && m[la[1]];
-    if (!e || !Array.isArray(e.parts)) return new Response("No Linux build yet", { status: 404 });
-    const { readable, writable } = new TransformStream();
+  // Desktop installers are stored in content-addressed parts below the per-asset size limit.
+  const linux = /^\/downloads\/linux\/latest\/(x64|arm64)\.(AppImage|deb)$/.exec(url.pathname);
+  const windows = url.pathname === "/downloads/windows/latest/x64.exe";
+  const debIndex = url.pathname === "/downloads/linux/latest/deb";
+  if ((linux || windows || debIndex) && env.ASSETS) {
+    const manifest = windows ? "/downloads/windows.json" : "/downloads/linux.json";
+    const mr = await env.ASSETS.fetch(new Request(url.origin + manifest));
+    const m = mr.ok ? await mr.json().catch(() => null) : null;
+    if (debIndex) {
+      const links = ["x64", "arm64"].filter(arch => m?.debian?.[arch]).map(arch =>
+        '<li><a href="' + arch + '.deb">' + (arch === "x64" ? "AMD64 (x86-64)" : "ARM64") + '</a></li>');
+      if (!links.length) return new Response("No Debian packages available", { status: 404 });
+      return new Response('<!doctype html><meta charset="utf-8"><title>Vibing Studio · Debian</title><h1>Vibing Studio · Debian</h1><ul>' + links.join("") + '</ul>', {
+        headers: { "content-type": "text/html; charset=utf-8", "cache-control": "private, no-store" }
+      });
+    }
+    const arch = windows ? "x64" : linux[1];
+    const ext = windows ? "exe" : linux[2];
+    const e = ext === "deb" ? m?.debian?.[arch] : m?.[arch];
+    if (!e || !Array.isArray(e.parts)) return new Response("Package unavailable", { status: 404 });
+    const packageArch = arch === "x64" ? (ext === "deb" ? "amd64" : "x86_64") : "arm64";
+    const filename = windows ? `Vibing-Studio-${m.version}-Windows-x64-Setup.exe` : `Vibing-Studio-${m.version}-${packageArch}.${ext}`;
+    const headers = { "content-type": "application/octet-stream", "content-length": String(e.size), "content-disposition": `attachment; filename="${filename}"`, "cache-control": "private, no-store" };
+    if (req.method === "HEAD") return new Response(null, { headers });
+    const { readable, writable } = new FixedLengthStream(e.size);
     (async () => { try { for (const p of e.parts) { const r0 = await env.ASSETS.fetch(new Request(url.origin + "/" + p)); if (!r0.ok || !r0.body) throw new Error("part " + p); await r0.body.pipeTo(writable, { preventClose: true }); } await writable.close(); } catch (err) { await writable.abort(err); } })();
-    return new Response(readable, { headers: { "content-type": "application/octet-stream", "content-length": String(e.size || ""), "content-disposition": 'attachment; filename="Vibing-Studio-' + m.version + "-" + (la[1] === "x64" ? "x86_64" : "arm64") + '.AppImage"', "cache-control": "private, no-store" } });
+    return new Response(readable, { headers });
   }
   // 线上：页面里引用的脚本、样式地址带上这次部署的版本号（?v=，见下面改页面那里），这样的请求让浏览器（App 里的 WKWebView）存一年、不再问——
   // 以前 60 来个文件每次启动都要各问一遍「改了没有」（线上每个一个来回），第一帧要等它们。部署了新版本，页面里的地址跟着变，旧的自然不再用。
@@ -198,7 +215,7 @@ a svg{width:17px;height:17px;fill:currentColor}
 </style></head><body><main>
 <img src="/img/app-icon-192.png" alt="">
 <h1>Vibing Studio</h1>
-<p>${appCtx ? "登录后回到 Vibing Studio" : "登录后连接你的 Mac，使用上面的会话、终端和文件"}</p>
+<p>${appCtx ? "登录后回到 Vibing Studio" : "登录后连接你的电脑，使用其中的会话、终端和文件"}</p>
 <a href="${href}"><svg viewBox="0 0 16 16"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>使用 GitHub 登录</a>
 <button type="button" class="pk" id="pk" hidden>${passkeyIcon}使用通行密钥登录</button>
 <div class="pkmsg" id="pkmsg"></div>
@@ -277,7 +294,7 @@ async function currentUser(req, env) {
 // 本地还有一个测试账号 id 2（/auth/login?dev=2，自动测试用，数据和 id 1 分开）
 const ids = (s) => String(s || "").split(",").map((x) => x.trim()).filter((x) => /^\d+$/.test(x));
 const devUser = (env, id) => !!env.DEV_LOGIN && (String(id) === "1" || String(id) === "2");
-const privateOk = (env, id) => !env.ONLY_IDS || ids(env.ONLY_IDS).includes(String(id)) || devUser(env, id);
+const privateOk = (env, id) => (!env.ONLY_IDS && env.PRIVATE_SITE !== "1") || ids(env.ONLY_IDS).includes(String(id)) || devUser(env, id);
 const isAdmin = (env, user) => ids(env.ADMIN_IDS).includes(String(user.github_id)) || devUser(env, user.github_id);
 
 // ---- 登录 ----

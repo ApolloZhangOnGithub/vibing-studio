@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Vibing Studio 的回归测试（端到端）：用测试 App（单独的 bundle id beer.paimon.terminal.rdptest、假的家目录、本机的网页服务）跑 tests/ 里的用例，
 #   每个用例是一段在 App 页面里跑的 JS（返回一个结果对象），这里按 CHECKS 判过没过。
-#     python3 tools/e2e/run.py                 全部
+#     python3 tools/e2e/run.py --all           全部
 #     python3 tools/e2e/run.py rdp_static fav_ui
 #     python3 tools/e2e/run.py --build ...     先重编测试 App（改了 app/ 里的原生代码时）
 #   产物（家目录、结果、截图、日志）在 ~/Library/Caches/VibingStudio/e2e/<时间>/，不进 iCloud。
@@ -140,10 +140,13 @@ def save_shots(work, name, o, path=""):
 
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
-    if "--build" in sys.argv or not os.path.exists(APP): build_app()
+    if not args and "--all" not in sys.argv:
+        print("请选择相关用例：" + ", ".join(TESTS) + "；完整回归需显式传 --all")
+        return 0
     names = args or [n for n in TESTS if not TESTS[n].get("manual")] # manual：只在点名时跑（测量用的，不算回归）
     bad = [n for n in names if n not in TESTS]
     if bad: sys.exit("unknown tests: %s (have: %s)" % (", ".join(bad), ", ".join(TESTS)))
+    if "--build" in sys.argv or not os.path.exists(APP): build_app()
     work = os.path.join(CACHE, "e2e", time.strftime("%Y%m%d-%H%M%S")); os.makedirs(work)
     print("results:", work, flush=True)
     procs = []

@@ -110,8 +110,8 @@
       categories: [{ zh: "AI", en: "AI" }, { zh: "聊天", en: "Chat" }],
       links: [{ zh: "Codex 文档", en: "Codex Docs", url: "https://developers.openai.com/codex" }, { zh: "设置文件", en: "Settings File", file: "~/.codex/config.toml" }],
       readme: {
-        zh: "# Codex\n\n在 Vibing Studio 里看、接着用这台 Mac 上的 Codex 会话（`~/.codex/sessions`）。会话用你选的外壳显示——比如 Claude Code 风格的 TUI。\n\n## 功能\n\n- **会话列表**：侧栏、Agent Finder 里列出这台 Mac 上的 Codex 会话。\n- **记录**：`local.codex:<会话>` 打开一段会话；它在别处跑，这里跟着读新写进来的。\n- **接着说**：`codex exec resume <会话>`；它正开在 Codex 里时用 `codex queue` 排进去。\n\n## 要求\n\n- 这台 Mac 上装有 Codex（`codex` 命令）。\n",
-        en: "# Codex\n\nRead and continue the Codex sessions on this Mac (`~/.codex/sessions`) inside Vibing Studio, shown with the wrapper you choose — for example the Claude Code style TUI.\n\n## Features\n\n- **Sessions**: the side bar and Agent Finder list the Codex sessions on this Mac.\n- **Transcripts**: `local.codex:<session>` opens a session; while it runs elsewhere, new output streams in.\n- **Keep talking**: `codex exec resume <session>`; when it's open in Codex, messages are queued with `codex queue`.\n\n## Requirements\n\n- Codex installed on this Mac (the `codex` command).\n" } },
+        zh: "# Codex\n\n在 Vibing Studio 里看、接着用这台 Mac 上的 Codex 会话（`~/.codex/sessions`）。会话用你选的外壳显示——比如 Claude Code 风格的 TUI。\n\n## 功能\n\n- **会话列表**：侧栏、Agent Finder 里列出这台 Mac 上的 Codex 会话。\n- **记录**：`local.codex:<会话>` 打开一段会话；它在别处跑，这里跟着读新写进来的。\n- **接着说**：`codex exec resume <会话>`；它正开在 Codex 里时用 `codex queue` 排进去。\n- **联系其他会话**：启用连接器会为当前用户安装消息技能。可以说「请把构建结果发给 Studio 里的『发布检查』会话」。\n\n## 要求\n\n- 这台 Mac 上装有 Codex（`codex` 命令）。\n",
+        en: "# Codex\n\nRead and continue the Codex sessions on this Mac (`~/.codex/sessions`) inside Vibing Studio, shown with the wrapper you choose — for example the Claude Code style TUI.\n\n## Features\n\n- **Sessions**: the side bar and Agent Finder list the Codex sessions on this Mac.\n- **Transcripts**: `local.codex:<session>` opens a session; while it runs elsewhere, new output streams in.\n- **Keep talking**: `codex exec resume <session>`; when it's open in Codex, messages are queued with `codex queue`.\n- **Message another conversation**: enabling the connector installs the messaging skill for your user account. Try “Send the build results to the Release checks conversation in Studio.”\n\n## Requirements\n\n- Codex installed on this Mac (the `codex` command).\n" } },
     { id: "pi", name: "pi", icon: "", cmd: "pi", third: true, desc: "在 Vibing Studio 中使用 pi：这台电脑上的 pi 会话都能接着说", descEn: "Work with pi in Vibing Studio: pick up any pi session on this computer and keep going",
       publisher: "Vibing Studio", publisherId: "vibing-studio", verified: true, domain: "pi.dev", homepage: "https://github.com/earendil-works/pi", version: "0.1.0", updated: "2026-10-07", builtin: false, files: ["studio/pi.js"],
       logo: '<svg viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg"><path d="' + SQ_D + '" fill="#fff"/><g transform="translate(17 17) scale(0.0639)">' + PI_MARK + "</g></svg>", // 白底上 pi 自己的彩色标志
@@ -127,7 +127,7 @@
       } },
     { id: "dsh", name: "DeepSeek Harness", cmd: "dsh", logo: window.TSU_LOGOS.dsh, third: true, settings: "connectors/dsh", version: "0.1.0", publisher: "Vibing Studio",
       desc: "按工作目录查看和继续本机 DSH 会话", descEn: "Browse and continue local DSH sessions by workspace" },
-    { id: "agy", name: "Google Antigravity", cmd: "agy", readme: { zh: "在左侧 Agents 中展开 Google Antigravity，点击会话标题即可查看对话。会话从本机 JSONL 记录加载。", en: "Expand Google Antigravity in Agents and select a session to read its transcript from local JSONL files." }, settings: "connectors/agy", version: "0.1.0", logo: window.TSU_LOGOS.agy, builtin: true, desc: "查看本机会话记录", descEn: "Read local session transcripts", homepage: "https://antigravity.google/", publisher: "Vibing Studio" },
+    { id: "agy", name: "Google Antigravity", cmd: "agy", readme: { zh: "在左侧 Agents 中展开 Google Antigravity，点击会话标题即可查看对话。会话从本机 JSONL 记录加载。在 Studio 中新建或接管会话后，可以说「请把构建结果发给 Studio 里的『发布检查』会话」。", en: "Expand Google Antigravity in Agents and select a session to read its transcript from local JSONL files. In a conversation started or resumed by Studio, try “Send the build results to the Release checks conversation in Studio.”" }, settings: "connectors/agy", version: "0.1.0", logo: window.TSU_LOGOS.agy, builtin: true, desc: "查看本机会话记录", descEn: "Read local session transcripts", homepage: "https://antigravity.google/", publisher: "Vibing Studio" },
     { id: "teyvat", name: "Teyvat", icon: "", cmd: "genshin", third: true, desc: "在 Vibing Studio 中使用 Teyvat：这台电脑上的 Teyvat agent 都能看，后台运行的能直接对话", descEn: "Work with Teyvat in Vibing Studio: see every Teyvat agent on this computer and talk to the ones running in the background",
       publisher: "Vibing Studio", publisherId: "vibing-studio", verified: true, domain: "paimon.beer", homepage: "https://paimon.beer", version: "0.1.0", updated: "2026-10-13", builtin: false, files: ["studio/teyvat.js"],
       logo: '<svg viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg"><path d="' + SQ_D + '" fill="#0a1424"/><image href="' + TY_SRC + '" x="7" y="7" width="50" height="50"/></svg>', // 深蓝底上一颗提瓦特
@@ -219,7 +219,10 @@
     var sh = "for c in claude codex pi agy dsh; do p=$(command -v $c 2>/dev/null); if [ -n \"$p\" ]; then v=$($c --version 2>/dev/null | head -1); echo \"$c|$p|$v\"; else echo \"$c||\"; fi; done; " +
       // Teyvat：genshin 不问 --version（它的 launcher 会做别的事）——版本读它自己记的 ~/.teyvat/agent/version.json
       "p=$(command -v genshin 2>/dev/null); [ -z \"$p\" ] && [ -x \"$HOME/.local/bin/genshin\" ] && p=\"$HOME/.local/bin/genshin\"; v=$(sed -n 's/.*\"genshin\" *: *\"\\([^\"]*\\)\".*/\\1/p' \"$HOME/.teyvat/agent/version.json\" 2>/dev/null | head -1); echo \"genshin|$p|$v\"";
-    return (L.ready || Promise.resolve()).then(function () { return L.exec({ cmd: sh }); }).then(function (r) {
+    return (L.ready || Promise.resolve()).then(function () {
+      if (window.nadosNative?.platform === "windows") return window.nadosNative.call("connectors.detect");
+      return L.exec({ cmd: sh });
+    }).then(function (r) {
       var next = {};
       String(r.out || "").split("\n").forEach(function (l) { var m = l.split("|"); if (m.length < 3) return; var id = m[0] === "claude" ? "claude-code" : m[0] === "genshin" ? "teyvat" : m[0]; next[id] = { found: !!m[1], path: m[1], version: m.slice(2).join("|").trim(), at: Date.now() }; });
       found = next;
@@ -482,8 +485,11 @@
       setTimeout(function () { if (TSU_AGY.enabled() && !loadedAt) refreshAgy(); }, 0);
     }
     setInterval(function () {
-      if ((!document.hidden || sessions.some(s => s.workingSince)) && TSU_AGY.enabled() && loadedAt && !pending) refreshAgy();
+      if (!TSU_AGY.enabled() || !loadedAt || pending) return;
+      const active = sessions.some(s => s.workingSince);
+      if (!document.hidden && document.hasFocus() || active || Date.now() - loadedAt >= 60000 && !document.hidden) refreshAgy();
     }, 5000);
+    window.addEventListener("focus", function () { if (TSU_AGY.enabled() && Date.now() - loadedAt >= 5000) refreshAgy(); });
     function findSession(id) { return sessions.find(function (s) { return s.sessionId === id; }); }
     TSU_AGY.ensure = function (id) {
       var A = window.TSU_AGENTS, aid = "agy:" + id;
@@ -518,6 +524,11 @@
         });
       }
       function addEvent(turn, event, tools) {
+        if (turn.error) {
+          turn.parts.push({kind:"agyError", text:turn.error});
+          delete turn.error;
+        }
+        if (event.role === "system_error") { turn.error = event.text; return; }
         if (event.role === "tool") {
           var tool = tools.get(event.id);
           if (!tool) {
@@ -552,12 +563,21 @@
               ...(Array.isArray(q.options) ? q.options.map(option => "  · " + (typeof option === "string" ? option : option.label || JSON.stringify(option))) : [])
             ]).concat(result);
           }
-          if (event.action === "manage_subagents" || event.action === "invoke_subagent") {
+          if (event.action === "invoke_subagent") {
+            var children = event.children || [{title: event.taskArgs?.Role || event.title, prompt: event.taskArgs?.Prompt, error: event.error}];
+            tool.taskHeading = "Spawn " + children.length + (children.length === 1 ? " subagent" : " subagents");
+            tool.spawnChildren = children;
+            var instructions = children.map(child => String(child.prompt || "").split(/\r?\n/).map(line => line.trim()).filter(Boolean));
+            tool.spawnBrief = children.length > 1 && instructions[0].find(line =>
+              line.length > 20 && !line.includes("/") && instructions.every(lines => lines.includes(line))) || "";
+            tool.summary = tool.taskHeading;
+          }
+          if (event.action === "manage_subagents") {
             var args = event.taskArgs || {};
             var action = String(args.Action || "").replace(/^"|"$/g, "");
             var body = String(event.error || event.output || "").split(/\r?\n/).filter(l => !/^(Created|Completed) At:/.test(l)).join("\n").trim();
             var list = /^You have (\d+) active subagent\(s\):\s*([\s\S]*)$/.exec(body);
-            tool.taskHeading = event.action === "invoke_subagent" ? "Spawn subagent" : action === "list" ? "List subagents" : "Manage subagents";
+            tool.taskHeading = action === "list" ? "List subagents" : "Manage subagents";
             tool.detail = body.split("\n");
             tool.summary = body.split("\n")[0] || action || tool.taskHeading;
             if (list) {
@@ -624,7 +644,7 @@
           if (event.status === "completed") tool.status = "done";
           if (event.output) tool.out = tool.name === "web_search" ? event.output.replace(/^(?:(?:Created|Completed) At:[^\n]*\n)+/, "") : event.output;
         } else if (event.role === "thinking") {
-          turn.parts.push({ kind: "agyThinking", text: event.text, seconds: event.seconds });
+          turn.parts.push({ kind: "agyThinking", step: event.step, text: event.text, seconds: event.seconds });
           turn.thinking = turn.thinking ? turn.thinking + "\n\n" + event.text : event.text;
         } else if (event.role === "agent_message_chunk") {
           var last = turn.parts[turn.parts.length - 1];
@@ -654,6 +674,48 @@
       }
       var workingKey = "tsu-agy-working:" + id;
       var restoredWorking = Number(sessionStorage.getItem(workingKey)) > Date.now() - 60000;
+      var plannerWatch, plannerRetry = 0, plannerPaint = 0;
+      function stopPlanner() {
+        const watch = plannerWatch;
+        plannerWatch = null;
+        watch?.proc?.kill();
+        cancelAnimationFrame(plannerPaint);
+        plannerPaint = 0;
+        rt.plannerFrame = null;
+      }
+      async function watchPlanner() {
+        if (plannerWatch || !listeners.size || Date.now() < plannerRetry) return;
+        const watch = plannerWatch = {};
+        let buffer = "";
+        try {
+          const helper = await TSU_LOCAL.studioHelper("agy_sessions.py");
+          if (plannerWatch !== watch) return;
+          watch.proc = TSU_LOCAL.proc({argv:["python3", helper, "--watch-planner", id]}, (chunk, error) => {
+            if (error || plannerWatch !== watch) return;
+            const lines = (buffer + chunk).split("\n");
+            buffer = lines.pop();
+            for (const line of lines) {
+              if (!line) continue;
+              const update = JSON.parse(line);
+              const prior = rt.plannerFrame?.step === update.step ? rt.plannerFrame : null;
+              rt.plannerFrame = update.step == null ? null : {
+                ...update, thought: update.thought ?? (prior?.thought || "") + (update.thoughtDelta || ""),
+                answer: update.answer ?? (prior?.answer || "") + (update.answerDelta || "")
+              };
+            }
+            if (!plannerPaint) plannerPaint = requestAnimationFrame(() => {
+              plannerPaint = 0;
+              const turn = session.turns.at(-1);
+              if (turn) listeners.forEach(fn => fn("turn", turn));
+            });
+          }, () => {
+            if (plannerWatch === watch) { plannerWatch = null; plannerRetry = Date.now() + 5000; }
+          });
+          await watch.proc.started;
+        } catch (_) {
+          if (plannerWatch === watch) { plannerWatch = null; plannerRetry = Date.now() + 5000; }
+        }
+      }
       async function updateScreen() {
         if (screenBusy || Date.now() < nextScreen) return;
         var current = findSession(id);
@@ -718,6 +780,7 @@
           observedWorking = working;
           listeners.forEach(fn => fn("status"));
         }
+        if (!rt.headless()) watchPlanner(); else if (plannerWatch) stopPlanner();
         updateScreen();
         if ((working || rt.schedules?.some(task => task.status === "running") || rt.tasks.some(task => task.kind === "shell" && task.status === "running")) && rt.lastWorkingSecond !== Math.floor(Date.now()/1000)) { rt.lastWorkingSecond = Math.floor(Date.now()/1000); listeners.forEach(fn => fn("status")); }
         checking = true;
@@ -735,7 +798,7 @@
       }
       async function load(observedRevision) {
         var changes = null, appended = [];
-        var scope = hostKey("agy-history-branch-v1:" + (window.TSU_UID || 0) + ":" + id);
+        var scope = hostKey("agy-history-branch-v3:" + (window.TSU_UID || 0) + ":" + id);
         async function applyMessages(messages) {
           rt.contextTokens = messages.contextTokens;
           rt.contextLimit = messages.contextLimit;
@@ -774,6 +837,7 @@
               deadline = performance.now() + 5;
             }
             if (message.role === "user_message_chunk") {
+              turn.agyUserStep = message.step;
               readPrompt(turn, message.text);
               var start = Number.isFinite(message.start_ms) ? message.start_ms : Date.parse(message.created_at);
               if (Number.isFinite(start)) turn.at = start;
@@ -782,7 +846,9 @@
           }
           var matched = new Set();
           optimisticTurns = optimisticTurns.filter(function (entry) {
-            var index = turns.findIndex((t, i) => i >= entry.start && !matched.has(i) &&
+            // Rewind can put the accepted prompt before its original list position.
+            // Its recorded creation time still identifies it as a new submission.
+            var index = turns.findIndex((t, i) => (i >= entry.start || t.at >= entry.turn.at) && !matched.has(i) &&
               (t.wireAsk || t.ask) === (entry.turn.wireAsk || entry.turn.ask));
             if (index < 0) return true;
             matched.add(index);
@@ -798,7 +864,9 @@
             if (!activeThoughts.has(thought) || turn.parts.includes(thought)) return;
             var saved = thought.text && turn.parts.findLast(p => p.kind === "agyThinking" && p.text &&
               (thought.text.startsWith(p.text) || p.text.startsWith(thought.text)));
-            if (saved && saved.text.length >= thought.text.length) return;
+            // A recorded tool or reply closes this thought. Older ACP owners can
+            // stream several steps as one string; never replace the closed step.
+            if (saved && (saved.text.length >= thought.text.length || turn.parts.at(-1) !== saved)) return;
             liveThoughts.set(turn, thought);
             if (saved) turn.parts[turn.parts.indexOf(saved)] = thought;
             else {
@@ -813,7 +881,7 @@
             var index = previous.length - 1;
             if (index >= 0 && hashes[index] !== turnHashes[index]) {
               var last = previous[index];
-              delete last.stats; delete last.answer; delete last.thinking;
+              delete last.stats; delete last.error; delete last.answer; delete last.thinking;
               Object.assign(last, turns[index]);
               changes.push(last);
             }
@@ -892,7 +960,7 @@
             followTimer = setInterval(follow, 400);
           }
           if (!session.turns.length && !loading) loading = load();
-          return function () { listeners.delete(fn); if (!listeners.size) { clearInterval(followTimer); followTimer = null; document.removeEventListener("tsu-agy-quota", quotaChanged); } };
+          return function () { listeners.delete(fn); if (!listeners.size) { clearInterval(followTimer); stopPlanner(); followTimer = null; document.removeEventListener("tsu-agy-quota", quotaChanged); } };
         },
         get tabLightReady() { return !!revision && (rt.headless() || screenReceived); },
         ready: function () { return loading || (revision && info.path ? Promise.resolve() : (loading = load())); },
@@ -1068,9 +1136,9 @@
                 liveThoughts.set(turn, liveThought);
                 var delta = event.delta || "";
                 liveThought.text = delta.startsWith(liveThought.text) ? delta : liveThought.text + delta;
-                var stored = turn.parts.find(p => p.kind === "agyThinking" && !p.streaming && liveThought.text && p.text &&
+                var stored = turn.parts.findLast(p => p !== liveThought && p.kind === "agyThinking" && !p.streaming && liveThought.text && p.text &&
                   (p.text.startsWith(liveThought.text) || liveThought.text.startsWith(p.text)));
-                if (stored && stored.text.length < liveThought.text.length) turn.parts[turn.parts.indexOf(stored)] = liveThought;
+                if (stored && turn.parts.at(-1) === stored && stored.text.length < liveThought.text.length && !turn.parts.includes(liveThought)) turn.parts[turn.parts.indexOf(stored)] = liveThought;
                 else if (!stored && !turn.parts.includes(liveThought)) turn.parts.push(liveThought);
                 listeners.forEach(fn => fn("turn", turn));
                 return;
@@ -1130,10 +1198,20 @@
         record: no, setGoal: no, clearGoal: no, clear: no, bang: no, wakeUp: no,
         setAccess: no, resume: no, afterReload: no,
         efforts: function () {
-          var base = rt.model().id?.replace(/-(low|medium|high|xhigh|max)$/, "");
+          var liveModel = rt.liveFooter?.split(/\s*·\s*/)[1];
+          var selected = !rt.headless() && liveModel
+            ? modelChoices.find(m => m.name.replace(/ \((low|medium|high|xhigh|max)\)$/i, "") === liveModel)
+            : rt.model();
+          var base = selected?.id?.replace(/-(low|medium|high|xhigh|max)$/, "");
           return ["low", "medium", "high", "xhigh", "max"].filter(level => modelChoices.some(m => m.id === base + "-" + level));
         },
-        setEffort: function (level) {
+        setEffort: async function (level) {
+          if (!rt.efforts().includes(level)) throw new Error("当前模型不支持此思考强度");
+          if (!rt.headless()) {
+            const ack = await readAgy(["--send-iterm", id, "--message", "/effort " + level, "--slash-command"]);
+            if (!ack.sent) throw new Error("AGY 终端未接收强度设置");
+            return;
+          }
           var base = rt.model().id?.replace(/-(low|medium|high|xhigh|max)$/, "");
           return rt.setModel(base + "-" + level);
         }

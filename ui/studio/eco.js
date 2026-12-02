@@ -74,6 +74,7 @@
       var en = (st.json && st.json.enabledPlugins) || {}, plugs = (ip.json && ip.json.plugins) || {};
       var tasks = Object.keys(plugs).map(function (id) {
         var e = (Array.isArray(plugs[id]) ? plugs[id] : [plugs[id]])[0] || {}, at = id.lastIndexOf("@"), pth = e.installPath || "";
+        if (pth.startsWith("~/")) pth = H + pth.slice(1);
         var pl = { id: id, name: at > 0 ? id.slice(0, at) : id, market: at > 0 ? id.slice(at + 1) : "", version: e.version || "", scope: e.scope || "", at: e.installedAt || "", path: pth, enabled: en[id] !== false, desc: "" };
         out.plugins.push(pl);
         if (!pth) return null;

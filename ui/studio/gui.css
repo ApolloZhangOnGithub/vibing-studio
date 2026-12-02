@@ -101,6 +101,14 @@ button.gv-more:hover, .gv-gmore:hover { color: var(--st-fg); text-decoration: un
 .gv-tm { flex: none; margin-left: 8px; color: var(--st-dim); font-size: 12px; font-variant-numeric: tabular-nums; }
 .gv-rows > .gv-tool > .gv-sum > .gv-tm { margin-left: auto; padding-left: 12px; }
 .gv-rows > .gv-tool > .gv-sum > i { margin-left: 4px; }
+.gv-activity-rows { margin: 2px 0 2px 5px; padding-left: 10px; border-left: 1px solid var(--st-line); }
+.gv-activity-line { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 6px; min-width: 0; }
+.gv-activity-name { overflow-wrap: anywhere; }
+.gv-activity-name a { color: var(--st-blue, var(--st-lav)); text-decoration: none; }
+.gv-activity-name a:hover { text-decoration: underline; }
+.gv-activity-meta, .gv-activity-skip { color: var(--st-dim); font-size: .92em; overflow-wrap: anywhere; }
+.gv-activity-meta.err, .gv-activity.bad > .gv-sum { color: var(--st-red); }
+.gv-activity.open .gv-activity-item + .gv-activity-item { margin-top: 6px; }
 
 /* 大卡片（点开看全的输出）：离得远的不画 */
 /* 卡片不再单独 content-visibility: auto：刚换上去的卡片先按占位的 160px 排、下一帧才按真高度排——在跑的那张每秒重画，看着就一跳一跳（离得远的整问由 .gv-far 收着） */

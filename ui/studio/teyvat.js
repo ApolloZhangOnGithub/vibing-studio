@@ -79,19 +79,26 @@
       var has = {}; rs[0].forEach(function (f) { has[f.name] = f; });
       var files = rs[1].filter(function (f) { return !f.dir && /\.jsonl$/.test(f.name); }).sort(function (x, y) { return x.name < y.name ? -1 : x.name > y.name ? 1 : 0; });
       var last = files[files.length - 1], p = ps[id], running = !!p;
-      var paused = !!(has.paused || rs[3]);
+      // A previous process can leave its transient sleep markers behind.
+      var startedAt = has["main.pid"]?.mtime || 0;
+      var currentMarker = function (name) {
+        var marker = has[name];
+        return marker && marker.mtime >= startedAt ? marker : null;
+      };
+      var sleep = currentMarker("main-hibernate"), rest = currentMarker("main-resting");
+      var paused = has.paused || rs[3];
       var x = {
         id: id, conn: "teyvat", name: rs[2] || a.name || id, kind: a.kind || "", note: a.note || "", model: a.model || "", org: a.org || "",
         created: ts(a.created), lastSeen: typeof a.lastSeen === "number" ? a.lastSeen : ts(a.lastSeen),
         running: running, mode: !running ? "offline" : has.detached ? "bg" : "fg",
-        state: !running ? "offline" : paused ? "paused" : has["main-hibernate"] ? "hibernating" : has["main-resting"] ? "waiting" : "working",
-        stateAt: !running ? 0 : ((has["main-hibernate"] || has["main-resting"] || has.paused || {}).mtime || (last && last.mtime) || 0),
+        state: !running ? "offline" : paused ? "paused" : sleep ? "hibernating" : rest ? "waiting" : "working",
+        stateAt: !running ? 0 : ((paused || sleep || rest || {}).mtime || startedAt || (last && last.mtime) || 0),
         pid: p ? p.pid : 0, tty: p ? p.tty : "", sess: p ? p.sess : "",
         files: files.map(function (f) { return { name: f.name, size: f.size, mtime: f.mtime }; }),
         path: last ? sd + "/" + last.name : "", size: last ? last.size : 0, mtime: last ? last.mtime : 0, wakeAt: 0,
         fifo: !!has["headless-in"],
       };
-      if (!has["main-hibernate"] || !has["wake-at"]) return x;
+      if (!sleep || !has["wake-at"]) return x;
       return readJSON(ph + "/RuntimeCache/" + id + "/wake-at").then(function (j) { x.wakeAt = j && +j.until || 0; return x; });
     });
   }

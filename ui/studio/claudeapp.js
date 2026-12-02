@@ -267,10 +267,10 @@
     cc.forEach(function (x) { var k0 = "cc:" + x.id; if (EXTS.arch[k0] && !archived) return; var t = +new Date(x.mtime || x.updated || x.t || 0) || 0; out.push({ kind: "cc", id: x.id, name: EXTS.name[k0] || x.title || x.id, dim: !EXTS.name[k0] && !!x.dimTitle, pinned: !!EXTS.pin[k0], arch: !!EXTS.arch[k0], t: t, c: +new Date(x.created || x.ctime || 0) || t, state: stNow("cc:" + x.id, x.live && x.live.status === "busy"), live: !!x.live, cwd: x.cwd || "", job: x.job || "", env: "cc" }); });
     // Codex 的会话（连接器开着才有，codex.js）：最近的 60 个（搜的时候全部）；归档的只在看「已归档」时列
     var CX = window.TSU_CODEX;
-    if (CX) CX.list().filter(function (x) { return archived || !(x.archived || EXTS.arch["cx:" + x.id]); }).filter((x,i) => Q.trim() || i < 60 || x.live || openIds.has("cx:" + x.id)).forEach(function (x) { var k1 = "cx:" + x.id; out.push({ kind: "cx", id: x.id, name: EXTS.name[k1] || x.title || x.id, dim: !EXTS.name[k1] && !!x.dimTitle, pinned: !!EXTS.pin[k1], arch: !!(x.archived || EXTS.arch[k1]), t: x.mtime || 0, c: x.mtime || 0, state: stNow("cx:" + x.id, x.live && x.live.status === "busy"), cwd: x.cwd || "", env: "cx" }); });
+    if (CX) CX.list().filter(function (x) { return archived || !(x.archived || EXTS.arch["cx:" + x.id]); }).filter((x,i) => Q.trim() || i < 60 || EXTS.pin["cx:" + x.id] || x.live || openIds.has("cx:" + x.id)).forEach(function (x) { var k1 = "cx:" + x.id; out.push({ kind: "cx", id: x.id, name: EXTS.name[k1] || x.title || x.id, dim: !EXTS.name[k1] && !!x.dimTitle, pinned: !!EXTS.pin[k1], arch: !!(x.archived || EXTS.arch[k1]), t: x.mtime || 0, c: x.mtime || 0, state: stNow("cx:" + x.id, x.live && x.live.status === "busy"), cwd: x.cwd || "", env: "cx" }); });
     // pi 的会话（连接器开着才有，pi.js）：同 Codex——最近的 60 个（搜的时候全部）；名字是 pi 自己的（改名写进它的记录）
     var PI = window.TSU_PI;
-    if (PI) PI.list().filter(function (x) { return archived || !EXTS.arch["pi:" + x.id]; }).filter((x,i) => Q.trim() || i < 60 || x.live || openIds.has("pi:" + x.id)).forEach(function (x) { var k2 = "pi:" + x.id; out.push({ kind: "pi", id: x.id, name: x.title || x.id, dim: !!x.dimTitle, pinned: !!EXTS.pin[k2], arch: !!EXTS.arch[k2], t: x.mtime || 0, c: x.mtime || 0, state: stNow(k2, x.live && x.live.status === "busy"), live: !!x.live, cwd: x.cwd || "", env: "pi" }); });
+    if (PI) PI.list().filter(function (x) { return archived || !EXTS.arch["pi:" + x.id]; }).filter((x,i) => Q.trim() || i < 60 || EXTS.pin["pi:" + x.id] || x.live || openIds.has("pi:" + x.id)).forEach(function (x) { var k2 = "pi:" + x.id; out.push({ kind: "pi", id: x.id, name: x.title || x.id, dim: !!x.dimTitle, pinned: !!EXTS.pin[k2], arch: !!EXTS.arch[k2], t: x.mtime || 0, c: x.mtime || 0, state: stNow(k2, x.live && x.live.status === "busy"), live: !!x.live, cwd: x.cwd || "", env: "pi" }); });
     // Teyvat 的 agent（连接器开着才有，teyvat.js）：没归档的都列；在做什么照它自己的状态（工作中 = working，等待 / 休眠 = waiting）
     if (connOn("dsh")) TSU_DSH.list().forEach(function (x) {
       var key = "dsh:" + x.id;
@@ -316,14 +316,14 @@
   var tildeOf = function (p) { var h = homeDir(); p = String(p || ""); return h && (p === h || p.indexOf(h + "/") === 0) ? "~" + p.slice(h.length) : p; };
   // 同名的 Claude Code 会话：名字后面淡淡地带短 id（TSU_CLAUDE.dupTag）
   var dupOf = function (x) { return x && x.kind === "cc" && window.TSU_CLAUDE && TSU_CLAUDE.dupTag ? TSU_CLAUDE.dupTag(x.id, x.name) : ""; };
-  function row(x, cur) {
+  function row(x, cur, pinnedSection) {
     var dots = getK("claudeDots", true) !== false, when = getK("claudeTime", false) === true, un = !!UNREAD[keyOf(x.kind, x.id)], s = dots ? stOf(x, un) : "";
     // 提示：名字；哪个连接器（Claude Code、Codex 还有目录）；状态
     var tip = x.name + "\n" + (CONN[x.kind] ? CONN[x.kind].name : "") + (x.cwd ? " · " + tildeOf(x.cwd) : "") + (x.dev ? " · " + tr("正在 ", "running on ") + x.dev + tr(" 上运行", "") : "") +
       (x.arch ? " · " + tr("已归档", "Archived") : "") + (ST_TIP[s] ? " · " + tr(ST_TIP[s][0], ST_TIP[s][1]) : un && s !== "unread" ? " · " + tr("未读", "Unread") : "");
     // 前面是连接器的小图标（状态是它右下角的小点）；右边：多久以前（开着「显示时间」）；指着这一行时换成 ⋮（会话菜单）
     return '<div class="ca-it' + (cur ? " on" : "") + (x.arch ? " arch" : "") + (x.dim ? " dimt" : "") /* 没有像样标题的：目录名 + 时间，淡的 */ + (un ? " unread" : "") + '" data-id="' + esc(x.id) + '" data-kind="' + x.kind + '" title="' + esc(tip) + '">' +
-      '<i class="ca-ico ca-k-' + x.kind + (s ? " s-" + s : "") + '">' + (CONN[x.kind] ? CONN[x.kind].glyph : "") + (s ? '<b class="ca-bdg"></b>' : "") + "</i>" +
+      (x.pinned && !pinnedSection ? '<i class="ca-origin-pin" aria-label="' + tr("置顶", "Pinned") + '">' + S.menuIcons().pin + '</i>' : "") + '<i class="ca-ico ca-k-' + x.kind + (s ? " s-" + s : "") + '">' + (CONN[x.kind] ? CONN[x.kind].glyph : "") + (s ? '<b class="ca-bdg"></b>' : "") + "</i>" +
       '<span class="ca-name">' + esc(x.name) + (dupOf(x) ? ' <small class="ttag">' + esc(dupOf(x)) + "</small>" : "") + "</span>" + (when ? '<span class="ca-when">' + esc(ago(x.t)) + "</span>" : "") + '<button class="ca-rowmore" data-rm="1" title="' + esc(tr("更多", "More")) + '">' + IC.more + "</button></div>";
   }
   // 状态分组的几段（顺序）；排序
@@ -345,8 +345,8 @@
       if (st === "archived" && !x.arch) return false;
       return !env.length || env.indexOf(x.env) >= 0;
     });
-    var pinned = sorted(items.filter(function (x) { return x.pinned; })), rest = sorted(items.filter(function (x) { return !x.pinned; })), out = [];
-    if (pinned.length) out.push({ key: "pin", label: tr("已固定", "Pinned"), items: pinned, pin: true });
+    var pinned = sorted(items.filter(function (x) { return x.pinned; })), rest = sorted(items), out = [];
+    if (pinned.length) out.push({ key: "pin", label: tr("置顶", "Pinned"), items: pinned, pin: true });
     if (g === "connector") CONN_ORDER.forEach(function (k) { if (connOn(k)) out.push({ key: "c:" + k, conn: k, label: CONN[k].name, items: rest.filter(function (x) { return x.kind === k; }) }); });
     else if (g === "date") { var t0 = today0(); out.push({ key: "d:today", label: tr("今天", "Today"), items: rest.filter(function (x) { return x.t >= t0; }) }, { key: "d:older", label: tr("更早", "Older"), items: rest.filter(function (x) { return x.t < t0; }) }); }
     else if (g === "status") ST_GROUPS.forEach(function (s) { out.push({ key: "s:" + s[0], label: tr(s[1], s[2]), items: rest.filter(function (x) { return stKey(x) === s[0]; }) }); });
@@ -390,10 +390,10 @@
       if (s.conn) add = '<button class="ca-ib ca-shflt' + (only ? " on" : "") + '" data-only="' + esc(s.key) + '" title="' + esc(only ? tr("显示全部", "Show all") : tr("显示运行中或已打开", "Show running or open")) + '">' + (only ? IC.funnelOn : IC.funnel) + "</button>" + add;
       h += '<div class="ca-sec' + (s.conn ? " ca-csec" : "") + '" data-key="' + esc(s.key) + '"><div class="ca-sh ca-shx" data-fold="' + esc(s.key) + '" role="button" tabindex="0"><i class="ca-fchev">' + IC.down + "</i>" +
         '<span class="ca-shl">' + esc(s.label) + '</span><span class="ca-cnt">' + (only ? its.length + " / " + s.items.length : its.length) + '</span><span class="ca-fill"></span>' + add + "</div>" +
-        '<div class="ca-sbody"><div class="ca-sbody-in">' + shown.map(function (x) { return row(x, curId(x)); }).join("") +
+        '<div class="ca-sbody"><div class="ca-sbody-in">' + shown.map(function (x) { return row(x, curId(x), s.pin); }).join("") +
         (hid ? '<div class="ca-smore" data-more="' + esc(s.key) + '" role="button">' + esc(tr("另外 " + hid + " 个", "Show " + hid + " more")) + "</div>"
           : !searching && long ? '<div class="ca-smore" data-more="' + esc(s.key) + '" role="button">' + esc(tr("收起", "Show less")) + "</div>" : "") +
-        rest.map(function (x) { return row(x, curId(x)); }).join("") + "</div></div></div>";
+        rest.map(function (x) { return row(x, curId(x), s.pin); }).join("") + "</div></div></div>";
     });
     if (!R.total) h += '<div class="ca-none">' + esc(R.filtered ? tr("没有匹配的会话", "No matching sessions") : tr("还没有会话", "No sessions yet")) + "</div>";
     // 归档了的会话：列表最后一行「已归档」点进去看（同 Claude App 边栏最下面那一项）；看着已归档时，顶上一行「全部会话」回来（用户 2026-10-28：看不到归档的）
@@ -443,7 +443,7 @@
     S.menu(items, { el: el, side: "below-right" });
   }
   function paintAcct(w) {
-    // 头像、名字——agent 怎么称呼你（设置 › 账号里填的；没填是名字，再没有才是 GitHub 账号），同 Claude App 左下角的「Kezhen」；
+    // 头像、名字——agent 怎么称呼你（设置 › 账号里填的；没填是名字，再没有才是 GitHub 账号），同 Claude App 左下角的账号名；
     // 管理员后面写一个「管理员」（同 Claude App 的「Max」）；余额不放这里——在账户菜单 › 用量里看。GitHub 账号在账户菜单最上面那一行
     var A = Ag(), me = A && A.me ? A.me() || {} : {}, login = me.login || "", role = me.admin ? tr("管理员", "Admin") : "";
     var nm = String(getK("callMe", "") || me.fullName || me.name || login || "").trim();
@@ -1337,8 +1337,8 @@
       { label: tr("打开位置", "Open in"), items: openIn },
       kind === "cc" && window.TSU_CCINFO ? { label: tr("详情", "Details"), acc: "I", run: function () { TSU_CCINFO.open(id); } } : null, // 名字、ID、创建、工作时长、Token……（ccinfo.js）
       { sep: true },
-      a && !a.archived ? { label: a.pinned ? tr("取消固定", "Unpin") : tr("固定", "Pin"), acc: "P", run: function () { A.pin(id, !a.pinned); later(w); } } : null,
-      !a && isConnK(kind) ? { label: EXTS.pin[key] ? tr("取消固定", "Unpin") : tr("固定", "Pin"), acc: "P", run: function () { if (EXTS.pin[key]) delete EXTS.pin[key]; else EXTS.pin[key] = 1; saveExt(); refresh(w, true); } } : null,
+      a && !a.archived ? { icon: S.menuIcons()[a.pinned ? "unpin" : "pin"], label: a.pinned ? tr("取消置顶", "Unpin") : tr("置顶", "Pin"), acc: "P", run: function () { A.pin(id, !a.pinned); later(w); } } : null,
+      !a && isConnK(kind) ? { icon: S.menuIcons()[EXTS.pin[key] ? "unpin" : "pin"], label: EXTS.pin[key] ? tr("取消置顶", "Unpin") : tr("置顶", "Pin"), acc: "P", run: function () { if (EXTS.pin[key]) delete EXTS.pin[key]; else EXTS.pin[key] = Date.now(); saveExt(); refresh(w, true); } } : null,
       { label: UNREAD[key] ? tr("标为已读", "Mark as read") : tr("标为未读", "Mark as unread"), acc: "U", run: function () { if (UNREAD[key]) delete UNREAD[key]; else UNREAD[key] = 1; keep("st-claude-unread", UNREAD); refresh(w, true); } },
       a ? { label: tr("重命名", "Rename"), acc: "R", run: function () { renameInline(w, id, rowEl && rowEl.isConnected ? rowEl : rowOf(w, id)); } } : null,
       !a && kind === "pi" ? { label: tr("重命名", "Rename"), acc: "R", run: function () { piRename(w, id); } } : null,

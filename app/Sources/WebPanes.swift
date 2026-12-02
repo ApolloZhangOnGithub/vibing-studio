@@ -5,6 +5,46 @@ import AppKit
 import WebKit
 import AVKit
 
+// Keep WebKit and AVKit's own layers intact. This parent owns clipping and hit testing.
+private final class PaneSurface: NSView {
+  private var holes: [CGRect] = []
+
+  init(content: NSView, host: WKWebView) {
+    super.init(frame: .zero)
+    wantsLayer = true
+    content.isHidden = false
+    content.frame = bounds
+    content.autoresizingMask = [.width, .height]
+    addSubview(content)
+    isHidden = true
+    host.addSubview(self)
+  }
+
+  required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+  func setHoles(_ rects: [CGRect]) {
+    holes = rects
+    guard let layer else { return }
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    defer { CATransaction.commit() }
+    guard !rects.isEmpty else { layer.mask = nil; return }
+    var path = CGPath(rect: layer.bounds, transform: nil)
+    for rect in rects {
+      path = path.subtracting(CGPath(rect: convertToLayer(rect), transform: nil))
+    }
+    let mask = (layer.mask as? CAShapeLayer) ?? CAShapeLayer()
+    mask.frame = layer.bounds
+    mask.path = path
+    layer.mask = mask
+  }
+
+  override func hitTest(_ point: NSPoint) -> NSView? {
+    let local = convert(point, from: superview)
+    return holes.contains(where: { $0.contains(local) }) ? nil : super.hitTest(point)
+  }
+}
+
 @MainActor
 final class WebPanes: NSObject, WKNavigationDelegate, WKUIDelegate {
   // 网页里存起来的密钥（WebCrypto）用的主密钥：App 自己给（WebCryptoKey.swift）——不让 WebKit 放进钥匙串（那一项每次更新都要输开机密码）
@@ -44,7 +84,7 @@ final class WebPanes: NSObject, WKNavigationDelegate, WKUIDelegate {
         }]
       }
       players[id] = view
-      host.addSubview(view)
+      _ = PaneSurface(content: view, host: host)
       return nil
     case "video.transport":
       guard let view = players[id], let player = view.player else { return nil }
@@ -68,32 +108,34 @@ final class WebPanes: NSObject, WKNavigationDelegate, WKUIDelegate {
               "error": player.currentItem?.error?.localizedDescription ?? ""] as [String: Any]
     case "web.open":
       // 开一个（有了就复用）；给了地址就去那里
-      let v = views[id] ?? make(id)
-      if let s = a["url"] as? String, let u = URL(string: s), u.scheme != nil {
+      let url = (a["url"] as? String).flatMap { URL(string: $0) }
+      let localHTML = url.map { $0.isFileURL && ["html", "htm"].contains($0.pathExtension.lowercased()) } ?? false
+      let v = views[id] ?? make(id, localDocument: localHTML)
+      if let u = url, u.scheme != nil {
         errors[id] = nil
-        v.load(URLRequest(url: u))
+        if localHTML {
+          v.loadFileURL(u, allowingReadAccessTo: u.deletingLastPathComponent())
+        } else {
+          v.load(URLRequest(url: u))
+        }
       }
       return nil
     case "web.frame":
       // 放在页面的哪一块（CSS 像素，相对窗口里的网页）；visible: false 或太小就藏起来
-      guard let v: NSView = (players[id] as NSView?) ?? views[id], let host = controller?.webView else { return nil }
-      let x = num(a["x"]), y = num(a["y"]), w = max(0, num(a["w"])), h = max(0, num(a["h"]))
-      v.frame = NSRect(x: x, y: host.isFlipped ? y : host.bounds.height - y - h, width: w, height: h)
-      if let cut = a["cut"] as? [Double], cut.count == 4 {
-        v.wantsLayer = true
-        if let layer = v.layer {
-          let hole = CGRect(x: cut[0] - x, y: layer.isGeometryFlipped ? cut[1] - y : h - (cut[1] - y) - cut[3], width: cut[2], height: cut[3]).intersection(layer.bounds)
-          let path = CGMutablePath()
-          path.addRect(layer.bounds)
-          if !hole.isNull { path.addRect(hole) }
-          let mask = CAShapeLayer()
-          mask.frame = layer.bounds
-          mask.path = path
-          mask.fillRule = .evenOdd
-          layer.mask = mask
-        }
-      } else { v.layer?.mask = nil }
-      v.isHidden = !((a["visible"] as? Bool) ?? true) || w < 4 || h < 4
+      guard let view: NSView = (players[id] as NSView?) ?? views[id],
+            let surface = view.superview as? PaneSurface, let host = controller?.webView else { return nil }
+      let zoom = host.pageZoom
+      let x = num(a["x"]) * zoom, y = num(a["y"]) * zoom
+      let w = max(0, num(a["w"]) * zoom), h = max(0, num(a["h"]) * zoom)
+      surface.frame = NSRect(x: x, y: host.isFlipped ? y : host.bounds.height - y - h, width: w, height: h)
+      let cuts = a["cuts"] as? [[Double]] ?? [a["cut"] as? [Double] ?? []]
+      surface.setHoles(cuts.compactMap { cut in
+        guard cut.count == 4 else { return nil }
+        let hole = CGRect(x: cut[0] * zoom - x, y: h + y - (cut[1] + cut[3]) * zoom,
+                          width: cut[2] * zoom, height: cut[3] * zoom).intersection(surface.bounds)
+        return hole.isEmpty ? nil : hole
+      })
+      surface.isHidden = !((a["visible"] as? Bool) ?? true) || w < 4 || h < 4
       return nil
     case "web.nav":
       guard let v = views[id] else { return nil }
@@ -109,11 +151,11 @@ final class WebPanes: NSObject, WKNavigationDelegate, WKUIDelegate {
       if let view = players.removeValue(forKey: id) {
         view.player?.pause()
         view.player = nil
-        view.removeFromSuperview()
+        view.superview?.removeFromSuperview()
       }
       kvo[id] = nil
       errors[id] = nil
-      if let v = views.removeValue(forKey: id) { v.stopLoading(); v.removeFromSuperview() }
+      if let v = views.removeValue(forKey: id) { v.stopLoading(); v.superview?.removeFromSuperview() }
       return nil
     default:
       return nil
@@ -124,7 +166,7 @@ final class WebPanes: NSObject, WKNavigationDelegate, WKUIDelegate {
     for view in players.values {
       view.player?.pause()
       view.player = nil
-      view.removeFromSuperview()
+      view.superview?.removeFromSuperview()
     }
     players.removeAll()
     kvo.removeAll()
@@ -133,7 +175,7 @@ final class WebPanes: NSObject, WKNavigationDelegate, WKUIDelegate {
       view.navigationDelegate = nil
       view.uiDelegate = nil
       view.stopLoading()
-      view.removeFromSuperview()
+      view.superview?.removeFromSuperview()
     }
     views.removeAll()
   }
@@ -163,9 +205,9 @@ final class WebPanes: NSObject, WKNavigationDelegate, WKUIDelegate {
     return "data:image/jpeg;base64," + jpg.base64EncodedString()
   }
 
-  private func make(_ id: String) -> WKWebView {
+  private func make(_ id: String, localDocument: Bool) -> WKWebView {
     let cfg = WKWebViewConfiguration()
-    cfg.websiteDataStore = .default() // 登录状态、Cookie 留着（同 Safari）
+    cfg.websiteDataStore = localDocument ? .nonPersistent() : .default()
     cfg.preferences.isElementFullscreenEnabled = true
     cfg.preferences.javaScriptCanOpenWindowsAutomatically = true
     cfg.mediaTypesRequiringUserActionForPlayback = []
@@ -184,7 +226,7 @@ final class WebPanes: NSObject, WKNavigationDelegate, WKUIDelegate {
     v.uiDelegate = self
     v.isHidden = true
     v.identifier = NSUserInterfaceItemIdentifier(id)
-    controller?.webView.addSubview(v)
+    if let host = controller?.webView { _ = PaneSurface(content: v, host: host) }
     views[id] = v
     kvo[id] = [
       v.observe(\.url) { [weak self] _, _ in MainActor.assumeIsolated { self?.send(id) } },

@@ -20,7 +20,7 @@
     var have = {};
     (Array.isArray(ps) ? ps : []).forEach(function (p) { if (p && p.id) have[p.id] = 1; });
     var n0 = list.length;
-    list = list.filter(function (x) { return have[x.id]; });
+    list = list.filter(function (x) { return have[x.id] || !!x.tmux; });
     if (list.length !== n0) { save(); emit(); }
   }).catch(function () { /* 老版本没有 pty.list：照旧 */ });
   // 有输出：记一下时间（Agents 视图里写「刚刚有输出」）；不解码，几秒才通知一次
@@ -38,19 +38,65 @@
     Promise.all(list.map(function (x) {
       return N.call("pty.cwd", { id: x.id }).then(function (r) {
         var l = live[x.id] = live[x.id] || {}, fg = r && r.fg && r.fg.name ? String(r.fg.name) : "";
+        if (r) observeForeground(x.id, r.fg);
         if (r && r.cwd && r.cwd !== x.cwd) { x.cwd = r.cwd; save(); }
         if (fg !== (l.fg || "")) { l.fg = fg; return true; }
         return false;
       }, function () { return false; });
     })).then(function (ch) { if (ch.some(Boolean)) emit(); });
   }
-  function gone(id) { list = list.filter(function (x) { return x.id !== id; }); delete live[id]; save(); emit(); }
+  // Match tmux's actual client PID. Several sessions can share a cwd or a display name.
+  const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
+  const tmuxChecks = new Map();
+  let clientSnapshot, snapshotAt = 0;
+  async function observeForeground(id, fg) {
+    const entry = byId(id);
+    if (!entry) return;
+    if (!/^tmux(?:$|:)/.test(fg?.name || "")) {
+      tmuxChecks.delete(id);
+      if (entry.tmux) { delete entry.tmux; save(); emit(); }
+      return;
+    }
+    const prior = tmuxChecks.get(id);
+    if (prior?.pid === fg.pid && Date.now() - prior.at < (entry.tmux ? 3500 : 20000)) return;
+    const check = {pid: fg.pid, at: Date.now()};
+    tmuxChecks.set(id, check);
+    const format = "#{client_pid}\t#{client_readonly}\t#{socket_path}\t#{session_id}\t#{session_name}\t#{status-position}\t#{status}\t#{W:#{P:#{pane_dead}|#{pane_current_command}|#{?pane_start_command,1,0};}}";
+    // Query the default server first, then named sockets if this client belongs to one.
+    const cmd = "fmt='" + format + "'; " + 'tmux list-clients -F "$fmt" 2>/dev/null; ' +
+      'for sock in "${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)"/*(N=); do [[ ${sock:t} = default ]] || tmux -S "$sock" list-clients -F "$fmt" 2>/dev/null; done';
+    try {
+      if (!clientSnapshot || Date.now() - snapshotAt >= 3500) {
+        snapshotAt = Date.now();
+        clientSnapshot = L.exec({cmd});
+      }
+      const result = await clientSnapshot;
+      if (byId(id) !== entry || tmuxChecks.get(id) !== check) return;
+      for (const line of result.out.split("\n")) {
+        const [pid, readonly, socket, session, name, position, status, panes] = line.split("\t");
+        if (+pid !== fg.pid || !socket || !session || !name) continue;
+        if (position && position !== "top") {
+          await L.exec({cmd: "tmux -S " + quote(socket) + " set-option -t " + quote(session) + " status-position top"});
+        }
+        const busy = (panes || "").split(";").some(pane => {
+          const [dead, command, launched] = pane.split("|");
+          if (dead !== "0" || !command) return false;
+          return launched === "1" || !/^(?:-?(?:ba|da|k|z|fi|tc|c)?sh|fish|nu)$/.test(command);
+        });
+        const binding = {socket, session, name, status, busy, readonly: readonly === "1"};
+        if (JSON.stringify(entry.tmux) !== JSON.stringify(binding)) { entry.tmux = binding; save(); emit(); }
+        break;
+      }
+    } catch (_) { /* Retry at the next foreground poll. */ }
+  }
+  function gone(id) { tmuxChecks.delete(id); list = list.filter(function (x) { return x.id !== id; }); delete live[id]; save(); emit(); }
   var API = {
     list: function () { return list.slice(); },
     get: byId,
     add: function (o) {
       if (!o || !o.id || byId(o.id)) return byId(o && o.id);
       var x = { id: o.id, name: String(o.name || API.nextName()).slice(0, 60), cwd: o.cwd || "", at: Date.now() };
+      if (o.tmux) x.tmux = o.tmux;
       list.push(x); L.want(x.id); save(); emit();
       return x;
     },
@@ -62,7 +108,28 @@
     // 新终端的默认名字：「终端 1」「终端 2」……（同访达新建的「未命名文件夹」，建好就让你改）
     nextName: function () { var base = tr("终端", "Terminal"), n = 1; while (list.some(function (x) { return x.name === base + " " + n; })) n++; return base + " " + n; },
     on: function (fn) { subs.push(fn); if (!pollT) pollT = setInterval(poll, 4000); return function () { subs = subs.filter(function (f) { return f !== fn; }); }; },
-    poll: poll,
+    async toggleStatus(id) {
+      const binding = byId(id)?.tmux;
+      if (!binding) return;
+      const target = quote(binding.session);
+      const result = await L.exec({cmd: [
+        "t() { tmux -S " + quote(binding.socket) + ' "$@"; }',
+        "s=" + target,
+        'current=$(t show-options -Av -t "$s" status) || exit 1',
+        'if [ "$current" = off ]; then next=$(t show-options -qv -t "$s" @studio-status-lines); next=${next:-on}; else next=off; t set-option -t "$s" @studio-status-lines "$current" || exit 1; fi',
+        't set-option -t "$s" status "$next" && t display-message -p -t "$s" "#{status}"'
+      ].join("\n")});
+      if (result.code) throw new Error(result.err || "tmux 状态栏切换失败");
+      for (const entry of list) {
+        if (entry.tmux?.socket === binding.socket && entry.tmux.session === binding.session) {
+          entry.tmux.status = result.out.trim();
+          tmuxChecks.delete(entry.id);
+        }
+      }
+      clientSnapshot = null;
+      save(); emit();
+    },
+    poll: poll, observeForeground,
   };
   window.TSU_TERMS = API;
 })();
