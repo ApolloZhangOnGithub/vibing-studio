@@ -11,6 +11,9 @@
   var esc = function (s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); };
   // 日期按真的发布日期写（tools/deploy.sh 每次部署把版本号和时间记进 builds.json）；同一天发的几版并成一段，版本号写那天最后一版
   var LOG = [
+    { date: "2026-12-02", ver: "0.2.8.10", items: { fixed: [
+      ["修复 Windows 点击“重启以更新”时的命令解析错误。更新失败时显示一行可读的原因。", "Fixed a Windows command parsing error when restarting to update. Update failures now show a readable reason."]
+    ] } },
     { date: "2026-12-02", ver: "0.2.8.9", items: { fixed: [
       ["Windows 下载并校验后才提示更新。点一次即可重启安装，忽略提示则在正常退出时安装。", "Windows offers the update after download and verification. Restart with one click, or let it install on normal quit."],
       ["正在执行的命令可展开查看。拖入会话的文件路径插入输入框，文件页可以在 Windows 文件资源管理器中定位文件。", "Expand an active command, drop paths into the conversation composer, and reveal files in Windows File Explorer."],

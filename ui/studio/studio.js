@@ -1786,10 +1786,17 @@
     }
     const args = " -Digest " + entry.sha256 + " -Parts " + entry.parts.length;
     const source = "$ErrorActionPreference='Stop'; $dir=Join-Path $env:USERPROFILE '.vibing-studio/updates/" + entry.sha256 + "'; $file=Join-Path $dir 'apply.ps1'; & $file" + args;
-    const powershell = text => "powershell.exe -NoProfile -NonInteractive -EncodedCommand " + btoa(Array.from(new Uint8Array(new Uint16Array(Array.from(text,c=>c.charCodeAt(0))).buffer),b=>String.fromCharCode(b)).join(""));
+    const powershell = text => "powershell.exe -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand " + btoa(Array.from(new Uint8Array(new Uint16Array(Array.from(text,c=>c.charCodeAt(0))).buffer),b=>String.fromCharCode(b)).join(""));
     async function run(text) {
-      const result = await LOC().exec({cmd:powershell(text)});
-      if (result.code) throw new Error(result.err.trim() || "Windows 更新失败");
+      const command = "try { " + text + " } catch { [Console]::Out.WriteLine([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($_.Exception.Message))); exit 1 }";
+      const result = await LOC().exec({cmd:powershell(command)});
+      if (!result.code) return;
+      let reason = "";
+      try {
+        const bytes = Uint8Array.from(atob(result.out.trim()), c => c.charCodeAt(0));
+        reason = new TextDecoder().decode(bytes).trim().split(/\r?\n/)[0];
+      } catch {}
+      throw new Error(reason || winText("更新程序未能执行（退出码 ", "Updater failed (exit code ") + result.code + ")");
     }
     winPhase("verify");
     await run(source);
@@ -1800,7 +1807,8 @@
       `;
     await run(owner + `Set-Content -LiteralPath (Join-Path $dir ('../pending-'+$proc.ProcessId)) -Value '${entry.sha256}';
       Start-Process powershell.exe -WindowStyle Hidden -ArgumentList ('-NoProfile -NonInteractive -File "'+$file+'" ${args} -Apply -StudioPid '+$proc.ProcessId)`);
-    return () => run(owner + `if(!(Test-Path (Join-Path (Split-Path $proc.ExecutablePath) 'Uninstall Vibing Studio.exe')){throw 'Restart to update requires the installed copy of Vibing Studio'}
+    return () => run(owner + `$uninstaller=Join-Path (Split-Path $proc.ExecutablePath) 'Uninstall Vibing Studio.exe';
+      if(-not (Test-Path -LiteralPath $uninstaller)){throw 'Restart to update requires the installed copy of Vibing Studio'}
       Set-Content -LiteralPath (Join-Path $dir ('restart-'+$proc.ProcessId)) -Value 1`);
 
   }
