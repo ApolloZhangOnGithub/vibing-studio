@@ -50,6 +50,7 @@ html.light .divider { background: #cfcfcf; }
 .tpane.tl .topgap, .tpane.tl .botgap { background: #fff; }
 .tpane .jump { position: absolute; left: 50%; transform: translateX(-50%); bottom: 0; z-index: 4; margin: 0; padding: 0 1ch; display: none; cursor: pointer;
   white-space: pre; background: #3a3a3a; color: #eee; --ttu-font-size: 13px; transition: background 0.12s; }
+html.windows-app .tpane:has(> .jump.on) > .screen > .botgap { visibility: hidden; }
 .tpane .jump:hover { background: #4d4d4d; color: #fff; }
 .tpane .jump.ttu-light { background: #dcdcdc; color: #111; }
 .tpane .jump.ttu-light:hover { background: #cbcbcb; }

@@ -5,6 +5,9 @@
 (function () {
   "use strict";
   var A = window.TSU_AGENTS, F = A.fmt, cfg = A.cfg;
+  // Teyvat skips the eight-spoked glyph on Windows because the fallback face changes its shape.
+  const workingGlyphs = /^Win/.test(navigator.platform) ? ["·", "✢", "✶", "✻", "✽"] : ["·", "✢", "✳\uFE0E", "✶", "✻", "✽"];
+  const workingFrames = workingGlyphs.concat(workingGlyphs.slice().reverse());
   // Chat drafts are plain strings. Preserve common document formatting using Markdown.
   function clipboardHtml(html, formatted) {
     if (!html) return "";
@@ -626,7 +629,9 @@
         term.appendChild(clip);
         P.cellProbe = probe;
       }
-      P.chPx = P.cellProbe.offsetWidth / 1000 || 8;
+      // Blink lays out inline boxes in 1/64 CSS pixels. Use one representable
+      // advance for both single cells and compacted multi-cell runs.
+      P.chPx = Math.round(P.cellProbe.offsetWidth * 64 / 1000) / 64 || 8;
       // 格宽变了才写（这个变量往下传：写一次整段对话都要重新算样式——对话区一变高矮就会量一次，打字多一行、拖底部都会）
       if (P.cellPx !== P.chPx) { P.cellPx = P.chPx; [term, foot, jump].forEach(function (x) { x.style.setProperty("--ttu-cell", P.chPx + "px"); }); }
       var style = getComputedStyle(term);
@@ -998,7 +1003,7 @@
       jump.style.height = jump.style.lineHeight = P.rowH + "px";
       jump.style.padding = "0 " + P.chPx + "px";
       jump.style.transform = "none";
-      jump.style.bottom = Math.max(0, Math.round(cr.bottom - edge)) + "px";
+      jump.style.bottom = Math.max(0, Math.round(cr.bottom - (root.classList.contains("windows-app") ? Math.min(edge, sr.top + screen.clientHeight) : edge))) + "px";
       if (document.documentElement.classList.contains("windows-app")) {
         jump.style.left = Math.round(sr.left - cr.left + (screen.clientWidth - jump.offsetWidth) / 2) + "px";
         return;
@@ -1243,7 +1248,7 @@
       // 选了字：按设置复制——松手在折叠的一组（工具、命令输出）里也照样复制（以前在组里松手就不复制：选中了却没进剪贴板）；
       //   网页的剪贴板不让写（App 里常见）就走原生的
       if (cfg.copyOnSelect === false) return;
-      var ok = function () { P.flash("Copied " + sel.length + " chars"); }, nat = function () { if (window.nadosNative) nadosNative.call("clipboard.write", { text: sel }).then(ok, function () {}); };
+      var ok = function () { P.flash("Copied " + sel.length + (sel.length === 1 ? " char" : " chars"), 2000); }, nat = function () { if (window.nadosNative) nadosNative.call("clipboard.write", { text: sel }).then(ok, function () {}); };
       if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(sel).then(ok, nat); else nat();
     });
     foot.addEventListener("mousedown", function (e) { if (P.program && P.program.footDown) P.program.footDown(e); });
@@ -4406,6 +4411,7 @@
         if (tm === "expanded" && turn.thinking) displayThought.trim().split("\n").forEach(function (p) { wrap(p, P.cols - 2).forEach(function (l) { r.text(["  " + D + ITALIC + l + RESET]); }); });
       }
       var parts = turn.parts || [{ kind: "text", text: turn.answer || "" }], group = [], gi = 0, ti = rt.session().turns.indexOf(turn);
+      if (live && turn.codexLiveText) parts = parts.concat({kind:"text", whole:true, text:turn.codexLiveText.text});
       const frame = rt.plannerFrame;
       if (frame && turn.agyUserStep === frame.userStep && turn === rt.session().turns.at(-1)) {
         parts = parts.slice();
@@ -5868,6 +5874,11 @@
       });
     }
     function appendCodexOutput(rows, output, all, sub, pad5, D) {
+      if (!all) {
+        let end = output.length;
+        while (end && !currentTerminalLine(String(output[end - 1])).trim()) end--;
+        output = output.slice(0, end);
+      }
       var hidden = all ? 0 : Math.max(0, output.length - 3);
       var previousBlank = false;
       output.slice(hidden).forEach(function (line, index) {
@@ -6068,7 +6079,7 @@
 
     // ---- 状态（对话末尾）：转圈、后台任务、排队的消息。末尾一行空行（与输入栏隔开，同 Claude Code）----
     // 转圈（同 Claude Code、teyvat 的 statebar）：· ✢ ✳ ✶ ✻ ✽ 来回，两头各多停一帧；120ms 一帧，按帧往下走（不按钟点算，漏了 tick 也不跳帧）
-    var SPIN = ["·", "✢", "✳\uFE0E", "✶", "✻", "✽", "✽", "✻", "✶", "✳\uFE0E", "✢", "·"], SHINE = rgb("235;159;127"); // ✳ 后面带 U+FE0E（文字样式）：iPad、iPhone 上不带的话它画成绿底的 emoji ✳️
+    var SPIN = workingFrames, SHINE = rgb("235;159;127"); // ✳ 后面带 U+FE0E（文字样式）：iPad、iPhone 上不带的话它画成绿底的 emoji ✳️
     // 转圈旁边的词：一道亮光从右往左扫过去（同 teyvat 的 shimmer：200ms 挪一格，亮三格，扫完歇一会儿）
     function shimmer(text, t0) {
       if (/[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6]/.test(text)) return ORANGE + text + RESET; // 有中文的不走亮光：一段段换颜色时中文字一个一个往右蹦
@@ -11736,6 +11747,7 @@
     tps: 0,
   };
   window.TSU_TERM = {
+    workingFrames: workingFrames,
     mcpActionTitle: mcpActionTitle,
     reload: function () {
       window.TSU_FLUSH?.();
