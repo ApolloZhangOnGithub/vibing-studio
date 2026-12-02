@@ -12,7 +12,7 @@
   //   终端刷屏时省下主线程四分之一的时间给 xterm 解析；没有它的老系统照旧
   var FROM64 = typeof Uint8Array.fromBase64 === "function";
   function bytes(b64) { if (FROM64) { try { return Uint8Array.fromBase64(b64 || ""); } catch (e) { /* 不规范的（带换行等）：照旧的办法 */ } } var s = atob(b64 || ""), u = new Uint8Array(s.length); for (var i = 0; i < s.length; i++) u[i] = s.charCodeAt(i); return u; }
-  function b64(buf) { var u = buf instanceof Uint8Array ? buf : new Uint8Array(buf), s = ""; for (var i = 0; i < u.length; i += 32768) s += String.fromCharCode.apply(null, u.subarray(i, i + 32768)); return btoa(s); }
+  function b64(buf) { var u = buf instanceof Uint8Array ? buf : new Uint8Array(buf), s = ""; if (u.toBase64) return u.toBase64(); for (var i = 0; i < u.length; i += 32768) s += String.fromCharCode.apply(null, u.subarray(i, i + 32768)); return btoa(s); }
   var info = null;
   var ready = N.call("local.info").then(function (i) { info = i; return i; });
   var nativeUiDir;

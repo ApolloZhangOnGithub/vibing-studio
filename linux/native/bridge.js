@@ -155,7 +155,6 @@ class Bridge {
         if (![a.row, a.column].every(v => Number.isFinite(v) && v > 0) ||
             ![a.chrome, a.chromeWidth].every(v => Number.isFinite(v) && v >= 0)) return null;
         w.studioGrid = {row:a.row * scale, col:a.column * scale, h:a.chrome * scale, w:a.chromeWidth * scale};
-        if (!w.isFullScreen() && !w.isMaximized() && Math.abs(w.getContentSize()[1] - a.viewport * scale) < 2) w.snapStudioGrid?.();
         return null;
       }
       case "window.minimize": w.minimize(); return null;

@@ -11,6 +11,12 @@
   var esc = function (s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); };
   // 日期按真的发布日期写（tools/deploy.sh 每次部署把版本号和时间记进 builds.json）；同一天发的几版并成一段，版本号写那天最后一版
   var LOG = [
+    { date: "2026-12-02", ver: "0.2.8.8", items: { improved: [
+      ["Windows 在后台准备更新，可在工作台查看进度并选择退出时安装。", "Windows prepares updates in the background. View progress in the workbench and choose to install on quit."],
+      ["Windows 盘符路径和 Markdown 文档中的相对引用支持悬停查看与点击打开。","Windows drive paths and relative Markdown references support hover previews and opening the target."],
+      ["回到底部按钮独占会话底部一行，正文显示在它上方。","Jump to bottom occupies a dedicated row beneath the transcript."],
+      ["Windows 拖动窗口边缘时跟随指针，松开后沿拖动方向对齐终端字符网格。", "Windows follows the pointer during resizing and aligns the dragged edges to terminal cells on release."]
+    ] } },
     { date: "2026-12-02", ver: "0.2.8.7", items: { fixed: [
       ["Windows 终端表格的各列边线对齐，Working 动画跳过 Windows 字体回退易变形的一帧。悬停说明跟随工作台字体和配色。", "Windows terminal tables align at every column. The Working animation skips a glyph affected by Windows font fallback, and tooltips follow the workbench font and theme."],
       ["复制成功提示保留两秒。收起的命令输出略去末尾空行，Windows 回到底部按钮贴在可见内容底边。", "Copy feedback lasts two seconds. Collapsed command previews trim trailing blank lines. Jump to bottom aligns with the visible Windows transcript."],
