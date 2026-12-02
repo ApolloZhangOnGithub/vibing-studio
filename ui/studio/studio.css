@@ -1628,7 +1628,7 @@ html.windows-app.termapp #win .bar :is(button, input, a, [role="button"], .st-la
   position: fixed; z-index: 2147483647; pointer-events: none; max-width: min(36em, calc(100vw - 8px));
   padding: 4px 8px; border: 1px solid var(--st-line); border-radius: 5px;
   color: var(--st-fg); background: var(--st-bg, Canvas); box-shadow: 0 2px 7px #0002;
-  font: 12px/1.45 var(--st-guifont, "Segoe UI", "Microsoft YaHei UI", sans-serif);
+  font: 12px/1.45 var(--st-font);
   white-space: pre-line; overflow-wrap: anywhere;
 }
 
@@ -1638,3 +1638,5 @@ html.windows-app.termapp #win .bar :is(button, input, a, [role="button"], .st-la
 .st-win-update small { color:var(--st-dim); }
 .st-win-update button { font:inherit; color:inherit; background:var(--st-hover); border:0; border-radius:4px; padding:4px 8px; white-space:nowrap; }
 .st-win-update .st-win-update-close { font-size:18px; color:var(--st-dim); background:transparent; }
+
+html.windows-app .vs-path-hint { font-family:var(--st-mono); font-size:var(--st-fs); }

@@ -183,8 +183,14 @@ class Local {
   async run(cmd, a) {
     a = a || {};
     switch (cmd) {
-      case "local.info":
-        return { home: viewPath(this.home), user: this.user, shell: viewPath(this.shell), tmp: viewPath(this.tmp), host: os.hostname(), os: osName(), platform: process.platform, caps: ["pty.argv"], path: this.loginPath };
+      case "local.info": {
+        const places = {};
+        if (WINDOWS) {
+          for (const key of ["desktop", "documents", "downloads"]) places[key] = viewPath(require("electron").app.getPath(key));
+          if (process.env.ProgramFiles) places.apps = viewPath(process.env.ProgramFiles);
+        }
+        return { places, home: viewPath(this.home), user: this.user, shell: viewPath(this.shell), tmp: viewPath(this.tmp), host: os.hostname(), os: osName(), platform: process.platform, caps: ["pty.argv"], path: this.loginPath };
+      }
       case "pty.open": return this.ptyOpen(a);
       case "pty.attach": {
         const id = this.idArg(a), p = this.ptys.get(id);

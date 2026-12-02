@@ -11,6 +11,12 @@
   var esc = function (s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); };
   // 日期按真的发布日期写（tools/deploy.sh 每次部署把版本号和时间记进 builds.json）；同一天发的几版并成一段，版本号写那天最后一版
   var LOG = [
+    { date: "2026-12-02", ver: "0.2.8.9", items: { fixed: [
+      ["Windows 下载并校验后才提示更新。点一次即可重启安装，忽略提示则在正常退出时安装。", "Windows offers the update after download and verification. Restart with one click, or let it install on normal quit."],
+      ["正在执行的命令可展开查看。拖入会话的文件路径插入输入框，文件页可以在 Windows 文件资源管理器中定位文件。", "Expand an active command, drop paths into the conversation composer, and reveal files in Windows File Explorer."],
+      ["Windows 内置文件浏览器识别盘符路径，侧栏使用系统桌面、文档与下载目录。","The Windows file browser recognizes drive paths and uses the system Desktop, Documents and Downloads folders."],
+      ["引用悬停和控件提示沿用对应的正文与界面字体。", "File hints and control tooltips follow their respective content and interface fonts."]
+    ] } },
     { date: "2026-12-02", ver: "0.2.8.8", items: { improved: [
       ["Windows 在后台准备更新，可在工作台查看进度并选择退出时安装。", "Windows prepares updates in the background. View progress in the workbench and choose to install on quit."],
       ["Windows 盘符路径和 Markdown 文档中的相对引用支持悬停查看与点击打开。","Windows drive paths and relative Markdown references support hover previews and opening the target."],

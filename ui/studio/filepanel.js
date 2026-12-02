@@ -435,7 +435,7 @@
       var S = window.STUDIO, MI = S && S.menuIcons ? S.menuIcons() : {}, p = st.active, has = !!p;
       return [
         { label: "在编辑器标签页中打开", icon: MI.open, off: !has, run: function () { var tw = window.TSU_TERM && TSU_TERM.front ? TSU_TERM.front() : null; if (S && S.openFile && tw) S.openFile(tw, p, doc && doc.path === p && doc.cur >= 0 ? { line: doc.cur + 1 } : undefined); } },
-        { label: "在访达中显示", icon: MI.reveal || MI.open, run: function () { if (LOC()) LOC().exec({ cmd: "open -R " + shq(p || root) }).catch(function () {}); } },
+        { label: window.STUDIO.revealLabel(), icon: MI.reveal || MI.open, run: function () { if (LOC()) window.STUDIO.revealFile(p || root); } },
         { label: "拷贝路径", icon: MI.copy, run: function () { copy(p || root); } },
         { sep: true },
         { label: "显示隐藏文件", icon: MI.hidden || MI.eye, checked: !!st.hidden, run: function () { st.hidden = !st.hidden; save(); index = null; if (mode === "tree") { listEl.dataset.h = ""; paintTree(); } else runFilter(); } },
