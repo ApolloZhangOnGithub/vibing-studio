@@ -2,6 +2,11 @@
 
 公开版说明见 [changelog.js](../ui/studio/changelog.js)。以下按实际交付版本记录实现与验证。
 
+## 0.2.8.1 · 2026-12-02（Windows 工作台）
+
+- Windows 原生窗口按钮并入工作台顶栏。五个布局按钮使用系统按钮左侧的可用区域。底栏从本机读取 CPU 使用率、内存占用和系统盘剩余空间。
+- 在 Windows 11 x64 的独立窗口实际切换主侧栏和状态栏。在宽 1024 个逻辑像素的窗口里，布局按钮组右缘距系统按钮区 6 像素。通过 Chromium 核对实际绘制字形的字体，英文界面使用 Segoe UI Variable，中文使用 Microsoft YaHei UI，等宽数字使用 Cascadia Mono。
+
 ## 0.2.8 · 2026-12-02（桌面发行版，Mac 构建 332）
 
 - Windows 首次提供当前用户安装的 x64 NSIS 包，复用 Electron 工作台。Windows 原生桥处理盘符、PowerShell、ConPTY 和本机文件。Codex 通过本机 CLI 的 app-server 标准输入输出通信。

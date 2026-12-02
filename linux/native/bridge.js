@@ -29,7 +29,7 @@ app.once("before-quit", () => { if (codex && !codex.failure) codex.close(); });
 const PROTOCOL = 1;
 const COMMANDS = ["info", "permissions", "request", "settings", "notify", "clipboard.read", "clipboard.write", "openExternal", "badge", "attention", "window.fullscreen",
   "window.title", "window.new", "window.appearance", "window.titlebar", "menu.set", "page.snapshot", "pdf.render", "app.activate", "app.quit", "open.pending", "ui.stamp", "remote.open", "window.close",
-  ...(platform === "windows" ? ["app.downloadUpdate", "codex.rpc"] : []), "app.update", "app.restartToUpdate", "app.autostart"]; // app.update：有没有新版本、下好了没有（main.js 的 updater）；app.restartToUpdate：换好的那一版马上重开
+  ...(platform === "windows" ? ["app.downloadUpdate", "codex.rpc", "system.load"] : []), "app.update", "app.restartToUpdate", "app.autostart"]; // app.update：有没有新版本、下好了没有（main.js 的 updater）；app.restartToUpdate：换好的那一版马上重开
 
 // 菜单：页面给的 [{ title, place, items: [{ id, title, key?, mods?, enabled?, checked?, sep?, items? }] }] → Electron 的菜单栏；点了 → menu.action { id }
 //   mods 里的 cmd 在 Linux 上是 Ctrl（同 VS Code 的 Linux 版）
@@ -79,6 +79,26 @@ class Bridge {
     const w = this.win;
     switch (cmd) {
       case "info": return this.info();
+      case "system.load": {
+        if (platform !== "windows") throw BridgeError.args("Unsupported platform");
+        const cores = os.cpus();
+        let total = 0, idle = 0;
+        for (const core of cores) {
+          idle += core.times.idle;
+          total += Object.values(core.times).reduce((sum, value) => sum + value, 0);
+        }
+        const prev = this.cpuSample;
+        this.cpuSample = { total, idle };
+        const memTotal = os.totalmem();
+        const load = { cpu: prev && total > prev.total ? 100 * (1 - (idle - prev.idle) / (total - prev.total)) : null,
+          memTotal, memUsed: memTotal - os.freemem() };
+        try {
+          const disk = await fs.promises.statfs(path.parse(process.env.SystemRoot || os.homedir()).root);
+          load.diskTotal = disk.blocks * disk.bsize;
+          load.diskFree = disk.bavail * disk.bsize;
+        } catch { /* Keep CPU and memory available when volume statistics are unavailable. */ }
+        return load;
+      }
       case "permissions": return { notifications: Notification.isSupported() ? "granted" : "unsupported", screen: "unsupported", accessibility: "unsupported", files: "granted" };
       case "request": return { status: a.kind === "notifications" && Notification.isSupported() ? "granted" : "unsupported" };
       case "settings": return { opened: false };
@@ -139,7 +159,7 @@ class Bridge {
         return null;
       }
       case "window.titlebar": { // Linux：右上角窗口按钮那一块的底色、图标色、高度跟着页面最上面那一条
-        if (process.platform !== "linux" || !w || w.isDestroyed() || !w.setTitleBarOverlay) return null;
+        if (!["win32", "linux"].includes(process.platform) || !w || w.isDestroyed() || !w.setTitleBarOverlay) return null;
         const o = {};
         if (typeof a.color === "string" && a.color.length < 40) o.color = a.color;
         if (typeof a.symbol === "string" && a.symbol.length < 40) o.symbolColor = a.symbol;

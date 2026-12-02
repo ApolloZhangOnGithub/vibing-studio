@@ -11,6 +11,9 @@
   var esc = function (s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); };
   // 日期按真的发布日期写（tools/deploy.sh 每次部署把版本号和时间记进 builds.json）；同一天发的几版并成一段，版本号写那天最后一版
   var LOG = [
+    { date: "2026-12-02", ver: "0.2.8.1", items: { improved: [
+      ["Windows 的布局按钮和系统窗口按钮共用顶栏。底部显示 CPU、内存和磁盘余量，中文界面与终端按 Windows 字体显示。", "On Windows, layout and window controls share a title bar. The status bar shows CPU, memory and free disk space. Interface and terminal text use Windows font families."]
+    ] } },
     { date: "2026-12-02", ver: "0.2.8", items: { added: [
       ["Windows x64 桌面版可从发行页下载安装。安装后可以在 Studio 中打开本机文件和 PowerShell 终端。", "Vibing Studio is available for Windows x64. Download the installer from Releases to open local files and PowerShell terminals in the workbench."]
     ] } },
