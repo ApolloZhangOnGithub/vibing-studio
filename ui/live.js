@@ -8839,6 +8839,7 @@
     var only = function (sec) { return TSU_CONNECTORS.runningFilter(sec, fold["only:" + sec]); };
     // 搜索（标题下面的搜索框）：treeQ 是搜的字。搜着的时候树的折叠另记在 qfold（键前面带 q:，默认都展开，不存）——清掉搜索就回到平时的样子
     var treeQ = "", qfold = {};
+    var archiveGroups;
     var folded = function (k, def) { if (/^q:/.test(k)) return !!qfold[k]; if (treeQ) return !!qfold["q:" + k]; return k in fold ? !!fold[k] : !!def; };
     var setFold = function (k, v) { if (/^q:/.test(k)) qfold[k] = v; else { fold[k] = v; saveSidePref(); } };
     // ======== Paimon Code 这一组同 VS Code 的资源管理器：卷 › 文件夹（多少层都行）› agent（名字.agent）——
@@ -9032,6 +9033,14 @@
         return '<span class="ts-row' + (/ts-head/.test(cls) ? " ts-rhead" : "") + '"' + attrs + '><span class="' + cls + '">' + H(l) + "</span>" + H(" ".repeat(Math.max(1, cols - W(l) - rw))) +
           acts.map(function (a, i) { return (i ? H("  ") : "") + '<span class="ts-act ts-btn2" data-act="' + a[0] + '" title="' + escHtml(a[2] || "") + '">' + H(DIMC + a[1] + RESET) + "</span>"; }).join("") + "</span>\n";
       };
+      archiveGroups = new Map();
+      function groupMembers(key, members) {
+        archiveGroups.set(key, members);
+        return "";
+      }
+      function directoryMembers(node, sessionKey) {
+        return node.items.map(sessionKey).concat(node.list.flatMap(child => directoryMembers(child, sessionKey)));
+      }
       var foldAt = function (k, def) { if (treeQ) { k = "q:" + k; def = false; } return ' data-fold="' + escHtml(k) + '" data-def="' + (def ? 1 : 0) + '"'; };
       // 搜索：名字里每个词都有才算（不分大小写，中文也行）；Claude Code / Codex 的会话 id 开头也认（至少 4 位）。搜到的字同 VS Code 列表里的：蓝、粗
       var qToks = treeQ.toLowerCase().split(/\s+/).filter(Boolean), qLow = treeQ.trim().toLowerCase(), HLC = BLUE + BOLD;
@@ -9251,14 +9260,14 @@
             if (only("cc") && !n.live) return; // 只看在跑的：这个目录下没有在跑的，整个不显示
             // 平时：顶层的展开，再往下有在跑的会话才展开。筛选（只看在跑的）时：全都展开（筛出来就是要看的）；这时候的折叠另记一份，关了筛选回到平时的样子
             var k = (only("cc") ? "o" : "") + "cc:" + n.path, def = !only("cc") && depth > 0 && !n.live, ind = "  " + "  ".repeat(depth);
-            out += row("ts-fold", foldAt(k, def) + ' data-conn="claude-code" data-dir="' + escHtml(n.path.replace(/^~(?=\/|$)/, home0)) + '"', [[ind + chev(k, def), ""], [n.name, DIMC]]);
+            out += row("ts-fold", foldAt(k, def) + groupMembers(k, () => directoryMembers(n, ccKey)) + ' data-conn="claude-code" data-dir="' + escHtml(n.path.replace(/^~(?=\/|$)/, home0)) + '"', [[ind + chev(k, def), ""], [n.name, DIMC]]);
             if (folded(k, def)) return;
             n.list.forEach(function (c) { drawDir(c, depth + 1); });
             n.items.filter(function (x) { return !only("cc") || grp(x) !== "o"; }).sort(ccOrder).forEach(function (x) { out += ccRow(x, ind); });
           };
           // 自己分的组：「已固定」下面，一组一个（按名字排），里面按在跑、最近排
           var ccG = {}; ccL.forEach(function (x) { var g0 = ccGrpOf(x); if (g0 && (!only("cc") || grp(x) !== "o")) (ccG[g0] = ccG[g0] || []).push(x); });
-          Object.keys(ccG).sort().forEach(function (gn) { var kg = "cc:#g:" + gn; out += row("ts-fold", foldAt(kg, false) + ' data-ic="grp"', [["  " + chev(kg, false), ""], [gn, DIMC]]); if (!folded(kg, false)) ccG[gn].sort(ccOrder).forEach(function (x) { out += ccRow(x, "  "); }); });
+          Object.keys(ccG).sort().forEach(function (gn) { var kg = "cc:#g:" + gn; out += row("ts-fold", foldAt(kg, false) + groupMembers(kg, () => ccG[gn].map(ccKey)) + ' data-ic="grp"', [["  " + chev(kg, false), ""], [gn, DIMC]]); if (!folded(kg, false)) ccG[gn].sort(ccOrder).forEach(function (x) { out += ccRow(x, "  "); }); });
           if (!top.list.length && !ccPin.length && !Object.keys(ccG).length && !(qToks.length && ccArch.length)) out += H("  " + DIMC + "暂无会话" + RESET) + "\n";
           else if (only("cc") && !ccL.some(x => !EXTc.arch[ccKey(x)] && grp(x) !== "o")) out += H("  " + DIMC + "无运行中或已打开的会话" + RESET) + "\n";
           top.list.forEach(function (c) { drawDir(c, 0); });
@@ -9292,7 +9301,7 @@
           var cxOrd = function (a, b) { return b.mtime - a.mtime || a.id.localeCompare(b.id); };
           // 已固定、自己分的组：放在目录树上面（同 Claude Code）
           var cxG = {}; cxLive.forEach(function (x) { var g0 = cxGrpOf(x); if (g0 && (!only("cx") || grpX(x) !== "o")) (cxG[g0] = cxG[g0] || []).push(x); });
-          Object.keys(cxG).sort().forEach(function (gn) { var kgx = "cx:#g:" + gn; out += row("ts-fold", foldAt(kgx, false) + ' data-ic="grp"', [["  " + chev(kgx, false), ""], [gn, DIMC]]); if (!folded(kgx, false)) cxG[gn].sort(cxOrd).forEach(function (x) { out += cxRow(x, "  "); }); });
+          Object.keys(cxG).sort().forEach(function (gn) { var kgx = "cx:#g:" + gn; out += row("ts-fold", foldAt(kgx, false) + groupMembers(kgx, () => cxG[gn].map(kx)) + ' data-ic="grp"', [["  " + chev(kgx, false), ""], [gn, DIMC]]); if (!folded(kgx, false)) cxG[gn].sort(cxOrd).forEach(function (x) { out += cxRow(x, "  "); }); });
           var treeX = cxLive.filter(function (x) { return !cxGrpOf(x); });
           var cxVerification = treeX.filter(x => x.verification && (!only("cx") || grpX(x) !== "o"));
           treeX = treeX.filter(x => !x.verification);
@@ -9310,7 +9319,7 @@
           Array.from(projects.keys()).sort().forEach(path => {
             var items = projects.get(path), label = tlX(path);
             var key = (only("cx") ? "o" : "") + "cx:" + label;
-            out += row("ts-fold", foldAt(key, false) + ' data-conn="codex" data-dir="' + escHtml(path) + '"',
+            out += row("ts-fold", foldAt(key, false) + groupMembers(key, () => treeX.filter(x => (x.cwd || "?") === path).map(kx)) + ' data-conn="codex" data-dir="' + escHtml(path) + '"',
               [["  " + chev(key, false), ""], [label + " (" + items.length + ")", DIMC]]);
             if (!folded(key, false)) items.sort(cxOrd).forEach(x => { out += cxRow(x, "  "); });
           });
@@ -9323,7 +9332,7 @@
           }
           if (cxVerification.length) {
             var vk = "cx:verification";
-            out += row("ts-fold", foldAt(vk, true), [["  " + chev(vk, true), ""], [tt("验证会话", "Verification sessions") + " (" + cxVerification.length + ")", DIMC]]);
+            out += row("ts-fold", foldAt(vk, true) + groupMembers(vk, () => cxVerification.map(kx)), [["  " + chev(vk, true), ""], [tt("验证会话", "Verification sessions") + " (" + cxVerification.length + ")", DIMC]]);
             if (!folded(vk, true) || cxQ) cxVerification.sort(cxOrd).forEach(x => { out += cxRow(x, "  "); });
           }
           if (!only("cx") && cxArch.length) {
@@ -9357,7 +9366,7 @@
         if (!folded("pi")) {
           var piOrd = function (a, b) { return ({ f: 0, b: 1, o: 2 }[grpP(a)] - { f: 0, b: 1, o: 2 }[grpP(b)]) || b.mtime - a.mtime; };
           var piG = {}; piLive.forEach(function (x) { var g0 = piGrpOf(x); if (g0 && (!only("pi") || grpP(x) !== "o")) (piG[g0] = piG[g0] || []).push(x); });
-          Object.keys(piG).sort().forEach(function (gn) { var kgp = "pi:#g:" + gn; out += row("ts-fold", foldAt(kgp, false) + ' data-ic="grp"', [["  " + chev(kgp, false), ""], [gn, DIMC]]); if (!folded(kgp, false)) piG[gn].sort(piOrd).forEach(function (x) { out += piRow(x, "  "); }); });
+          Object.keys(piG).sort().forEach(function (gn) { var kgp = "pi:#g:" + gn; out += row("ts-fold", foldAt(kgp, false) + groupMembers(kgp, () => piG[gn].map(kpi)) + ' data-ic="grp"', [["  " + chev(kgp, false), ""], [gn, DIMC]]); if (!folded(kgp, false)) piG[gn].sort(piOrd).forEach(function (x) { out += piRow(x, "  "); }); });
           var treeP = piLive.filter(function (x) { return !piGrpOf(x); });
           var cutP = fold["pi:all"] || piQ ? treeP.length : 40, shownP = treeP.filter(function (x, i) { return i < cutP || grpP(x) !== "o"; });
           var topP = { kids: {}, items: [] };
@@ -9378,7 +9387,7 @@
             while (!n.items.length && n.list.length === 1) { var c = n.list[0]; n = { name: n.name === "/" ? "/" + c.name : n.name + "/" + c.name, path: c.path, items: c.items, list: c.list, live: c.live, t: c.t }; }
             if (only("pi") && !n.live) return;
             var k = (only("pi") ? "o" : "") + "pi:" + n.path, def = !only("pi") && depth > 0 && !n.live, ind = "  " + "  ".repeat(depth);
-            out += row("ts-fold", foldAt(k, def) + ' data-conn="pi" data-dir="' + escHtml(n.path.replace(/^~(?=\/|$)/, homeP)) + '"', [[ind + chev(k, def), ""], [n.name, DIMC]]);
+            out += row("ts-fold", foldAt(k, def) + groupMembers(k, () => directoryMembers(n, kpi)) + ' data-conn="pi" data-dir="' + escHtml(n.path.replace(/^~(?=\/|$)/, homeP)) + '"', [[ind + chev(k, def), ""], [n.name, DIMC]]);
             if (folded(k, def)) return;
             n.list.forEach(function (c) { drawP(c, depth + 1); });
             n.items.filter(function (x) { return !only("pi") || grpP(x) !== "o"; }).sort(piOrd).forEach(function (x) { out += piRow(x, ind); });
@@ -9468,12 +9477,12 @@
           folders.forEach(function (items, dir) {
             var key = "agy:dir:" + dir;
             var label = !dir ? "未记录工作目录" : dir === homeAgy ? "~" : homeAgy && dir.startsWith(homeAgy + "/") ? "~" + dir.slice(homeAgy.length) : dir;
-            out += row("ts-fold", foldAt(key, false) + (dir ? ' data-dir="' + escHtml(dir) + '"' : ""), [["  " + chev(key, false), ""], [label, DIMC]]);
+            out += row("ts-fold", foldAt(key, false) + groupMembers(key, () => items.map(s => "agy:" + s.sessionId)) + (dir ? ' data-dir="' + escHtml(dir) + '"' : ""), [["  " + chev(key, false), ""], [label, DIMC]]);
             if (!folded(key, false) || qToks.length) items.forEach(s => { out += agyRow(s); });
           });
           if (verificationAgy.length) {
             var vk = "agy:verification";
-            out += row("ts-fold", foldAt(vk, true), [["  " + chev(vk, true), ""], [tt("验证会话", "Verification sessions") + " (" + verificationAgy.length + ")", DIMC]]);
+            out += row("ts-fold", foldAt(vk, true) + groupMembers(vk, () => verificationAgy.map(s => "agy:" + s.sessionId)), [["  " + chev(vk, true), ""], [tt("验证会话", "Verification sessions") + " (" + verificationAgy.length + ")", DIMC]]);
             if (!folded(vk, true) || qToks.length) verificationAgy.forEach(s => { out += agyRow(s); });
           }
           if (archivedAgy.length) {
@@ -10116,6 +10125,18 @@
       // Claude Code 的目录：新建会话只在连接器给了入口时有（连接器自己的事）；拷贝路径
       var cf = e.target.closest(".ts-row[data-fold]");
       var dshGroup = cf?.dataset.fold.replace(/^q:/, "");
+      var members = archiveGroups?.get(dshGroup);
+      var archiveAll = members && TI(tt("全部存档", "Archive All"), function () {
+        var state = ccExt();
+        var now = Date.now();
+        for (const id of members()) {
+          state.arch[id] = now;
+          delete state.pin[id];
+        }
+        ccExtSave(state);
+        S.render(true);
+        document.dispatchEvent(new Event("tsu-cc"));
+      }, MIc.archive);
       if (dshGroup === "agy" || dshGroup?.startsWith("agy:dir:")) {
         e.preventDefault();
         e.stopPropagation();
@@ -10125,6 +10146,7 @@
           folder && TI(tt("打开工作目录", "Open Working Directory"), () => STUDIO.openPaths(tw, [folder]), TREE_IC.folder),
           folder && TI(tt("复制路径", "Copy Path"), () => copyText(folder), TREE_IC.copy),
           TI(folded(key) ? tt("展开", "Expand") : tt("折叠", "Collapse"), () => { setFold(key, !folded(key)); S.render(true); }, MIc.folder),
+          archiveAll,
           isRoot && TI(tt("刷新", "Refresh"), () => TSU_AGY.refresh(), MIc.refresh),
         ]);
       }
@@ -10141,14 +10163,20 @@
           dshGroup === "dsh" && TI(tt("刷新", "Refresh"), () => TSU_DSH.refresh(), MIc.refresh),
         ]);
       }
-      if (cf && /^(q:)?o?cc:/.test(cf.dataset.fold)) {
+      if (cf?.dataset.conn === "claude-code") {
         e.preventDefault();
         var tp = cf.dataset.fold.replace(/^(q:)?o?cc:/, ""), hm = (window.TSU_LOCAL && TSU_LOCAL.info() || {}).home || "", abs = tp === "~" ? hm : tp.indexOf("~/") === 0 ? hm + tp.slice(1) : tp, CN = window.TSU_CONNECTORS;
         return pop([
           CN && CN.newSession ? TI(tt("新建会话", "New Session"), function () { CN.newSession("claude", abs); }, MIc.term) : null,
           CN && CN.newSession ? { sep: true } : null,
           TI(tt("复制路径", "Copy Path"), function () { copyText(abs); }, TREE_IC.copy),
+          archiveAll,
         ]);
+      }
+      if (archiveAll) {
+        e.preventDefault();
+        e.stopPropagation();
+        return pop([archiveAll]);
       }
       var it = e.target.closest(".ts-it");
       if (!it || !window.TSU_DESK || !TSU_DESK.popup) return;
