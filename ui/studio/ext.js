@@ -893,22 +893,26 @@
           knownSource = messages.notificationTasks ? messages.source || "" : "";
         }
         try {
+          let before = observedRevision;
           if (!cacheChecked) {
             cacheChecked = true;
             historyProgress(-1);
-            var cached = info.path ? await TSU_LOCAL.cachedHistory(scope, await fileRevision(info.path)).catch(() => []) : [];
+            if (info.path) before ||= await fileRevision(info.path);
+            var cached = before ? await TSU_LOCAL.cachedHistory(scope, before).catch(() => []) : [];
             var head = cached.shift();
             if (head && cached.length === head.turnHashes?.length) {
               await applyMessages({...head, reuseTurns: 0, events: cached.flat()});
-              listeners.forEach(f => f("reset"));
-              historyProgress(null);
+              revision = before;
+              // Reconcile live state after publishing the validated history to ready().
+              queueMicrotask(() => { if (listeners.size && !loading) loading = load(); });
+              return;
             }
           }
           if (!findSession(id)) await refreshAgy();
           info = findSession(id);
           if (!info) throw new Error(listError || "找不到该会话");
           session.title = agent.name = info.title || id;
-          var before = observedRevision || await fileRevision(info.path);
+          before ||= await fileRevision(info.path);
           var args = ["--session", id];
           if (knownSource) args.push("--known-source", knownSource);
           if (knownPrefix && turnHashes.length) {

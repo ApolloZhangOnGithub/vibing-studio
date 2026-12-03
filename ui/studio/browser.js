@@ -589,6 +589,17 @@
     var light = tabLight(pane);
     return !!(light?.wait || light?.working || light?.needs);
   }
+  function statusDot(light, unread, idle) {
+    var state = light.error || light.reconnect ? ["tab-reconnect-dot", light.error || light.reconnect]
+      : light.compact ? ["tab-compact-dot", "压缩上下文"] : light.working ? ["tab-working-dot", "运行中"]
+      : (light.wait || light.needs) ? ["tab-schedule-dot", light.wait || "等待输入"] : unread ? ["", "有未读消息"] : idle ? ["tab-idle-dot", "空闲"] : null;
+    if (!state) return "";
+    return '<b class="tab-finished-dot ' + state[0] + '" aria-label="' + esc(state[1]) + '"></b>';
+  }
+  function paneDot(pane) {
+    const light = tabLight(pane);
+    return light ? statusDot(light, pane.finishedAgent && pane.finishedAgent === pane.program?.agentId, true) : pane.program?.tmuxLight?.() || "";
+  }
   function fav(tabEl, P, panes) {
     var span = tabEl.querySelector("span");
     if (!span) return;
@@ -618,30 +629,14 @@
       });
       if (P.tabPinned && unread) span.insertAdjacentHTML("afterend", '<b class="st-pin-unread" aria-label="已完成，有未读消息"></b>');
       if (P.program?.tmuxLight) span.insertAdjacentHTML("afterend", P.program.tmuxLight());
-      if (reconnect) {
-        var warning = document.createElement("b");
-        warning.className = "tab-finished-dot tab-reconnect-dot";
-        warning.title = reconnect;
-        warning.setAttribute("aria-label", reconnect);
-        span.after(warning);
-      } else if (compact || workingPane) {
-        var indicator = document.createElement("b");
-        indicator.className = "tab-finished-dot " + (compact ? "tab-compact-dot" : "tab-working-dot");
-        indicator.setAttribute("aria-label", compact ? "压缩上下文" : "运行中");
-        span.after(indicator);
-        if (animateWorkingLights) pulseWorkingDot(indicator);
+      const dot = statusDot({reconnect, compact, working:workingPane, needs:nyou, wait:waits.join("\n")}, unread,
+        conversation || (P.program?.page && !["file", "explorer"].includes(P.program.page)));
+      if (dot) {
+        span.insertAdjacentHTML("afterend", dot);
+        if (animateWorkingLights && !reconnect && (compact || workingPane)) pulseWorkingDot(span.nextElementSibling);
       }
-      else if (waits.length) {
-        var dot = document.createElement("b");
-        dot.className = "tab-finished-dot tab-schedule-dot";
-        dot.title = waits.join("\n");
-        dot.setAttribute("aria-label", dot.title);
-        span.after(dot);
-      }
-      else if (unread) span.insertAdjacentHTML("afterend", '<b class="tab-finished-dot" aria-label="有未读消息"></b>');
-      else if ((conversation || (P.program?.page && !["file", "explorer"].includes(P.program.page)))) span.insertAdjacentHTML("afterend", '<b class="tab-finished-dot tab-idle-dot" aria-label="空闲"></b>');
       span.insertAdjacentHTML("beforebegin", icon(addressOf(P)));
-      tabEl.classList.toggle("needs", nyou); // 在等你回答 / 确认：图标变蓝（studio.css .tab.needs）
+      tabEl.classList.toggle("needs", nyou);
       if (workingPane || waits.length) tabEl.classList.add("busy");
       return;
     }
@@ -860,7 +855,7 @@
   window.TSU_BROWSER = {
     page: function (P, kind, arg) { if (kind === "dash") kind = "history"; return window.STUDIO && STUDIO.pages[kind] && kind !== "dash" ? STUDIO.page(P, kind, arg) : new PageView(P, kind); }, // 仪表盘没有了：以前存着的仪表盘标签页打开是空白页（历史记录）
     suggest: suggest, recent: recent,
-    sync: sync, fav: fav, tabLight: tabLight, tabActive: tabActive, go: go, address: addressOf, history: function () { return hist.slice(); }, overview: overview,
+    sync: sync, fav: fav, paneDot: paneDot, tabLight: tabLight, tabActive: tabActive, go: go, address: addressOf, history: function () { return hist.slice(); }, overview: overview,
     wantsCC: function () { var tt = T(); return ccOn() && !!tt && tt.panes().some(function (p) { return p.program && p.program.page === "claude"; }) || !!document.querySelector(".ts-addr.editing"); },
   };
 })();

@@ -1110,16 +1110,12 @@ html.termapp .termwin .tab:is(.on, .busy) > .st-ico.st-i-cx { color: var(--st-hi
 /* Completed connector sessions use the same muted logo color as Codex. */
 html.termapp .termwin .tab:not(.on):not(.busy):not(.needs) > .st-ico :is(.agy-logo, .pi-logo-svg) path,
 .ts-cxl:not(.busy) .pi-logo-svg path { fill: var(--st-dim); }
-html.termapp .termwin .tab.needs:not(.on) > .st-ico :is(.agy-logo, .pi-logo-svg) path { fill: #4c9bff; }
 html.termapp .termwin .tab:not(.on):not(.busy):not(.needs) > .st-ico :is(.dsh-logo, .pm-av) { filter: grayscale(1); opacity: .65; }
 /* 标签页上 agent 在跑：图标那一格是 Claude Code 的转圈（字由 browser.js 每 120ms 换），闲着才是它自己的图标；占的宽同图标，字换来换去不挤动名字 */
 /* 在跑 / 闲着只看颜色，不动：Claude 的标志闲着是灰的，在跑是它的橙色（不跳——一直动太分神）
    （以前的「心跳」：html.termapp .termwin .tab.busy > .st-ico { animation: st-tabbeat 1.3s cubic-bezier(.4, 0, .2, 1) infinite; }，关键帧在下面留着） */
 html.termapp .termwin .tab > .st-ico.st-i-cc { color: var(--st-dim); transition: color .25s ease; }
 html.termapp .termwin .tab:is(.on, .busy) > .st-ico.st-i-cc { color: #d97757; }
-/* 在等你（问你问题、等你确认）：图标变蓝，名字后面一个蓝点——比「在跑」的橙更要紧（同 Claude Code 的 needs you） */
-html.termapp .termwin .tab.needs:not(.on) > .st-ico, html.termapp .termwin .tab.needs.busy:not(.on) > .st-ico.st-i-cc { color: #4c9bff; }
-html.termapp .termwin .tab.needs > span::after { content: ""; display: inline-block; width: 6px; height: 6px; margin-left: 6px; border-radius: 50%; background: #4c9bff; vertical-align: middle; }
 /* 底部在跑那一行右边：别的会话在等你（live.js renderInput） */
 .tpane .foot .input { position: relative; }
 .tpane .vs-needs { color: #6eaaff; cursor: pointer; white-space: pre; } /* 排在那一行的字里、靠右（live.js 用空格补齐）：不绝对定位——以前有时跑到一行中间 */
@@ -1623,14 +1619,6 @@ html.windows-app.termapp #win .bar :is(button, input, a, [role="button"], .st-la
 }
 
 .cx-open-request { font: inherit; color: inherit; background: transparent; border: 0; padding: 0; text-decoration: underline; cursor: pointer; }
-
-.st-win-tip {
-  position: fixed; z-index: 2147483647; pointer-events: none; max-width: min(36em, calc(100vw - 8px));
-  padding: 4px 8px; border: 1px solid var(--st-line); border-radius: 5px;
-  color: var(--st-fg); background: var(--st-bg, Canvas); box-shadow: 0 2px 7px #0002;
-  font: 12px/1.45 var(--st-font);
-  white-space: pre-line; overflow-wrap: anywhere;
-}
 
 .st-win-update { position:fixed; z-index:100000; right:16px; bottom:34px; max-width:calc(100vw - 32px); box-sizing:border-box; display:flex; gap:14px; align-items:center; padding:12px 14px; background:var(--st-bg); color:var(--st-fg); border:1px solid var(--st-line); border-radius:8px; box-shadow:0 3px 15px #0002; font:13px/1.4 var(--st-font,system-ui); }
 .st-win-update section { min-width:0; }

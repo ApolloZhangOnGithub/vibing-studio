@@ -94,17 +94,23 @@
       next unless $p->{mode} eq "form" && ($meta->{codex_approval_kind} // "") eq "mcp_tool_call"
         && $meta->{callId} && $p->{turnId} && $p->{message} && ($p->{requestedSchema}{type} // "") eq "object"
         && !keys %{$p->{requestedSchema}{properties} || {}} && !@{$p->{requestedSchema}{required} || []};
-      my $snapshot = $json->encode({id=>$msg->{id},params=>$p});
+      my $snapshot = $json->encode($p);
       use Digest::SHA qw(sha256_hex); my $key = sha256_hex($snapshot);
+      my $persist = $meta->{persist} // [];
+      $persist = [$persist] unless ref($persist) eq "ARRAY";
       if (!$args->{choice}) {
-        print encode_json({key=>$key,message=>$p->{message},server=>$p->{serverName},details=>$meta->{tool_params_display}||[],persist=>$meta->{persist}||[]}); exit;
+        print encode_json({key=>$key,message=>$p->{message},server=>$p->{serverName},details=>$meta->{tool_params_display}||[],persist=>$persist}); exit;
       }
       next unless $key eq $args->{key};
       my $choice = $args->{choice};
       my $result = {action=>$choice eq "cancel" ? "cancel" : "accept"};
       if ($choice ne "cancel" && $choice ne "once") {
-        die "Invalid scope" unless ($choice eq "session" || $choice eq "always") && grep { $_ eq $choice } @{$meta->{persist}||[]};
+        die "Invalid scope" unless ($choice eq "session" || $choice eq "always") && grep { $_ eq $choice } @$persist;
         $result->{_meta} = {persist=>$choice};
+        # Some app-server versions forward content but drop response metadata.
+        # Send the matching native answer for this exact call as well.
+        my $question = "mcp_tool_call_approval_" . $meta->{callId};
+        $result->{content} = {$question => $choice eq "session" ? "Allow for this session" : "Allow and don't ask me again"};
       }
       sw(encode_json({id=>$msg->{id},result=>$result})); print q({"submitted":true}); exit;
     }`;
@@ -1644,9 +1650,9 @@ else:
     rt.inputWait = () => inputLabel;
     rt.inputActionLabel = () => window.TSU_I18N?.lang?.() === "en" ? "Review request" : "处理请求";
     let readingPrompt = false;
-    rt.openInput = async function (win) {
+    rt.openInput = async function (win, present) {
       if (!inputLabel || !childThreadId(sid) || readingPrompt) return;
-      const id = sid, alert = window.TSU_DESK.alert;
+      const id = sid, alert = present || window.TSU_DESK.alert;
       const openTerminal = () => window.STUDIO?.newTerm(win, null, info.cwd, "codex resume " + id);
       const fallback = () => alert({title:"Codex 确认", message:"当前请求需要在 Codex 中处理，或已由其他窗口处理。", buttons:[
         {label:"关闭",role:"cancel"}, {label:"查看会话",run:openTerminal}]});
@@ -1660,7 +1666,7 @@ else:
           try {
             const result = await codexPrompt(id, choice, request.key);
             if (!result.submitted) throw new Error();
-          } catch (_) { alert({title:"请求已变化或连接中断",message:"请重新查看当前请求。"}); }
+          } catch (_) { alert({title:"请求已变化或连接中断",message:"请重新查看当前请求。",buttons:[{label:"关闭",role:"cancel"}]}); }
           inputSampleAt = 0; refreshInput();
         };
         const buttons = [{label:"暂不处理",role:"cancel"}, {label:"拒绝",run:submit("cancel")}, {label:"仅允许这次",run:submit("once")}];
