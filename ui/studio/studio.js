@@ -140,31 +140,19 @@
     var turn = rt.stream?.turn;
     if (!turn && rt.agent?.connector === "agy" && rt.state() === "working") turn = rt.session().turns.at(-1);
     return !!turn?.parts?.includes(p); };
-  // 同左边（live.js 的 Claude Code 风格）怎么分块：连着的读、搜、列、命令、MCP 并成一组（「Ran 3 shell commands」那一组），改文件、Fetch 这些单独一块；
-  //   任务清单那几个不打断一组，子 agent、SendMessage、ToolSearch 这些打断；中间有话（不是工具）也打断。列的就是最后那一块的每一条
   var FG_GRP = function (p) { return (p.name === "Read" || p.name === "Grep" || p.name === "Glob" || p.name === "LS" || /^mcp__/.test(p.name) || (p.name === "Bash" && !p.sys)) && !(p.edits && p.edits.length); };
-  var FG_ABS = /^(TodoWrite|TaskCreate|TaskGet|TaskList|TaskUpdate)$/;
-  function fgBlock(parts) {
-    var last = [], cur = [], close = function () { if (cur.length) last = cur; cur = []; };
-    (parts || []).forEach(function (p) {
-      if (!p || p.kind !== "tool") return close();
-      if (FG_ABS.test(p.name)) return;
-      if (FG_SKIP.test(p.name)) return close();
-      if (FG_GRP(p)) return void cur.push(p);
-      close(); last = [p];
-    });
-    close();
-    return last;
-  }
-  // 这一问还没调用过工具（在想、在写话）：留着上一问最后那一块
+  // Count foreground calls across the loaded session, including its live turn.
   function fgBatch(aid, rt) {
-    var tt = rt.stream && rt.stream.turn, b = tt && tt.parts ? fgBlock(tt.parts) : [];
-    if (tt && tt.parts) {
-      const active = tt.parts.filter(p => isFg(p) && p.status === "running");
-      if (active.length) b = tt.parts.filter(p => active.includes(p) || b.includes(p));
+    const calls = new Map();
+    const live = rt.stream?.turn;
+    function collect(turn) {
+      for (const part of turn?.parts || []) {
+        if (isFg(part)) calls.set(part.id || part, part);
+      }
     }
-    if (!b.length && rt.session) { var ts0 = rt.session().turns || []; for (var i = ts0.length - 1; i >= 0 && !b.length; i--) if (ts0[i] !== tt) b = fgBlock(ts0[i].parts); }
-    return b;
+    for (const turn of rt.session?.().turns || []) if (turn !== live) collect(turn);
+    collect(live);
+    return Array.from(calls.values());
   }
   // 标题同左边那一条：命令写它的说明（没有就命令第一行），读、列写路径（调用时所在目录里的写相对的，家目录下的 ~/…），搜写「"模式"」
   var fgPath = function (fp, cwd) {
@@ -657,7 +645,7 @@
     // 右侧栏：和左边的侧栏是同一种东西——标题行（对话 · ··· 显示哪些内容）、上面是分区（任务清单、上下文……）、下面是对话（输入框）
     // 标题行左边「Agent | 全局」两层：Agent——跟着编辑区当前的那个 agent（下面的分区、输入框）；全局——全局助手（globalagent.js：看各个 agent、调布局）
     // 标题行：跟着的那个 agent 的名字（sideBody 放进来）、「···」。没有 Agent / 全局 的切换（全局助手在面板的「助手」视图里）
-    side.innerHTML = '<div class="st-shdr st-sidehdr"><span class="st-sidelv" hidden></span><span class="st-fill"></span><button class="st-hbtn" data-st="side-views" title="更多操作"></button></div><div class="st-sbody"></div><div class="st-sactsplit" hidden></div><div class="st-sact tr-host" hidden></div><div class="st-scomp" hidden></div><div class="st-sglob" hidden></div>';
+    side.innerHTML = '<div class="st-shdr st-sidehdr"><span class="st-fill"></span><button class="st-hbtn" data-st="side-views" title="更多操作"></button></div><span class="st-sidelv"><button data-st="side-lv-agent" aria-label="详情">' + MI.info + '</button><button data-st="side-lv-global" aria-label="助手">' + MI.answer + '</button></span><div class="st-sbody"></div><div class="st-sactsplit" hidden></div><div class="st-sact tr-host" hidden></div><div class="st-scomp" hidden></div><div class="st-sglob" hidden></div>';
     // 摆法（.tlab 是一张网格，见 studio.css）：主侧栏 | 编辑区 在上，面板在下面、从主侧栏底下一直到编辑区（同 VS Code 面板「左对齐」）；
     // 右侧栏在最右边，从顶一直到底
     lab.appendChild(grip);
@@ -755,7 +743,7 @@
     if (what === "rdp-opts" && window.TSU_RDP && TSU_RDP.options) { var rp = tw && tw.ws ? tw.ws.active : null; if (rp && rp.program && rp.program.page === "macdesk" && window.TSU_MACDESK) return TSU_MACDESK.options(rp.program); return TSU_RDP.options(rp && rp.program); }
     if (what === "preview-close") { parts(tw).previewImg = null; return render(tw); }
     if (what === "side-close") return toggleSide(tw, false);
-    if (/^side-lv-/.test(what)) return; // 以前辅助侧栏的「Agent / 全局」：没有了
+    if (/^side-lv-/.test(what)) { L.sideLevel = what === "side-lv-global" ? "global" : "agent"; saveL(); return render(tw); } // 以前辅助侧栏的「Agent / 全局」：没有了
     if (what === "side-views") return menu(function () { return L.sideLevel === "global" && window.TSU_GLOBAL ? [{ label: "返回 Agent 的任务", icon: MI.sideR, run: function () { L.sideLevel = "agent"; saveL(); render(tw); } }, { sep: true }].concat(TSU_GLOBAL.menu(tw)) : sideMenu(tw); }, { el: el, side: "below-end" });
     if (what === "panel-close") return togglePanel(tw, false);
     if (/^ptab-/.test(what)) return panelTab(tw, what.slice(5)); // 面板的视图：agent 的底部 · 终端 · Agent 活动
@@ -1102,7 +1090,7 @@
     S.side.classList.remove("chat");
     var AP = agentPaneFor(tw), aid = AP && AP.program.agentId, nm = agentName(aid);
     var lab = S.side.querySelector(".st-sagent");
-    if (!lab) { lab = document.createElement("button"); lab.type = "button"; lab.className = "st-sagent"; lab.dataset.st = "side-agent"; var lv = S.side.querySelector(".st-sidehdr .st-sidelv"); if (lv) lv.after(lab); }
+    if (!lab) { lab = document.createElement("button"); lab.type = "button"; lab.className = "st-sagent"; lab.dataset.st = "side-agent"; S.side.querySelector(".st-sidehdr").prepend(lab); }
     // 名字左边是这个 agent 的标志（同右边的「···」一左一右）：Claude Code 的会话是 Claude 的标志（橙）、Codex 的是它的记号、Paimon 的是派蒙的头像
     var LG = window.TSU_LOGOS || {}, alg = /^cc:/.test(aid || "") ? LG.claude : /^cx:/.test(aid || "") ? LG.codex : /^pi:/.test(aid || "") ? LG.pi : /^ty:/.test(aid || "") ? LG.teyvat : /^agy:/.test(aid || "") ? LG.agy : LG.paimon;
     var lk = /^cc:/.test(aid || "") ? "cc" : /^(cx|pi|ty):/.test(aid || "") ? "cx" : "pm"; // pi、Teyvat 的标志同 Codex 的一样单色
