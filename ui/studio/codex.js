@@ -75,51 +75,6 @@
     ' while (1) { my ($o, $p) = rw(); next unless $o == 1; if ($p =~ /"id":1[,}]/) { if (exists decode_json($p)->{error}) { print $p; exit 0 } sw(q({"method":"initialized"})); sw(qq({"id":2,"method":"$m","params":$pa})); } elsif ($p =~ /"id":2[,}]/) { print $p, "\\n"; exit 0 } }';
   // Resume subscribes this connection to outstanding requests. Reply only to the
   // exact request the person saw, on the connection where Codex replayed it.
-  const CX_PROMPT_PL = CX_SOCKET_PL + String.raw`
-    my $args = decode_json($pa); my $json = JSON::PP->new->canonical->utf8;
-    while (1) {
-      my ($op,$data) = rw(); next unless $op == 1;
-      my $msg = decode_json($data);
-      if (!exists $msg->{method}) {
-        if ($msg->{error}) { print $data; exit }
-        if ($msg->{id} == 1) {
-          sw(q({"method":"initialized"}));
-          sw(encode_json({id=>2,method=>"thread/resume",params=>{threadId=>$args->{thread},excludeTurns=>JSON::PP::true}}));
-        }
-        next;
-      }
-      next unless $msg->{method} eq "mcpServer/elicitation/request";
-      my $p = $msg->{params}; next unless ($p->{threadId} // "") eq $args->{thread};
-      my $meta = $p->{_meta} || {};
-      next unless $p->{mode} eq "form" && ($meta->{codex_approval_kind} // "") eq "mcp_tool_call"
-        && $meta->{callId} && $p->{turnId} && $p->{message} && ($p->{requestedSchema}{type} // "") eq "object"
-        && !keys %{$p->{requestedSchema}{properties} || {}} && !@{$p->{requestedSchema}{required} || []};
-      my $snapshot = $json->encode($p);
-      use Digest::SHA qw(sha256_hex); my $key = sha256_hex($snapshot);
-      my $persist = $meta->{persist} // [];
-      $persist = [$persist] unless ref($persist) eq "ARRAY";
-      if (!$args->{choice}) {
-        print encode_json({key=>$key,message=>$p->{message},server=>$p->{serverName},details=>$meta->{tool_params_display}||[],persist=>$persist}); exit;
-      }
-      next unless $key eq $args->{key};
-      my $choice = $args->{choice};
-      my $result = {action=>$choice eq "cancel" ? "cancel" : "accept"};
-      if ($choice ne "cancel" && $choice ne "once") {
-        die "Invalid scope" unless ($choice eq "session" || $choice eq "always") && grep { $_ eq $choice } @$persist;
-        $result->{_meta} = {persist=>$choice};
-        # Some app-server versions forward content but drop response metadata.
-        # Send the matching native answer for this exact call as well.
-        my $question = "mcp_tool_call_approval_" . $meta->{callId};
-        $result->{content} = {$question => $choice eq "session" ? "Allow for this session" : "Allow and don't ask me again"};
-      }
-      sw(encode_json({id=>$msg->{id},result=>$result})); print q({"submitted":true}); exit;
-    }`;
-  async function codexPrompt(thread, choice, key) {
-    const args = JSON.stringify({thread,choice,key});
-    const run = await LOC.exec({cmd:"/usr/bin/perl -e " + shq(CX_PROMPT_PL) + ' "$HOME/.codex/app-server-control/app-server-control.sock" prompt ' + shq(args)});
-    if (run.code) throw new Error("无法读取 Codex 请求");
-    return JSON.parse(run.out);
-  }
   // The three independent catalog reads share initialization. Forward raw JSON
   // pages for WebKit to decode; notifications have no response ID.
   const CX_CATALOG_PL = CX_SOCKET_PL + String.raw`
@@ -1666,31 +1621,11 @@ else:
     }
     rt.inputWait = () => inputLabel;
     rt.inputActionLabel = () => window.TSU_I18N?.lang?.() === "en" ? "Review request" : "处理请求";
-    let readingPrompt = false;
-    rt.openInput = async function (win, present) {
-      if (!inputLabel || !childThreadId(sid) || readingPrompt) return;
-      const id = sid, alert = present || window.TSU_DESK.alert;
-      const openTerminal = () => window.STUDIO?.newTerm(win, null, info.cwd, "codex resume " + id);
-      const fallback = () => alert({title:"Codex 确认", message:"当前请求需要在 Codex 中处理，或已由其他窗口处理。", buttons:[
-        {label:"关闭",role:"cancel"}, {label:"查看会话",run:openTerminal}]});
-      if (windowsHost() || inputLabel !== "Waiting for approval") return fallback();
-      readingPrompt = true;
-      try {
-        const request = await codexPrompt(id);
-        if (!inputLabel || id !== sid) return;
-        if (!request.key) return fallback();
-        const submit = choice => async () => {
-          try {
-            const result = await codexPrompt(id, choice, request.key);
-            if (!result.submitted) throw new Error();
-          } catch (_) { alert({title:"请求已变化或连接中断",message:"请重新查看当前请求。",buttons:[{label:"关闭",role:"cancel"}]}); }
-          inputSampleAt = 0; refreshInput();
-        };
-        const buttons = [{label:"暂不处理",role:"cancel"}, {label:"拒绝",run:submit("cancel")}, {label:"仅允许这次",run:submit("once")}];
-        if (request.persist.includes("session")) buttons.push({label:"本会话允许",run:submit("session")});
-        if (request.persist.includes("always")) buttons.push({label:"始终允许",run:submit("always")});
-        alert({title:request.message,message:[request.server,...request.details.map(d=>d.display_name+" · "+d.value)].join("\n"),buttons});
-      } catch (_) { fallback(); } finally { readingPrompt = false; }
+    rt.openInput = function (win) {
+      const id = childThreadId(sid);
+      if (!id || !inputLabel) return;
+      // Resuming on the owning daemon replays its outstanding request into the native TUI.
+      window.STUDIO.newTerm(win, null, info.cwd, "codex --remote unix:// resume " + id);
     };
     function refreshInput() {
       if (!(busy || inputLabel) || document.hidden || inputChecking || !childThreadId(sid) || Date.now() - inputSampleAt < 5000) return;
