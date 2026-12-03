@@ -645,7 +645,7 @@
     // 右侧栏：和左边的侧栏是同一种东西——标题行（对话 · ··· 显示哪些内容）、上面是分区（任务清单、上下文……）、下面是对话（输入框）
     // 标题行左边「Agent | 全局」两层：Agent——跟着编辑区当前的那个 agent（下面的分区、输入框）；全局——全局助手（globalagent.js：看各个 agent、调布局）
     // 标题行：跟着的那个 agent 的名字（sideBody 放进来）、「···」。没有 Agent / 全局 的切换（全局助手在面板的「助手」视图里）
-    side.innerHTML = '<div class="st-shdr st-sidehdr"><span class="st-fill"></span><button class="st-hbtn" data-st="side-views" title="更多操作"></button></div><span class="st-sidelv"><button data-st="side-lv-agent" aria-label="详情">' + MI.info + '</button><button data-st="side-lv-global" aria-label="助手">' + MI.answer + '</button></span><div class="st-sbody"></div><div class="st-sactsplit" hidden></div><div class="st-sact tr-host" hidden></div><div class="st-scomp" hidden></div><div class="st-sglob" hidden></div>';
+    side.innerHTML = '<span class="st-sidelv"><button data-st="side-lv-agent" aria-label="详情">' + MI.info + '</button><button data-st="side-lv-global" aria-label="助手">' + MI.answer + '</button></span><div class="st-shdr st-sidehdr"><span class="st-fill"></span><button class="st-hbtn" data-st="side-views" title="更多操作"></button></div><div class="st-sbody"></div><div class="st-sactsplit" hidden></div><div class="st-sact tr-host" hidden></div><div class="st-scomp" hidden></div><div class="st-sglob" hidden></div>';
     // 摆法（.tlab 是一张网格，见 studio.css）：主侧栏 | 编辑区 在上，面板在下面、从主侧栏底下一直到编辑区（同 VS Code 面板「左对齐」）；
     // 右侧栏在最右边，从顶一直到底
     lab.appendChild(grip);
