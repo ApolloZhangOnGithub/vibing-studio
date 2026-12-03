@@ -1628,3 +1628,10 @@ html.windows-app.termapp #win .bar :is(button, input, a, [role="button"], .st-la
 .st-win-update .st-win-update-close { font-size:18px; color:var(--st-dim); background:transparent; }
 
 html.windows-app .vs-path-hint { font-family:var(--st-mono); font-size:var(--st-fs); }
+.cx-review { position:absolute; inset:auto 0 0; z-index:15; max-height:75%; overflow:auto; padding:1em; background:var(--st-bg); color:var(--st-fg); border-top:1px solid var(--st-line); font:inherit; }
+.cx-review > button:first-child { float:right; }
+.cx-review pre { white-space:pre-wrap; overflow-wrap:anywhere; }
+.cx-review small,.cx-review label { display:block; margin:.4em 0; }
+.cx-review input,.cx-review select,.cx-review button { font:inherit; color:inherit; background:var(--st-bg2); border:1px solid var(--st-line); padding:.25em .5em; }
+.cx-review input,.cx-review select { display:block; max-width:100%; }
+.cx-review button { margin:.35em .5em 0 0; }
