@@ -645,7 +645,8 @@
     // 右侧栏：和左边的侧栏是同一种东西——标题行（对话 · ··· 显示哪些内容）、上面是分区（任务清单、上下文……）、下面是对话（输入框）
     // 标题行左边「Agent | 全局」两层：Agent——跟着编辑区当前的那个 agent（下面的分区、输入框）；全局——全局助手（globalagent.js：看各个 agent、调布局）
     // 标题行：跟着的那个 agent 的名字（sideBody 放进来）、「···」。没有 Agent / 全局 的切换（全局助手在面板的「助手」视图里）
-    side.innerHTML = '<span class="st-shdr st-sidelv"><button data-st="side-lv-agent" aria-label="详情">' + MI.info + '</button><span class="st-fill"></span><button class="st-hbtn" data-st="side-views" title="更多操作"></button></span><div class="st-shdr st-sidehdr"></div><div class="st-sbody"></div><div class="st-sactsplit" hidden></div><div class="st-sact tr-host" hidden></div><div class="st-scomp" hidden></div><div class="st-sglob" hidden></div>';
+    side.innerHTML = '<span class="st-shdr"><span class="st-act st-acttop st-sidelv"><button data-st="side-lv-agent" aria-label="详情">' + MI.info + '</button></span><span class="st-fill"></span><button class="st-hbtn" data-st="side-views" title="更多操作"></button></span><div class="st-shdr st-sidehdr"></div><div class="st-sbody"></div><div class="st-sactsplit" hidden></div><div class="st-sact tr-host" hidden></div><div class="st-scomp" hidden></div><div class="st-sglob" hidden></div>';
+    side.querySelector(".st-sidelv button").hidden = localStorage.getItem("st-secondary-details-hidden") === "true";
     // 摆法（.tlab 是一张网格，见 studio.css）：主侧栏 | 编辑区 在上，面板在下面、从主侧栏底下一直到编辑区（同 VS Code 面板「左对齐」）；
     // 右侧栏在最右边，从顶一直到底
     lab.appendChild(grip);
@@ -703,7 +704,7 @@
     side.addEventListener("contextmenu", function (e) {
       if (e.defaultPrevented || e.target.closest("input, textarea, [contenteditable='true'], [contenteditable='']") || String(window.getSelection() || "").trim()) return;
       e.preventDefault(); e.stopPropagation();
-      menu(function () { return asideMenu(tw); }, { x: e.clientX, y: e.clientY });
+      menu(function () { return e.target.closest(".st-sidelv,.st-aside > .st-shdr:first-child") ? secondaryActivityMenu(tw, side) : asideMenu(tw); }, { x: e.clientX, y: e.clientY });
     });
     status.addEventListener("contextmenu", function (e) { e.preventDefault(); menu(function () { return statusMenu(tw); }, { x: e.clientX, y: e.clientY }); });
 
@@ -812,6 +813,20 @@
   // 右侧栏（Agent 那一层）的 ···：这里只放这个 agent 的「任务」一家子——勾选显示哪几块（同设置、对话 ··· 里的「显示」）。对话、输入框不放这里
   function sideMenu(tw) { return asideMenu(tw, true); }
   // 辅助侧栏上右键 / ···：Agent 那一层——这里显示哪几块（任务清单 ⌃T、后台任务；子 Agent 在面板里时就不在这里列）；两层：Agent / 全局；隐藏辅助侧栏
+  function secondaryActivityMenu(tw, side) {
+    const button = side.querySelector('[data-st="side-lv-agent"]');
+    const mainRight = getv("sideBarPos") === "right";
+    return [
+      { label: "详情", icon: MI.info, checked: !button.hidden, run: function () {
+        button.hidden = !button.hidden;
+        localStorage.setItem("st-secondary-details-hidden", String(button.hidden));
+      } },
+      { sep: true },
+      actMenu(tw).find(item => item.label === "活动栏大小"),
+      { label: mainRight ? "将辅助侧栏移到右侧" : "将辅助侧栏移到左侧", icon: mainRight ? MI.sideR : MI.sideL,
+        run: function () { setv("sideBarPos", mainRight ? "left" : "right"); } }
+    ];
+  }
   function asideMenu(tw, dots) {
     var P = agentPaneFor(tw), aid = P && P.program && P.program.agentId, g = (L.sideLevel || "agent") === "global";
     var fam = famToggles(aid).filter(function (x) { return !(x.label === "子 Agent" && subsInFoot(tw)); });

@@ -485,3 +485,4 @@ html.native-app:not(.linux-app) .tpane.chat-layer .term * {
 
 .ask:has(> .cx-delivery-time) { position: relative; }
 .cx-delivery-time { position: absolute; right: 1ch; bottom: 0; color: var(--st-dim); font: inherit; }
+.ts-list .ts-ccl.busy { animation: none !important; }
