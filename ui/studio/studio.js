@@ -11,40 +11,26 @@
 //   context { tokens, window, model? } · kv { rows: [[键, 值]] } · form { fields: [{ key, label, desc?, kind: "seg" | "toggle", options?: [[值, 名]], value } | { head }] }
 (function () {
   "use strict";
-  // Chromium's native title bubble does not inherit the workbench font or theme.
+  // Suppress inherited Chromium title bubbles while a pointer is over a control.
+  // File references have their own path preview.
   if (/^Win/.test(navigator.platform)) {
-    let anchor, original, tip, timer;
-    function dismissTip() {
-      clearTimeout(timer);
-      if (!anchor) return;
-      if (!anchor.hasAttribute("title")) anchor.setAttribute("title", original);
-      if (tip) tip.remove();
-      anchor = tip = null;
+    let control, title;
+    function restore() {
+      if (control?.getAttribute("title") === "") control.setAttribute("title", title);
+      control = null;
     }
-    document.addEventListener("pointerover", e => {
-      if (anchor?.contains(e.target)) return;
-      dismissTip();
-      const el = e.target.closest?.("[title]");
-      if (e.target.closest?.("a[href],[data-file-path-hint]") || !el?.title || e.pointerType === "touch" || el.closest(".st-ft-name")) return;
-      anchor = el;
-      original = el.title;
-      el.removeAttribute("title");
-      timer = setTimeout(() => {
-        if (!el.isConnected || !el.matches(":hover")) return dismissTip();
-        tip = document.createElement("div");
-        tip.className = "st-win-tip";
-        tip.setAttribute("role", "tooltip");
-        tip.textContent = original;
-        tip.style.fontFamily = "var(--st-mono)";
-        document.body.appendChild(tip);
-        const r = el.getBoundingClientRect();
-        tip.style.left = Math.max(4, Math.min(r.left, innerWidth - tip.offsetWidth - 4)) + "px";
-        tip.style.top = (r.bottom + tip.offsetHeight + 6 <= innerHeight ? r.bottom + 5 : Math.max(4, r.top - tip.offsetHeight - 5)) + "px";
-      }, 500);
-    });
-    document.addEventListener("pointerout", e => { if (anchor && !anchor.contains(e.relatedTarget)) dismissTip(); });
-    for (const event of ["pointerdown", "keydown", "scroll"]) document.addEventListener(event, dismissTip, true);
-    window.addEventListener("blur", dismissTip);
+    document.addEventListener("pointerover", event => {
+      const el = event.target.closest?.("[title]");
+      if (control === el) return;
+      restore();
+      if (!el?.title || event.pointerType === "touch" || el.closest("[data-file-path-hint],.st-ft-name")) return;
+      control = el;
+      title = el.title;
+      el.title = "";
+    }, true);
+    document.addEventListener("pointerout", event => {
+      if (control && !control.contains(event.relatedTarget)) restore();
+    }, true);
   }
 
   var root = document.documentElement;

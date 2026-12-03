@@ -42,7 +42,8 @@
       ta.dispatchEvent(new Event("input", { bubbles: true }));
     }
   }
-  function clipboardMenu(ta, event, consume) {
+  let lastDraftClip;
+  function clipboardMenu(ta, event, consume, consumeImages) {
     if (!window.STUDIO?.menu) return;
     event.preventDefault();
     event.stopImmediatePropagation();
@@ -62,6 +63,10 @@
             if (!html && (formatted || !plain) && item.types.includes("text/html")) html = await (await item.getType("text/html")).text();
           }
         } else if (!native?.local) plain = await navigator.clipboard.readText();
+        if (formatted && html && ta.isConnected && consumeImages) {
+          ta.focus();
+          if (consumeImages(html)) return;
+        }
         const text = formatted ? clipboardHtml(html, true) || plain : plain || clipboardHtml(html, false);
         if (!text || !ta.isConnected) return;
         ta.focus();
@@ -1200,8 +1205,9 @@
     });
     el.addEventListener("contextmenu", function (event) {
       const pr = P.program;
-      if (pr?.pasteText && (event.target === ta || (foot.contains(event.target) && pr.inDraftRow(event)))) clipboardMenu(ta, event, pr.pasteText);
+      if (pr?.pasteText && (event.target === ta || (foot.contains(event.target) && pr.inDraftRow(event)))) clipboardMenu(ta, event, pr.pasteText, pr.pasteDraftImages);
     }, true);
+    for (const type of ["copy", "cut"]) ta.addEventListener(type, e => P.program?.copyDraft?.(e));
     ta.addEventListener("paste", function (e) { if (P.program && P.program.paste) P.program.paste(e); });
     el.addEventListener("click", function (e) { var ref = e.target.closest(".st-imgref"); if (ref && window.STUDIO && STUDIO.preview) { e.preventDefault(); STUDIO.preview(P.win, { src: TSU_IMG.srcOf(ref), title: ref.dataset.name }); } });
     // 拖进来：访达的文件 → 插入路径（同 macOS 的终端）；这台电脑的文件 → 图片给 agent 当附件，别的先放进 ~/上传 再插入路径
@@ -1876,14 +1882,15 @@
   }
   var GROUP_COLOR = { f: GREEN, b: rgb("113;142;244"), o: "" };
   if (A.setOpenCheck) A.setOpenCheck(function (id) { return allPanes().some(function (p) { return p.program && p.program.agentId === id; }); });
-  function openSessionIds() {
-    var ids = new Set();
-    for (var pane of allPanes()) {
-      var id = pane.program?.agentId;
-      if (id) ids.add(id.startsWith("cx:") && window.TSU_CODEX ? "cx:" + TSU_CODEX.real(id.slice(3)) : id);
+  function openSessionPanes() {
+    const panes = new Map();
+    for (const pane of allPanes()) {
+      const id = pane.program?.agentId;
+      if (id) panes.set(id.startsWith("cx:") && window.TSU_CODEX ? "cx:" + TSU_CODEX.real(id.slice(3)) : id, pane);
     }
-    return ids;
+    return panes;
   }
+  function openSessionIds() { return new Set(openSessionPanes().keys()); }
   function agentStatus(a) {
     var r2 = A.runtime(a.id), st = r2.state(), open = allPanes().some(function (p) { return p.program && p.program.agentId === a.id; });
     var working = st === "working" || r2.tasks.some(function (x) { return x.status === "running"; });
@@ -6237,7 +6244,13 @@
     }
     function bindInputRequest(host) {
       const button = host.querySelector(".cx-open-request");
-      if (button) button.onclick = function (e) { e.stopPropagation(); rt.openInput(P.win); };
+      if (button) button.onclick = function (e) { e.stopPropagation(); rt.openInput(P.win, request => {
+        if (P.closed || P.program !== V) return;
+        picker({title:request.title, sub:request.message, cmd:"",
+          options:request.buttons.map((b,i) => ({value:i, label:b.label})),
+          onPick:i => request.buttons[i].run?.()});
+        P.focus();
+      }); };
     }
     function workRows(fcols, indent) {
       var terminalWait = agyTerminalWait();
@@ -6792,7 +6805,9 @@
         var quota = a.hash === "#agent-quota";
         if (quota) button.dataset.quota = "";
         button.dataset.footerChoice = a.hash;
-        button.title = a.hash === "#agent-goal" ? (enLang() ? "View goal" : "查看目标") : a.hash === "#agent-tasks" ? "任务清单" : a.hash === "#agent-context" ? "上下文用量" : quota ? "查看额度" : model ? "切换模型" : "切换思考强度";
+        const choiceLabel = a.hash === "#agent-goal" ? (enLang() ? "View goal" : "查看目标") : a.hash === "#agent-tasks" ? "任务清单" : a.hash === "#agent-context" ? "上下文用量" : quota ? "查看额度" : model ? "切换模型" : "切换思考强度";
+        button.setAttribute("aria-label", button.textContent + " · " + choiceLabel);
+        if (!/^Win/.test(navigator.platform)) button.title = choiceLabel;
         async function choose(e) {
           e.preventDefault(); e.stopPropagation();
           if (details) { showFooterDetails(button); return; }
@@ -8052,7 +8067,70 @@
       }
       return false;
     };
+    V.copyDraft = function (event) {
+      const ta = P.ta, start = ta.selectionStart, end = ta.selectionEnd;
+      if (start === end || !event.clipboardData) return;
+      const selected = ta.value.slice(start, end);
+      const images = new Map(attach.filter(im => selected.includes(im.tag)).map(im => [im.tag, im]));
+      if (!images.size) return;
+      const wrapper = document.createElement("span");
+      wrapper.dataset.studioDraft = crypto.randomUUID();
+      let offset = 0;
+      for (const match of selected.matchAll(/\[Image #\d+\]/g)) {
+        const im = images.get(match[0]);
+        if (!im) continue;
+        wrapper.append(selected.slice(offset, match.index));
+        const img = document.createElement("img");
+        img.alt = im.tag;
+        if (im.data) img.src = "data:" + im.media_type + ";base64," + im.data;
+        wrapper.append(img);
+        offset = match.index + im.tag.length;
+      }
+      wrapper.append(selected.slice(offset));
+      event.clipboardData.setData("text/html", wrapper.outerHTML);
+      event.clipboardData.setData("text/plain", selected);
+      lastDraftClip = {id:wrapper.dataset.studioDraft, images};
+      event.preventDefault();
+      if (event.type === "cut") {
+        ta.setRangeText("", start, end, "start");
+        ta.dispatchEvent(new Event("input", {bubbles:true}));
+      }
+    };
+    function pasteDraftImages(html) {
+      if (!html || !html.includes("data-studio-draft")) return false;
+      const template = document.createElement("template");
+      template.innerHTML = html;
+      const wrapper = template.content.querySelector("[data-studio-draft]");
+      if (!wrapper) return false;
+      const nodes = Array.from(wrapper.childNodes), images = [];
+      for (const node of nodes) {
+        if (node.nodeType === Node.TEXT_NODE) continue;
+        if (node.tagName !== "IMG") return false;
+        const original = lastDraftClip?.id === wrapper.dataset.studioDraft && lastDraftClip.images.get(node.alt);
+        const data = /^data:(image\/(?:jpeg|png));base64,([A-Za-z0-9+/=]+)$/.exec(node.getAttribute("src") || "");
+        if (!original && !data) return false;
+        images.push(original || {media_type:data[1], data:data[2]});
+      }
+      if (!images.length) return false;
+      let index = 0;
+      const text = nodes.map(node => {
+        if (node.nodeType === Node.TEXT_NODE) return node.data;
+        const original = images[index++], no = takeNo();
+        const im = {...original, no, tag:"[Image #" + no + "]"};
+        delete im.key;
+        if (im.decoding) {
+          im.decoding = im.decoding.then(data => data);
+          watchDraftImage(agentId, im.decoding);
+        }
+        attach.push(im);
+        return im.tag;
+      }).join("");
+      insertClipboardText(P.ta, text);
+      return true;
+    }
+    V.pasteDraftImages = html => !panel && pasteDraftImages(html);
     V.paste = function (e) {
+      if (V.pasteDraftImages(e.clipboardData?.getData("text/html"))) { e.preventDefault(); return; }
       const text = TSU_CHAT_PASTE.text(e);
       if (text || (panel && panel.kind === "cc" && ccT)) {
         e.preventDefault();
@@ -8260,7 +8338,7 @@
       if (panel && askTyping() && !(e.key === "Enter" || e.key === "ArrowUp" || e.key === "ArrowDown" || e.key === "Tab" || e.key === "Escape") || (panel && askTyping() && e.isComposing)) return; // 「Type something」：字直接打进下面的输入框（同 Claude Code 在那一行里写），不弹框
       if (panel) { if (!(e.metaKey && !e.ctrlKey)) { e.preventDefault(); panelKey(e); } return; }
       if (e.metaKey && !e.ctrlKey) return;
-      if (agent.connector !== "codex" && e.ctrlKey && !e.altKey && !e.shiftKey && (k === "x" || k === "X")) { e.preventDefault(); cxAt = Date.now(); return; }
+      if (agent.connector !== "codex" && ta.selectionStart === ta.selectionEnd && e.ctrlKey && !e.altKey && !e.shiftKey && (k === "x" || k === "X")) { e.preventDefault(); cxAt = Date.now(); return; }
       if (e.ctrlKey && !e.altKey && !e.shiftKey && (k === "s" || k === "S") && Date.now() - cxAt < 2000) { cxAt = 0; k = "Enter"; e = { key: "Enter", ctrlKey: true, metaKey: false, shiftKey: false, altKey: false, isComposing: false, preventDefault: e.preventDefault.bind(e), stopPropagation: e.stopPropagation.bind(e) }; }
       else if (k !== "Control") cxAt = 0;
       var items = menuItems();
@@ -9029,7 +9107,13 @@
       const originPin = '<i class="ts-origin-pin" aria-label="' + tt("置顶", "Pinned") + '">' + (window.STUDIO?.menuIcons?.().pin || "") + '</i>';
       var pinnedRows = [];
       function addPin(time, html) { pinnedRows.push({time: Number(time) || 0, html: html.replace(originPin, "")}); }
-      var out = "", all = A.list(), st = {}, openIds = openSessionIds();
+      const paneBySession = openSessionPanes();
+      function sessionRow(id, segments, time, leaf) {
+        const pane = typeof id === "string" ? paneBySession.get(id) : id;
+        const dot = pane && window.TSU_BROWSER?.paneDot(pane);
+        return dot ? HR(segments, "●", leaf).replace(/●(?=[^●]*$)/, () => dot) : HR(segments, time, leaf);
+      }
+      var out = "", all = A.list(), st = {}, openIds = new Set(paneBySession.keys());
       all.forEach(function (a) { st[a.id] = agentStatus(a); });
       order = ["f", "b", "o"].reduce(function (acc, g) { return acc.concat(all.filter(function (a) { return st[a.id].g === g; }).sort(function (x, y) { return (y.active || 0) - (x.active || 0); })); }, []);
       // ---- Paimon（连接器：关了整区不画，新建 Agent / 文件夹的按钮在它的标题上，一起没有）----
@@ -9060,7 +9144,7 @@
           var work = /\[W\]/.test(tag), icC = work ? ORANGE : g === "f" ? GREEN : g === "b" ? rgb("113;142;244") : DIMC;
           var pmk = work ? "\uE034" : g === "f" ? "\uE032" : g === "b" ? "\uE033" : "\uE031"; // 派蒙的头像（占位字，画完换，见 pmLogoIn）
           if (edit && edit.kind === "rename" && edit.id === a.id) return pmLogoIn(editRow(depth, icC + pmk + " " + RESET), a.id);
-          return pmLogoIn('<span class="ts-it' + (a.id === h.cur ? " cur" : "") + (cutBuf && cutBuf.cut && cutBuf.id === a.id ? " ts-cut" : "") + '" data-id="' + a.id + '">' + (a.pinned ? originPin : "") + HR([[ind(depth), ""], [pmk + " ", icC]].concat(marks(a.name, nameC), [[".agent", FAINT]]), DIMC + st[a.id].time + RESET, true) + "</span>\n", a.id);
+          return pmLogoIn('<span class="ts-it' + (a.id === h.cur ? " cur" : "") + (cutBuf && cutBuf.cut && cutBuf.id === a.id ? " ts-cut" : "") + '" data-id="' + a.id + '">' + (a.pinned ? originPin : "") + sessionRow(a.id, [[ind(depth), ""], [pmk + " ", icC]].concat(marks(a.name, nameC), [[".agent", FAINT]]), DIMC + st[a.id].time + RESET, true) + "</span>\n", a.id);
         };
         pmHits.filter(a => a.pinned).forEach(a => addPin(a.pinnedAt, agentRow(a, 0)));
         var level = function (vol, p, depth) { // 这一层：新建的输入框、子文件夹、住在这一层的 agent
@@ -9083,7 +9167,7 @@
         var arch = only("pm") ? [] : pmArchHits || A.archived();
         if (!folded("pm") && arch.length) {
           out += row("ts-fold", foldAt("pm:arch", true) + ' data-ic="arch"', [["  " + chev("pm:arch", true), ""], ["已归档", DIMC]]);
-          if (!folded("pm:arch", true)) arch.forEach(function (a) { out += pmLogoIn('<span class="ts-it" data-id="' + a.id + '">' + (a.pinned ? originPin : "") + HR([["    ", ""], ["\uE031 ", DIMC]].concat(marks(a.name, DIMC)), DIMC + agoCN(a.archivedAt || a.active) + RESET, true) + "</span>\n"); });
+          if (!folded("pm:arch", true)) arch.forEach(function (a) { out += pmLogoIn('<span class="ts-it" data-id="' + a.id + '">' + (a.pinned ? originPin : "") + sessionRow(a.id, [["    ", ""], ["\uE031 ", DIMC]].concat(marks(a.name, DIMC)), DIMC + agoCN(a.archivedAt || a.active) + RESET, true) + "</span>\n"); });
         }
       }
       // ---- Claude Code（扩展）：按目录分组 ----
@@ -9111,7 +9195,7 @@
           if (isCur && UNR["cc:" + x.id]) { delete UNR["cc:" + x.id]; ccMarkRead(x.id); } // 正看着：已读
           var unDot = UNR["cc:" + x.id] ? [[" ●", rgb("61;123;245")]] : []; // 未读：名字后面一个蓝点（同 Claude App）
           var ccNm = EXTc.name["cc:" + x.id] || x.title, ccTag = window.TSU_CLAUDE && TSU_CLAUDE.dupTag ? TSU_CLAUDE.dupTag(x.id, ccNm) : ""; // 同名的：名字后面淡淡地带短 id
-          return '<span class="ts-it' + (isCur ? " cur" : "") + '" data-cc="' + x.id + '">' + (EXTc.pin[ccKey(x)] ? originPin : "") + ccLogoIn(HR([[ind + "  ", ""], [icc, iccC]].concat(marks(ccNm, x.dimTitle && !EXTc.name["cc:" + x.id] && !nameC ? DIMC : nameC), ccTag ? [[" " + ccTag, DIMC]] : [], unDot), DIMC + when + RESET, true), busy, x.id) + "</span>\n";
+          return '<span class="ts-it' + (isCur ? " cur" : "") + '" data-cc="' + x.id + '">' + (EXTc.pin[ccKey(x)] ? originPin : "") + ccLogoIn(sessionRow(ccKey(x), [[ind + "  ", ""], [icc, iccC]].concat(marks(ccNm, x.dimTitle && !EXTc.name["cc:" + x.id] && !nameC ? DIMC : nameC), ccTag ? [[" " + ccTag, DIMC]] : [], unDot), DIMC + when + RESET, true), busy, x.id) + "</span>\n";
         };
         ccPin.forEach(x => addPin(EXTc.pin[ccKey(x)], ccRow(x, "")));
         if (!folded("cc")) {
@@ -9174,7 +9258,7 @@
           var status = busy ? "Working" : x.live?.status === "needs" ? "Needs you" : x.live ? "Ready" : "Inactive";
           if (isCur && UNRx[kx(x)]) { delete UNRx[kx(x)]; ccUnreadSave(UNRx); } // 正看着：已读
           var nm = EXTc.name[kx(x)] || x.title, unDot = UNRx[kx(x)] ? [[" ●", rgb("61;123;245")]] : [];
-          return '<span class="ts-it' + (isCur ? " cur" : "") + '" data-cx="' + x.id + '" title="' + status + '">' + (EXTc.pin[kx(x)] ? originPin : "") + cxLogoIn(HR([[ind + "  ", ""], ["\uE035 ", icC]].concat(marks(nm, pv ? BOLD : x.dimTitle && !EXTc.name[kx(x)] ? DIMC : ""), unDot), DIMC + when + RESET, true), busy || window.TSU_BROWSER?.tabActive(pv) || x.live?.status === "needs" || x.live?.status === "waiting") + "</span>\n";
+          return '<span class="ts-it' + (isCur ? " cur" : "") + '" data-cx="' + x.id + '" title="' + status + '">' + (EXTc.pin[kx(x)] ? originPin : "") + cxLogoIn(sessionRow(kx(x), [[ind + "  ", ""], ["\uE035 ", icC]].concat(marks(nm, pv ? BOLD : x.dimTitle && !EXTc.name[kx(x)] ? DIMC : ""), unDot), DIMC + when + RESET, true), busy || window.TSU_BROWSER?.tabActive(pv) || x.live?.status === "needs" || x.live?.status === "waiting") + "</span>\n";
         };
         out += "\n" + row("ts-fold ts-head", foldAt("cx", false), [[chev("cx"), ""], ["Codex", BOLD]], headActs("cx"));
         cxPinL.forEach(x => addPin(EXTc.pin[kx(x)], cxRow(x, "")));
@@ -9240,7 +9324,7 @@
           var when = g === "o" ? agoCN(x.mtime) : durCN(Date.now() - (x.live && x.live.since || x.mtime)), icC = busy || g !== "o" ? "" : DIMC;
           if (isCur && UNRp[kpi(x)]) { delete UNRp[kpi(x)]; ccUnreadSave(UNRp); }
           var nm = x.title, unDot = UNRp[kpi(x)] ? [[" ●", rgb("61;123;245")]] : [];
-          return '<span class="ts-it' + (isCur ? " cur" : "") + '" data-pi="' + escHtml(x.id) + '">' + (EXTc.pin[kpi(x)] ? originPin : "") + piLogoIn(HR([[ind + "  ", ""], ["\uE038 ", icC]].concat(marks(nm, pv ? BOLD : x.dimTitle ? DIMC : ""), unDot), DIMC + when + RESET, true), busy || window.TSU_BROWSER?.tabActive(pv) || x.live?.status === "needs") + "</span>\n";
+          return '<span class="ts-it' + (isCur ? " cur" : "") + '" data-pi="' + escHtml(x.id) + '">' + (EXTc.pin[kpi(x)] ? originPin : "") + piLogoIn(sessionRow(kpi(x), [[ind + "  ", ""], ["\uE038 ", icC]].concat(marks(nm, pv ? BOLD : x.dimTitle ? DIMC : ""), unDot), DIMC + when + RESET, true), busy || window.TSU_BROWSER?.tabActive(pv) || x.live?.status === "needs") + "</span>\n";
         };
         out += "\n" + row("ts-fold ts-head", foldAt("pi", false), [[chev("pi"), ""], ["pi", BOLD]], headActs("pi"));
         piPinL.forEach(x => addPin(EXTc.pin[kpi(x)], piRow(x, "")));
@@ -9287,7 +9371,7 @@
       if (dsh && dsh.enabled()) {
         out += "\n" + row("ts-fold ts-head", foldAt("dsh", false), [[chev("dsh"), ""], ["DeepSeek Harness", BOLD]], [["new-dsh-sess", "\uE027", "新建 DeepSeek Harness 会话"]]);
           function dshRow(s, depth) {
-            return '<span class="ts-it" data-id="dsh:' + escHtml(s.id) + '" title="' + escHtml(s.title) + '">' + (EXTc.pin["dsh:" + s.id] ? originPin : "") + HR([["  ".repeat(depth) + "\uE03B ", ""]].concat(marks(s.title, "")), DIMC + agoCN(s.updated) + RESET, true).replace("\uE03B", '<i class="ts-ccl ts-cxl">' + TSU_LOGOS.dsh + "</i>") + "</span>\n";
+            return '<span class="ts-it" data-id="dsh:' + escHtml(s.id) + '" title="' + escHtml(s.title) + '">' + (EXTc.pin["dsh:" + s.id] ? originPin : "") + sessionRow("dsh:" + s.id, [["  ".repeat(depth) + "\uE03B ", ""]].concat(marks(s.title, "")), DIMC + agoCN(s.updated) + RESET, true).replace("\uE03B", '<i class="ts-ccl ts-cxl">' + TSU_LOGOS.dsh + "</i>") + "</span>\n";
           }
         dsh.list().filter(s => !s.archived && qHit(s.title, s.id) && EXTc.pin["dsh:" + s.id]).forEach(s => addPin(EXTc.pin["dsh:" + s.id], dshRow(s, 1)));
         if (!folded("dsh")) {
@@ -9339,7 +9423,7 @@
           function agyRow(s, depth = 2) {
             var name = s.title || s.sessionId;
             return '<span class="ts-it" data-agy="' + escHtml(s.sessionId) + '" title="' + escHtml(name) + '">' + (EXTc.pin["agy:" + s.sessionId] ? originPin : "") +
-              HR([["  ".repeat(depth), ""], ["\uE03A ", ""]].concat(marks(name, "")), DIMC + (s.updatedAt ? agoCN(Date.parse(s.updatedAt)) : "") + RESET, true).replace("\uE03A", '<i class="ts-ccl ts-cxl' + (agyActive(s) ? " busy" : "") + '">' + TSU_LOGOS.agy + "</i>") + "</span>\n";
+              sessionRow("agy:" + s.sessionId, [["  ".repeat(depth), ""], ["\uE03A ", ""]].concat(marks(name, "")), DIMC + (s.updatedAt ? agoCN(Date.parse(s.updatedAt)) : "") + RESET, true).replace("\uE03A", '<i class="ts-ccl ts-cxl' + (agyActive(s) ? " busy" : "") + '">' + TSU_LOGOS.agy + "</i>") + "</span>\n";
           }
         agy.list().filter(s => qHit(s.title || s.sessionId, s.sessionId) && !EXTc.arch["agy:" + s.sessionId] && EXTc.pin["agy:" + s.sessionId]).forEach(s => addPin(EXTc.pin["agy:" + s.sessionId], agyRow(s, 1)));
         if (!folded("agy")) {
@@ -9388,7 +9472,7 @@
           function drawTeyvat(x) {
             var pv = seeT[x.id], isCur = !!pv && pv === tw.ws.active, busy = x.running;
             var st = !x.running ? agoCN(x.mtime) : ({ working: "工作中", waiting: "等待中", hibernating: "休眠中", paused: "已暂停" }[x.state] || "") + (x.mode === "fg" ? " · 前台" : " · 后台");
-            return '<span class="ts-it' + (isCur ? " cur" : "") + '" data-ty="' + escHtml(x.id) + '" title="' + escHtml(x.name + " · " + x.id) + '">' + (EXTc.pin["ty:" + x.id] ? originPin : "") + tyLogoIn(HR([["  ", ""], ["\uE039 ", x.running ? "" : DIMC]].concat(marks(x.name, pv ? BOLD : x.running ? "" : DIMC)), (busy ? "" : DIMC) + st + RESET, true), busy) + "</span>\n";
+            return '<span class="ts-it' + (isCur ? " cur" : "") + '" data-ty="' + escHtml(x.id) + '" title="' + escHtml(x.name + " · " + x.id) + '">' + (EXTc.pin["ty:" + x.id] ? originPin : "") + tyLogoIn(sessionRow("ty:" + x.id, [["  ", ""], ["\uE039 ", x.running ? "" : DIMC]].concat(marks(x.name, pv ? BOLD : x.running ? "" : DIMC)), (busy ? "" : DIMC) + st + RESET, true), busy) + "</span>\n";
           }
           tyAll.filter(x => EXTc.pin["ty:" + x.id]).forEach(x => addPin(EXTc.pin["ty:" + x.id], drawTeyvat(x)));
           if (!folded("ty")) tyShow.forEach(x => { out += drawTeyvat(x); });
@@ -9414,7 +9498,7 @@
             if (edit && edit.kind === "rentm" && edit.id === x.id) { return tmEditRow(edit.value); }
             var pv = tmOpen[x.id], isCur = !!pv && pv === tw.ws.active, fg = TMS.fg(x.id), last = TMS.last(x.id);
             var rt0 = fg ? fg : last ? agoCN(last) : "", rc = fg ? CYAN : DIMC;
-            return '<span class="ts-it' + (isCur ? " cur" : "") + '" data-term="' + escHtml(x.id) + '" title="' + escHtml(x.cwd || "") + '">' + (EXTc.pin["tm:" + x.id] ? originPin : "") + tmIn(HR([["  ", ""], [" ", pv ? "" : DIMC]].concat(marks(x.name, pv ? BOLD : "")), rc + rt0 + RESET, true)) + "</span>\n";
+            return '<span class="ts-it' + (isCur ? " cur" : "") + '" data-term="' + escHtml(x.id) + '" title="' + escHtml(x.cwd || "") + '">' + (EXTc.pin["tm:" + x.id] ? originPin : "") + tmIn(sessionRow(pv, [["  ", ""], [" ", pv ? "" : DIMC]].concat(marks(x.name, pv ? BOLD : "")), rc + rt0 + RESET, true)) + "</span>\n";
           }
           tmAll.filter(x => EXTc.pin["tm:" + x.id]).forEach(x => addPin(EXTc.pin["tm:" + x.id], drawTerminal(x)));
           if (!folded("tm")) tmAll.forEach(x => { out += drawTerminal(x); });
@@ -9740,8 +9824,10 @@
     S.viewAgy = async function (id, source) {
       const rt = TSU_AGY.ensure(id);
       if (!rt) return;
-      await rt.ready();
-      return source ? openChildPane(source, "agy:" + id) : S.open("agy:" + id, "tab");
+      const aid = "agy:" + id;
+      if (source) return openChildPane(source, aid);
+      if (focusAgent(aid)) return;
+      return tw.ws.newTab({agent:aid});
     };
     document.addEventListener("tsu-dsh", function () { if (S.shown()) S.render(true); });
     document.addEventListener("tsu-agy", function () { if (S.shown()) S.render(true); });

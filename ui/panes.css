@@ -344,7 +344,7 @@ html.st-reduced .ts-pml.s-work { animation: none; }
 .foot .composer-rule-start { position: relative; }
 .foot .composer-rule-start::before { content: ""; position: absolute; right: 100%; top: 0; height: 100%; width: var(--rule-extension); background: inherit; }
 
-.tab .tab-finished-dot { order: 2; display: inline-block; flex: none; width: 7px; height: 7px; border-radius: 50%; background: #388cff; }
+:is(.tab,.ts-it) .tab-finished-dot { order: 2; display: inline-block; flex: none; width: 7px; height: 7px; border-radius: 50%; background: #388cff; }
 
 .tpane .term .cx-imgref { color: #48aaff; }
 .tpane.tl .term .cx-imgref { color: #0063b5; }
@@ -397,12 +397,12 @@ html.st-reduced .ts-pml.s-work { animation: none; }
 .dsh-stat-detail span:first-child { opacity: .75; }
 .dsh-stat-detail span:last-child { text-align: right; }
 .dsh-stat-detail > div:first-child span { border-bottom: 1px solid color-mix(in srgb,currentColor 20%,transparent); padding-bottom: 3px; margin-bottom: 3px; opacity: 1; }
-.tab .tab-working-dot { background: #d77757; } /* Working 的 TUI 基色 */
-.tab .tab-schedule-dot { background: #e6ad19; }
-.tab .tab-reconnect-dot { background: #df4545; }
+:is(.tab,.ts-it) .tab-working-dot { background: #d77757; } /* Working 的 TUI 基色 */
+:is(.tab,.ts-it) .tab-schedule-dot { background: #e6ad19; }
+:is(.tab,.ts-it) .tab-reconnect-dot { background: #df4545; }
 .gv-spin.gv-reconnect { color: #df4545; }
-.tab .tmux-idle-dot { background: var(--st-fg, currentColor); opacity: .7; }
-.tab .tab-idle-dot { background: #39a65b; }
+:is(.tab,.ts-it) .tmux-idle-dot { background: var(--st-fg, currentColor); opacity: .7; }
+:is(.tab,.ts-it) .tab-idle-dot { background: #39a65b; }
 
 .st-tacts button[data-t="text-filter"] svg { width: 15px; flex: none; }
 
@@ -462,8 +462,8 @@ a[href*="#vs-flow:"]:focus:not(:focus-visible) { outline:none }
 .agent-footer-tasks .st-todoi { align-items: center; cursor: default; }
 [data-footer-choice="#agent-tasks"], [data-footer-choice="#agent-goal"] { cursor: default; }
 
-.tab .tab-compact-dot { background: #b1b9f9; }
-.light .tab .tab-compact-dot { background: #5769f7; }
+:is(.tab,.ts-it) .tab-compact-dot { background: #b1b9f9; }
+.light :is(.tab,.ts-it) .tab-compact-dot { background: #5769f7; }
 .gtabs > .pty-away-tab { display: none !important; }
 .pty-away > .xt { visibility: hidden; }
 .split > .tgroup:has(.pty-away:only-child),

@@ -169,17 +169,9 @@
       head.onerror = () => reject(head.error);
       head.onsuccess = () => {
         if (!head.result || (fileRevision !== undefined && fileRevision !== head.result.fileRevision)) return resolve([]);
-        const pages = [head.result];
-        function readBatch(start) {
-          const req = store.getAll(IDBKeyRange.bound([scope,start], [scope,Infinity]), 8);
-          req.onerror = () => reject(req.error);
-          req.onsuccess = () => {
-            pages.push(...req.result);
-            if (req.result.length < 8) resolve(pages);
-            else readBatch(start + 8);
-          };
-        }
-        readBatch(0);
+        const req = store.getAll(IDBKeyRange.bound([scope,0], [scope,Infinity]));
+        req.onerror = () => reject(req.error);
+        req.onsuccess = () => resolve([head.result, ...req.result]);
       };
     });
   }
