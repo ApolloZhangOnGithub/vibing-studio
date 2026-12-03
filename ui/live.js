@@ -3243,6 +3243,10 @@
       return turn?.error && !/^Interrupted(?: by user| · )/.test(turn.error) ? (String(turn.error).match(/^([A-Z][A-Z_0-9]*\s*\(code \d+\))/i)?.[1] || "Error") : "";
     };
     V.reconnectLabel = () => rt.reconnectLabel?.() || "";
+    function reconnectLine() {
+      const label = V.reconnectLabel(), since = rt.reconnectSince?.();
+      return RED + DOT + " " + label + (since ? "… " + P.DIM + "(" + F.dur(Math.max(0, Date.now() - since)) + ")" : "") + RESET;
+    }
     function errorStatusText(label) {
       return label === "Error" || label === "Interrupted" ? label : "Error · " + label;
     }
@@ -4148,8 +4152,9 @@
       if (lines.length && /^\s*\|?\s*:?-{2,}/.test(lines[lines.length - 1])) lines.pop();
       return lines.join("\n");
     }
-    function askBlock(r, text, mark, images, numbers, queued) {
-      var width = P.cols - (queued ? 3 : 0);
+    function askBlock(r, text, mark, images, numbers, queued, at) {
+      const stamp = queued && at ? timeOf(at) : "";
+      var width = Math.max(8, P.cols - (queued ? 3 : 0) - (stamp ? W(stamp) + 2 : 0));
       var ask = [];
       var prefix = "", occupied = 0;
       if (images) {
@@ -4163,7 +4168,7 @@
       if (occupied && text) ask = wrapKeep(text, width - 2, occupied).map(function (line) { return line.text; });
       else if (text || !images) text.split("\n").forEach(function (para) { ask.push.apply(ask, wrap(para, width - 2)); });
       r.block('<span class="ask' + (typeof queued === "string" ? " cx-pending" : agent.connector === "codex" ? " cx-prompt" : "") + '">' + (queued ? queueIcon(typeof queued === "string" ? queued : null) : "") + prefix + P.toHtml(ask.map(function (l, i) { var row = pad((i ? "  " : mark) + l, width - (!i && occupied ? occupied + 2 : 0));
-        return agent.connector === "codex" ? row.replace(/\[Image #\d+\]/g, codexShellPalette[P.light ? "light" : "dark"].reference + "$&" + RESET) : row; })) + "</span>");
+        return agent.connector === "codex" ? row.replace(/\[Image #\d+\]/g, codexShellPalette[P.light ? "light" : "dark"].reference + "$&" + RESET) : row; })) + (stamp ? '<time class="cx-delivery-time">' + escHtml(stamp) + "</time>" : "") + "</span>");
     }
     // 图片不直接摊在对话里（同 Claude Code）：一行「⎿  [Image #1] [Image #2]」，虚线下划线，点一下在右侧栏里看
     // 附的图：同 Claude Code 2.x，一张一行「⎿  [Image #N]」（虚线下划线的链接：悬停浮出小图、点了放大）。srcs：记录里的图对象 {media_type, data}，或 data: 地址
@@ -4405,7 +4410,7 @@
         if (turn.promptMoved || (turn.cont && !String(askText || "").trim())) { /* 接着上一问的（它的问题在还没读进来的那段里）：没有问题这一行 */ }
         else if (P.textFilter || vmode("prompts")) {
           if (turn.fire) { r.text(wrap(turn.fire, P.cols - 2).map(function (l, k) { return D + (k ? "" : "✻ ") + l + RESET; })); r.text([""]); } // 定时任务到点（同 2.1.281 的 scheduled_task_fire）：一行淡的「✻ 内容」在它送进来的这一问上面
-          mark(turn.at); askBlock(r, askText, "❯ ", promptImages && imgNo ? turn.images : null, imgNo, turn.pendingDelivery);
+          mark(turn.at); askBlock(r, askText, "❯ ", promptImages && imgNo ? turn.images : null, imgNo, turn.pendingDelivery, turn.at);
           // 没送成过、后来才送到的：写的时间、送到的时间（它在记录里的位置是送到的时候，不写的话看着像是后来才说的）
           var wa = rt.writtenAt ? rt.writtenAt(turn.ask) : null;
           if (wa) r.text(["  " + D + "⎿  " + (enLang() ? "written " + clockOf(wa.first) + " · delivered " + clockOf(wa.at) : clockOf(wa.first) + " 写 · " + clockOf(wa.at) + " 送达") + RESET]);
@@ -6258,7 +6263,7 @@
       if (rt.inputWait?.()) return [indent + rgb(waitingColor()) + DOT + " " + rt.inputWait() + RESET + "  CXOPENREQUEST"];
       if (V.errorLabel()) return spinHere && vmode("workLine") !== "hidden" ? [indent + RED + DOT + " " + errorStatusText(V.errorLabel()) + RESET] : [];
       if (V.reconnectLabel()) return spinHere && vmode("workLine") !== "hidden"
-        ? [indent + RED + DOT + " " + V.reconnectLabel() + RESET] : [];
+        ? [indent + reconnectLine()] : [];
       if (!s && (agent.connector === "dsh" || agent.connector === "agy") && rt.state() === "working") {
         var started = rt.workingStartedAt ? rt.workingStartedAt() : rt.session().progress.startedAt;
         if (spinHere && vmode("workLine") !== "hidden") {
@@ -6395,7 +6400,7 @@
       } else if (V.errorLabel()) {
         if (spinHere && vmode("workLine") !== "hidden") r.text(["", RED + DOT + " " + errorStatusText(V.errorLabel()) + RESET]);
       } else if (V.reconnectLabel()) {
-        if (spinHere && vmode("workLine") !== "hidden") r.text(["", RED + DOT + " " + V.reconnectLabel() + RESET]);
+        if (spinHere && vmode("workLine") !== "hidden") r.text(["", reconnectLine()]);
       } else if (s && spinHere) {
         // Claude Code 的会话（claude.js）流里的这一问是会话记录里的样子：没有 answer / thinking 两段字，别当它有（不然整个重排在这里断掉，宽度变了也不重排）
         var st0 = s.turn || {}, secs = Math.max(0, Math.floor((Date.now() - (s.phaseAt || s.t0)) / 1000)), n = Math.max(s.outTokens || 0, Math.ceil((String(st0.answer || "").length + String(st0.thinking || "").length) / 1.3));
@@ -8089,7 +8094,23 @@
       wrapper.append(selected.slice(offset));
       event.clipboardData.setData("text/html", wrapper.outerHTML);
       event.clipboardData.setData("text/plain", selected);
+      event.clipboardData.setData("application/x-vibing-studio-draft", wrapper.outerHTML);
       lastDraftClip = {id:wrapper.dataset.studioDraft, images};
+      // A Mac image destination reads PNG from the pasteboard, while Studio
+      // also needs HTML to preserve text and the positions of attachments.
+      const single = images.get(selected.trim());
+      if (single && /^Mac/.test(navigator.platform) && navigator.clipboard?.write && window.ClipboardItem && (single.data || single.decoding)) {
+        const png = Promise.resolve(single.data || single.decoding).then(async data => {
+          const src = "data:" + single.media_type + ";base64," + data;
+          if (single.media_type === "image/png") return (await fetch(src)).blob();
+          const image = new Image(); image.src = src; await image.decode();
+          const canvas = document.createElement("canvas");
+          canvas.width = image.naturalWidth; canvas.height = image.naturalHeight;
+          canvas.getContext("2d").drawImage(image, 0, 0);
+          return new Promise(resolve => canvas.toBlob(resolve, "image/png"));
+        });
+        navigator.clipboard.write([new ClipboardItem({"image/png":png, "text/html":new Blob([wrapper.outerHTML],{type:"text/html"}), "text/plain":new Blob([selected],{type:"text/plain"})})]).catch(() => {});
+      }
       event.preventDefault();
       if (event.type === "cut") {
         ta.setRangeText("", start, end, "start");
@@ -8130,7 +8151,13 @@
     }
     V.pasteDraftImages = html => !panel && pasteDraftImages(html);
     V.paste = function (e) {
-      if (V.pasteDraftImages(e.clipboardData?.getData("text/html"))) { e.preventDefault(); return; }
+      if (V.pasteDraftImages(e.clipboardData?.getData("application/x-vibing-studio-draft") || e.clipboardData?.getData("text/html"))) { e.preventDefault(); return; }
+      const files = Array.from(e.clipboardData?.files || []).filter(file => /^image\//.test(file.type));
+      if (files.length && !panel) {
+        e.preventDefault();
+        files.forEach(file => addImage(file));
+        return;
+      }
       const text = TSU_CHAT_PASTE.text(e);
       if (text || (panel && panel.kind === "cc" && ccT)) {
         e.preventDefault();
@@ -8206,7 +8233,7 @@
         if (q.delivery && !q.err) {
           if (index === 0) r.text([""]);
           var numbers = (q.images || []).map((im, i) => im.no || i + 1);
-          askBlock(r, q.text, "❯ ", numbers.length ? q.images : null, numbers, q.delivery);
+          askBlock(r, q.text, "❯ ", numbers.length ? q.images : null, numbers, q.delivery, q.at);
           return;
         }
         if (q.from) { var fl = []; String(q.text || "").split("\n").forEach(function (p0) { fl.push.apply(fl, wrap(p0, P.cols - 4)); }); r.text(["", D + "› Message from @" + q.from + RESET].concat(fl.slice(0, 6).map(function (l) { return "  " + D + l + RESET; }), fl.length > 6 ? ["  " + D + "… +" + (fl.length - 6) + " lines" + RESET] : [])); return; }
