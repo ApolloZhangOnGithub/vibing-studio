@@ -75,6 +75,149 @@
     ' while (1) { my ($o, $p) = rw(); next unless $o == 1; if ($p =~ /"id":1[,}]/) { if (exists decode_json($p)->{error}) { print $p; exit 0 } sw(q({"method":"initialized"})); sw(qq({"id":2,"method":"$m","params":$pa})); } elsif ($p =~ /"id":2[,}]/) { print $p, "\\n"; exit 0 } }';
   // Resume subscribes this connection to outstanding requests. Reply only to the
   // exact request the person saw, on the connection where Codex replayed it.
+  const CX_REVIEW_PL = CX_SOCKET_PL + String.raw`
+    use Digest::SHA qw(sha256_hex);
+    my $a = decode_json($pa);
+    while (1) {
+      my ($op,$data) = rw(); next unless $op == 1;
+      my $r = decode_json($data);
+      if (!exists $r->{method}) {
+        if ($r->{error}) { print $data; exit }
+        if ($r->{id} == 1) {
+          sw(q({"method":"initialized"}));
+          sw(encode_json({id=>2,method=>"thread/resume",params=>{threadId=>$a->{thread},excludeTurns=>JSON::PP::true}}));
+        }
+        next;
+      }
+      next unless defined $r->{id};
+      my $p = $r->{params};
+      next unless ($p->{threadId} // $p->{conversationId} // "") eq $a->{thread};
+      my $key = sha256_hex(JSON::PP->new->canonical->utf8->encode([$r->{id},$r->{method},$p]));
+      if (!exists $a->{result}) { print encode_json({key=>$key,method=>$r->{method},params=>$p}); exit }
+      next unless $key eq $a->{key};
+      sw(encode_json({id=>$r->{id},result=>$a->{result}}));
+      while (1) {
+        my ($op,$data) = rw(); next unless $op == 1;
+        my $n = decode_json($data);
+        if (($n->{method} // "") eq "serverRequest/resolved" && ($n->{params}{requestId} // "") eq $r->{id}) {
+          print q({"submitted":true}); exit;
+        }
+      }
+    }`;
+  async function reviewRequest(args) {
+    const reply = windowsHost() ? await window.nadosNative.call("codex.rpc", {review:args}) :
+      JSON.parse((await LOC.exec({cmd:"/usr/bin/perl -e " + shq(CX_REVIEW_PL) +
+        ' "$HOME/.codex/app-server-control/app-server-control.sock" review ' + shq(JSON.stringify(args))})).out);
+    if (!reply || reply.error) throw new Error("无法确认当前请求状态，请重新读取。");
+    return reply;
+  }
+  async function showReview(pane, thread) {
+    const host = pane.el;
+    if (host.querySelector(".cx-review")) return;
+    const panel = document.createElement("form");
+    panel.className = "cx-review";
+    const program = pane.program;
+    host.append(panel);
+    const add = (tag, text, parent = panel) => {
+      const el = document.createElement(tag);
+      el.textContent = text;
+      parent.append(el);
+      return el;
+    };
+    const close = () => { panel.remove(); pane.focus?.(); };
+    panel.onsubmit = e => e.preventDefault();
+    panel.onkeydown = e => { e.stopPropagation(); if (e.key === "Escape") close(); };
+    const dismiss = add("button", "关闭");
+    dismiss.type = "button"; dismiss.onclick = close; dismiss.focus();
+    const status = add("div", "正在读取请求…");
+    let busy = false;
+    try {
+      const request = await reviewRequest({thread});
+      if (!panel.isConnected || pane.program !== program) { panel.remove(); return; }
+      const {method, params:p, key} = request;
+      const mcp = method === "mcpServer/elicitation/request";
+      const legacy = method === "applyPatchApproval" || method === "execCommandApproval";
+      status.textContent = p.message || p.reason || (method === "item/tool/requestUserInput" ? "Codex 等待你的回答" : "Codex 授权请求");
+      const detail = p.command || p.permissions || p.fileChanges || p.grantRoot || p.networkApprovalContext;
+      if (detail) add("pre", typeof detail === "string" ? detail : JSON.stringify(detail,null,2));
+      if (p.cwd) add("small",p.cwd);
+      if (p.serverName) add("small",p.serverName);
+      const meta = p._meta || {};
+      for (const item of meta.tool_params_display || []) add("div", item.display_name + " · " + item.value);
+      const actions = document.createElement("div");
+      const action = (label, result, validate = false) => {
+        const b = add("button", label, actions); b.type = "button";
+        b.onclick = async () => {
+          if (busy || (validate && !panel.reportValidity())) return;
+          if (pane.program !== program) { close(); return; }
+          busy = true;
+          try {
+            const reply = await reviewRequest({thread,key,result:result()});
+            if (!reply.submitted) throw new Error("请求状态已变化，请重新读取。");
+            close();
+          } catch (err) { status.textContent = err.message; }
+          finally { busy = false; }
+        };
+      };
+      if (method === "item/permissions/requestApproval") {
+        action("拒绝", () => ({permissions:{},scope:"turn"}));
+        for (const [scope,label] of [["turn","本轮允许"],["session","本会话允许"]])
+          action(label, () => ({permissions:p.permissions,scope}));
+      } else if (legacy || /^(item\/(commandExecution|fileChange)\/requestApproval)$/.test(method)) {
+        const labels = {accept:"仅允许这次",approved:"仅允许这次",acceptForSession:"本会话允许",approved_for_session:"本会话允许",decline:"拒绝",denied:"拒绝",abort:"中止",cancel:"中止"};
+        let decisions = p.availableDecisions;
+        if (!decisions) {
+          decisions = legacy ? ["approved","approved_for_session","denied","abort"] :
+            ["accept","acceptForSession","decline","cancel"];
+          if (!legacy && p.proposedExecpolicyAmendment) decisions.push({acceptWithExecpolicyAmendment:{execpolicy_amendment:p.proposedExecpolicyAmendment}});
+          for (const rule of p.proposedNetworkPolicyAmendments || []) decisions.push({applyNetworkPolicyAmendment:{network_policy_amendment:rule}});
+        }
+        for (const decision of decisions) {
+          const prefix = decision.acceptWithExecpolicyAmendment?.execpolicy_amendment;
+          const rule = decision.applyNetworkPolicyAmendment?.network_policy_amendment;
+          const label = prefix ? "始终允许命令前缀 · " + prefix.join(" ") :
+            rule ? (rule.action === "allow" ? "始终允许访问 " : "始终拒绝访问 ") + rule.host : labels[decision];
+          if (label) action(label, () => ({decision}));
+        }
+      } else if (mcp || method === "item/tool/requestUserInput") {
+        const fields = [];
+        const field = (name, title, spec, required) => {
+          const label = add("label",title);
+          const choices = spec.enum || spec.oneOf?.map(x => x.const);
+          const el = add(choices ? "select" : "input","",label);
+          if (choices) {
+            add("option","",el).value = "";
+            choices.forEach((v,i) => { add("option",spec.oneOf?.[i]?.title || String(v),el).value = JSON.stringify(v); });
+          } else el.type = spec.secret ? "password" : spec.type === "boolean" ? "checkbox" : ["number","integer"].includes(spec.type) ? "number" : "text";
+          if (el.type === "number") el.step = spec.type === "integer" ? "1" : "any";
+          el.required = required && el.type !== "checkbox";
+          fields.push([name, () => choices ? (el.value ? JSON.parse(el.value) : undefined) : el.type === "checkbox" ? el.checked : el.value === "" ? undefined : el.type === "number" ? el.valueAsNumber : spec.type === "array" ? JSON.parse(el.value) : el.value]);
+        };
+        if (!mcp) {
+          for (const q of p.questions) {
+            field(q.id,q.question,{enum:q.isOther ? undefined : q.options?.map(x => x.label),secret:q.isSecret},true);
+            for (const opt of q.options || []) add("small",opt.label + " · " + opt.description);
+          }
+          action("提交回答", () => ({answers:Object.fromEntries(fields.map(([k,read]) => [k,{answers:[read()]}]))}),true);
+        } else {
+          action("拒绝", () => ({action:"decline"}));
+          if (p.mode === "url" && /^https?:\/\//i.test(p.url)) {
+            const link = add("a",p.url); link.href = p.url; link.target = "_blank"; link.rel = "noopener noreferrer";
+          }
+          if (p.mode === "form" || p.mode === "url") {
+            const schema = p.requestedSchema || {};
+            for (const [name,spec] of Object.entries(schema.properties || {})) field(name,spec.title || name,spec,(schema.required || []).includes(name));
+            action("确认", () => ({action:"accept",content:Object.fromEntries(fields.map(([k,read]) => [k,read()]).filter(([,v]) => v !== undefined))}),true);
+            if (meta.codex_approval_kind === "mcp_tool_call" && !fields.length && meta.callId) {
+              for (const [scope,label,answer] of [["session","本会话允许","Allow for this session"],["always","始终允许","Allow and don't ask me again"]])
+                if ([meta.persist].flat().includes(scope)) action(label, () => ({action:"accept",_meta:{persist:scope},content:{["mcp_tool_call_approval_"+meta.callId]:answer}}));
+            }
+          } else add("div","此请求需要由身份验证提供方确认。");
+        }
+      } else add("div","无法处理此类型的请求 · " + method);
+      panel.append(actions);
+    } catch (err) { status.textContent = err.message; }
+  }
   // The three independent catalog reads share initialization. Forward raw JSON
   // pages for WebKit to decode; notifications have no response ID.
   const CX_CATALOG_PL = CX_SOCKET_PL + String.raw`
@@ -1621,11 +1764,9 @@ else:
     }
     rt.inputWait = () => inputLabel;
     rt.inputActionLabel = () => window.TSU_I18N?.lang?.() === "en" ? "Review request" : "处理请求";
-    rt.openInput = function (win) {
-      const id = childThreadId(sid);
-      if (!id || !inputLabel) return;
-      // Resuming on the owning daemon replays its outstanding request into the native TUI.
-      window.STUDIO.newTerm(win, null, info.cwd, "codex --remote unix:// resume " + id);
+    rt.openInput = function (pane) {
+      const thread = childThreadId(sid);
+      if (thread && inputLabel) showReview(pane, thread);
     };
     function refreshInput() {
       if (!(busy || inputLabel) || document.hidden || inputChecking || !childThreadId(sid) || Date.now() - inputSampleAt < 5000) return;

@@ -11,6 +11,7 @@ class CodexServer {
   constructor(argv, env, cwd) {
     this.child = cp.spawn(argv[0], argv.slice(1), { cwd, env, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
     this.pending = new Map();
+    this.reviews = new Map();
     this.liveText = new Map();
     this.events = new EventEmitter();
     this.nextId = 0;
@@ -79,6 +80,7 @@ class CodexServer {
             this.events.emit(view.key);
           }
         }
+        if (msg.method === "serverRequest/resolved") this.reviews.delete(p.requestId);
         this.events.emit("notification", msg);
         return;
       }
@@ -88,6 +90,9 @@ class CodexServer {
             "item/permissions/requestApproval", "mcpServer/elicitation/request",
             "item/tool/requestUserInput", "applyPatchApproval", "execCommandApproval"].includes(msg.method)) {
         this.send({id:msg.id, error:{code:-32601, message:"Unsupported Codex request: " + msg.method}});
+      } else {
+        this.reviews.set(msg.id, msg);
+        this.events.emit("review");
       }
       return;
     }
@@ -128,11 +133,41 @@ class CodexServer {
     });
     return {version:view.version, item:view.item, text:view.text, retrying:!!view.retrying, compacting:!!view.compacting};
   }
-  async call({calls, wait, secs, live}) {
+  async review({thread, key, result}) {
+    const pending = () => [...this.reviews.values()].find(r =>
+      (r.params.threadId || r.params.conversationId) === thread && (!key || this.reviewKey(r) === key));
+    const resumed = await this.request("thread/resume", {threadId:thread, excludeTurns:true});
+    if (resumed.error) return resumed;
+    let request = pending();
+    if (!request) request = await new Promise(resolve => {
+      const check = () => { if (pending()) finish(); };
+      const finish = () => { clearTimeout(timer); this.events.off("review", check); resolve(pending()); };
+      const timer = setTimeout(finish, 2000);
+      this.events.on("review", check);
+    });
+    if (!request) throw new Error("Request is no longer pending");
+    if (result === undefined) return {key:this.reviewKey(request), method:request.method, params:request.params};
+    if (key !== this.reviewKey(request)) throw new Error("Request changed");
+    return new Promise((resolve, reject) => {
+      const done = msg => {
+        if (msg.method !== "serverRequest/resolved" || msg.params.requestId !== request.id) return;
+        cleanup(); resolve({submitted:true});
+      };
+      const cleanup = () => { clearTimeout(timer); this.events.off("notification", done); };
+      const timer = setTimeout(() => { cleanup(); reject(new Error("Resolution unconfirmed")); }, 8000);
+      this.events.on("notification", done);
+      try { this.send({id:request.id, result}); } catch (err) { cleanup(); reject(err); }
+    });
+  }
+  reviewKey(request) {
+    return require("node:crypto").createHash("sha256").update(JSON.stringify(request)).digest("hex");
+  }
+  async call({calls, wait, secs, live, review}) {
     try { await this.ready; } catch (err) {
       if (err.message === "noconn") return {error:"noconn"};
       throw err;
     }
+    if (review) return this.review(review);
     if (live) return this.readLive(live);
     if (!Array.isArray(calls) || !calls.length || calls.length > 10) throw new Error("Expected Codex method and params");
     const last = calls[calls.length - 1];

@@ -923,7 +923,7 @@
         var request = '<div class="gv-spin gv-wait">' + esc(rt.inputWait()) + ' <button type="button" class="cx-open-request">' + esc(rt.inputActionLabel()) + '</button></div>';
         if (liveEl.dataset.h !== request) {
           liveEl.dataset.h = request; liveEl.innerHTML = request;
-          liveEl.querySelector("button").onclick = () => rt.openInput(P.win);
+          liveEl.querySelector("button").onclick = () => rt.openInput(P);
         }
       } else if (reconnect && wl !== "hidden") {
         liveEl.hidden = false;

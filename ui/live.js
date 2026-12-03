@@ -6249,7 +6249,7 @@
     }
     function bindInputRequest(host) {
       const button = host.querySelector(".cx-open-request");
-      if (button) button.onclick = function (e) { e.stopPropagation(); rt.openInput(P.win); };
+      if (button) button.onclick = function (e) { e.stopPropagation(); rt.openInput(P); };
     }
     function workRows(fcols, indent) {
       var terminalWait = agyTerminalWait();
