@@ -916,7 +916,14 @@ else:
     var reconnectingWrites = new Set();
     var reconnectingTurn = false;
     let journalRetry = "", serverRetry = "", serverCompact = "";
-    rt.reconnectLabel = () => running && (journalRetry === running || serverRetry === running) ? "Reconnecting to server" : reconnectingWrites.size || reconnectingTurn ? "Reconnecting to server" : "";
+    let reconnectSince = 0, journalRetrySince = 0;
+    rt.reconnectLabel = () => {
+      const retry = running && (journalRetry === running || serverRetry === running) || reconnectingWrites.size || reconnectingTurn;
+      if (!retry) { reconnectSince = 0; return ""; }
+      reconnectSince ||= journalRetry === running && journalRetrySince || Date.now();
+      return "Reconnecting to server";
+    };
+    rt.reconnectSince = () => reconnectSince;
     async function sessionWrite(request) {
       var token = {};
       try {
@@ -1273,6 +1280,9 @@ else:
       savePending();
       emit("status");
     }
+    for (const entry of sentWait) {
+      if (entry.waitingDispatch && !entry.err) storeFailure(entry, "本地发送在投递前中断，请重试");
+    }
     rt.editUnsent = function (li, at) {
       var entry = sentWait[li];
       if (!entry?.err || entry.at !== at) return null;
@@ -1336,9 +1346,10 @@ else:
     }
     function dropSent(text, at, imageCount) {
       var hit = sentWait.findIndex(function (x) {
-        return !x.waitingDispatch && !x.err && (!at || at >= x.at) && (imageCount == null || (x.paths || []).length === imageCount) && wnorm(x.text) === wnorm(text);
+        return !x.waitingDispatch && (!x.err || x.unconfirmed) && (!at || at >= x.at) && (imageCount == null || (x.paths || []).length === imageCount) && wnorm(x.text) === wnorm(text);
       });
       if (hit >= 0) {
+        if (sentWait[hit].unconfirmed) storeFailure(sentWait[hit], "");
         var [entry] = sentWait.splice(hit, 1);
         if (entry.q) {
           var item = serverQueue.find(q => q.key === entry.key) || serverQueue.find(q =>
@@ -1415,6 +1426,7 @@ else:
       if (running && (!p.turn_id || p.turn_id === running)) {
         if (j.type === "event_msg" && (p.type === "stream_error" ||
             (["warning", "error"].includes(p.type) && /reconnecting|server is busy/i.test(p.message || "")))) {
+          if (journalRetry !== running) journalRetrySince = at;
           journalRetry = running;
         } else if (j.type === "response_item" || j.type === "event_msg" &&
             ["agent_message","agent_reasoning","task_started","task_complete","turn_aborted"].includes(p.type)) {
@@ -1515,7 +1527,12 @@ else:
           if (at >= sentAt - 2000) sentAt = 0;
           return null;
         }
-        if (p.type === "task_complete") { if (running && running !== "?" && p.turn_id && p.turn_id !== running) return null; turnEndedAt = Math.max(turnEndedAt, at); assistantText(p.last_agent_message, "final_answer", at, "completion"); if (at >= sentAt) sentAt = 0; running = null; if (cur) { settle(cur); var dsec = p.duration_ms ? p.duration_ms / 1000 : p.completed_at && p.started_at ? p.completed_at - p.started_at : ((cur.last || at) - cur.at) / 1000; cur.stats = { secs: Math.max(1, Math.round(dsec)), verb: "Worked", at: at }; cur.last = at; } return cur; }
+        if (p.type === "task_complete") { if (running && running !== "?" && p.turn_id && p.turn_id !== running) return null; for (const entry of sentWait) {
+          if (entry.steerTurn && entry.steerTurn === (p.turn_id || running) && !entry.err && entry.at <= at) {
+            entry.unconfirmed = true;
+            storeFailure(entry, "此轮已结束，追加消息未获投递确认。请重试。");
+          }
+        } turnEndedAt = Math.max(turnEndedAt, at); assistantText(p.last_agent_message, "final_answer", at, "completion"); if (at >= sentAt) sentAt = 0; running = null; if (cur) { settle(cur); var dsec = p.duration_ms ? p.duration_ms / 1000 : p.completed_at && p.started_at ? p.completed_at - p.started_at : ((cur.last || at) - cur.at) / 1000; cur.stats = { secs: Math.max(1, Math.round(dsec)), verb: "Worked", at: at }; cur.last = at; } return cur; }
         if (p.type === "turn_aborted") { if (running && running !== "?" && p.turn_id && p.turn_id !== running) return null; if (at >= sentAt) sentAt = 0;
           turnEndedAt = Math.max(turnEndedAt, at);
           var abortedId = p.turn_id || running;

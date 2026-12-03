@@ -482,3 +482,6 @@ html.native-app:not(.linux-app) .tpane.chat-layer .term,
 html.native-app:not(.linux-app) .tpane.chat-layer .term * {
   -webkit-line-box-contain: block;
 }
+
+.ask:has(> .cx-delivery-time) { position: relative; }
+.cx-delivery-time { position: absolute; right: 1ch; bottom: 0; color: var(--st-dim); font: inherit; }
