@@ -359,12 +359,6 @@
         (op && full && full !== raw ? '<div class="st-fgdet"><pre>' + esc((p.name === "Bash" ? "$ " : "") + full.slice(0, 4000)) + "</pre></div>" : "");
     };
     // 这一块一共多久（左边那一组的标题不再写）：从第一条开始算；还在这一问里跑着的每秒走，跑完的写总共用了多久
-    var fgTotal = function () {
-      var g0 = d.fg.reduce(function (m, p) { return p.t0 && (!m || p.t0 < m) ? p.t0 : m; }, 0), g1 = d.fg.reduce(function (m, p) { return Math.max(m, p.t1 || p.t0 || 0); }, 0), tt = fgRtm && fgRtm.stream && fgRtm.stream.turn;
-      if (!g0) return "";
-      var live = fgItems.some(function (x) { return x.status === "running"; }) || !!(tt && tt.parts && tt.parts.indexOf(d.fg[0]) >= 0);
-      return '<span class="st-fill"></span>' + (live ? '<span class="st-dim st-fhtime st-tick" data-t0="' + g0 + '"></span>' : '<span class="st-dim st-fhtime">' + esc(dur(g1 - g0)) + "</span>");
-    };
     // 主 agent 那一行（同 Claude Code 的 ● main）：名字、在不在跑（在跑的写它在干什么）、点一下回到它的标签页
     var mainHtml = "";
     if (d.main) {
@@ -386,7 +380,7 @@
     if (famTui() && P && P.toHtml) return familyTuiHtml(P, d, fgItems);
     // 右上角「TUI / 图形」的切换先关掉（TUI 的样子不能折叠，没做好）：<div class="st-fmode"><button … data-st="fam-tui">TUI</button></div>
     return '<div class="st-fam" data-aid="' + esc(aid) + '">' + goalHtml + mainHtml +
-      (d.fgOn ? sec("fg", fgItems.length && !waitingForCommandRow ? head("正在运行", fgItems) : "正在运行", fgTotal(), waitingForCommandRow ? '<div class="st-prw st-frow"><i class="st-tg st-fgdot">●</i> Running command…</div>' + rows(fgItems, "fg", fgRow) : fgItems.length ? rows(fgItems, "fg", fgRow) : '<div class="st-dim st-fgnone">还没有运行过命令</div>') : "") +
+      (d.fgOn ? sec("fg", fgItems.length && !waitingForCommandRow ? head("正在运行", fgItems) : "正在运行", "", waitingForCommandRow ? '<div class="st-prw st-frow"><i class="st-tg st-fgdot">●</i> Running command…</div>' + rows(fgItems, "fg", fgRow) : fgItems.length ? rows(fgItems, "fg", fgRow) : '<div class="st-dim st-fgnone">还没有运行过命令</div>') : "") +
       (d.todo.length ? sec("todo", todoHead(d.todo), cur ? (function (s0) { var t = trT(s0, aid); return '<span class="st-fcur"' + trTitle(t, s0) + ">" + esc(t) + "</span>"; })(cur.activeForm || cur.subject) : "", todoRowsHtml(d.todo, aid)) : "") +
       (d.schedules.length ? sec("cron", head("定时任务", d.schedules), "", rows(d.schedules, "cron", function (x) {
         var start = Date.parse(x.createdAt), end = Date.parse(x.endedAt);
