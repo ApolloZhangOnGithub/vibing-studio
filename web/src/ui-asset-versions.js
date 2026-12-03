@@ -105,7 +105,7 @@ export default {
   "studio/studio.js": "908d8b12ce4b6a3403b0",
   "studio/svclog.js": "ed3724142d721b549835",
   "studio/tabtime.js": "6642d5b108f4da3848a1",
-  "studio/tdrawer.css": "0a338ccf321de554db6e",
+  "studio/tdrawer.css": "a0e651facc8fcb2021da",
   "studio/tdrawer.js": "8b721e38a874a8d0e39d",
   "studio/terms.js": "78ea4eaffc5b45ea1a59",
   "studio/teyvat.js": "70c279e787690b99ce9d",
