@@ -1642,3 +1642,4 @@ html.windows-app .vs-path-hint { font-family:var(--st-mono); font-size:var(--st-
 .st-sidelv { background: transparent; }
 .st-sidelv > button { width: 26px; height: 26px; padding: 4px; display: inline-grid; place-items: center; }
 .st-sidelv svg { width: 17px; height: 17px; }
+.st-aside > .st-sidelv { display: flex; align-items: center; flex: none; box-sizing: border-box; height: 31px; padding: 2px 8px; border-radius: 0; }
