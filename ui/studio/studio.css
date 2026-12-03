@@ -990,7 +990,6 @@ html.termapp.st-compact .termwin .tlab.st-grid.st-sright { padding: 0 0 3px 3px;
 html.termapp.st-compact .termwin .tside { margin-right: 3px; border-radius: 6px; }
 html.termapp.st-compact .termwin .tlab.st-sright > .tside { margin-right: 0; margin-left: 3px; }
 html.termapp.st-compact .tlab.st-grid > .st-panel { margin-top: 3px; border-radius: 6px; }
-html.termapp.st-compact .tlab.st-grid > .st-aside { border-radius: 6px; }
 html.termapp.st-compact .termwin .tlab.st-grid.st-aside-on { grid-template-columns: auto auto minmax(0, 1fr) 3px min(var(--aside-col, 340px), 75%); }
 /* 活动栏的大小只归「活动栏大小」管（宽裕 / 精致）：布局密度不再改它——以前密度紧凑时这里压着，「活动栏大小」怎么选都没反应 */
 
