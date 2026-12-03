@@ -1644,3 +1644,9 @@ html.termapp.st-os-vscode .tlab.st-grid > .st-aside { margin-inline-end: 3px; }
 html.termapp.st-os-vscode .tlab.st-grid.st-sright > .st-aside { margin-inline-end: 0; margin-inline-start: 3px; }
 
 html.termapp.st-os-vscode .termwin .tlab.st-grid.st-aside-on { padding-bottom: 6px; }
+
+/* Give adjacent cards a readable shared contour on both active and idle surfaces. */
+html.termapp.st-os-vscode .termwin :is(.tlab.st-grid > .tside, .tlab.st-grid > .st-aside, .st-mid > .st-ecol) {
+  border-color: color-mix(in srgb, var(--st-line), var(--st-fg) 10%) !important;
+  background-clip: padding-box;
+}
