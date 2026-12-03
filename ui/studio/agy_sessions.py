@@ -954,7 +954,7 @@ def answer_question(sid, planner_step, answers):
                 raise ValueError("此题只允许单选")
             responses.append(dict(q, selectedOptionIds=selected, writeInResponse=a["text"],
                                   skipped=not selected and not a["text"]))
-        session_rpc(service, "HandleCascadeUserInteraction", dict(conversationId=sid, interaction=dict(
+        session_rpc(service, "HandleCascadeUserInteraction", dict(cascadeId=sid, interaction=dict(
             trajectoryId=trajectory["trajectoryId"], stepIndex=index, askQuestion=dict(responses=responses))))
         return {"submitted": True}
     raise ValueError("问题已结束或已变化，请重新查看。")
