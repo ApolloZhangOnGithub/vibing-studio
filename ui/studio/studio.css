@@ -1011,8 +1011,10 @@ html.termapp .ts-addr.editing, html.termapp .ts-addr:focus-within { border-color
 html.termapp .termwin .tab.on .st-ico.st-i-svg { color: var(--st-fg); }
 /* 活动栏不在边上（顶部、底部、隐藏）：主侧栏和窗口边之间也留一道缝（同另一边） */
 html.termapp .st-row0.st-noact > .tlab { padding-left: 6px; }
-html.termapp .st-row0.st-noact.st-sright > .tlab.st-grid.st-sright { padding-left: 0; padding-right: 6px; }
+html.termapp .st-row0.st-noact.st-sright > .tlab.st-grid.st-sright { padding-inline: 6px; }
 html.termapp.st-compact .st-row0.st-noact > .tlab { padding-left: 3px; }
+
+html.termapp.st-compact .st-row0.st-noact.st-sright > .tlab.st-grid.st-sright { padding-inline: 3px; }
 
 /* ---- 标签栏外观（同 VS Code）：单个标签页——只显示当前那个（占满一行）；隐藏——整条不要；位置：底部 ---- */
 html.termapp.st-tabs-single .gtabs > .tab:not(.on) { display: none; }
