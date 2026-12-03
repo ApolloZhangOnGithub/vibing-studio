@@ -1104,11 +1104,10 @@
     S.side.classList.remove("chat");
     var AP = agentPaneFor(tw), aid = AP && AP.program.agentId, nm = agentName(aid);
     var lab = S.side.querySelector(".st-sagent");
-    if (!lab) { lab = document.createElement("button"); lab.type = "button"; lab.className = "st-sagent"; lab.dataset.st = "side-agent"; S.side.querySelector(".st-sidehdr").prepend(lab); }
+    if (!lab) { lab = document.createElement("span"); lab.className = "st-sagent"; S.side.querySelector(".st-sidehdr").prepend(lab); }
     var lh = aid ? '<span class="st-cut">' + esc(nm || aid) + "</span>" : "";
     if (lab.dataset.h !== lh) { lab.dataset.h = lh; lab.innerHTML = lh; }
     lab.hidden = !aid;
-    lab.title = aid ? (AP === tw.ws.active ? nm : "当前：" + nm + "（最近使用的 Agent；点按以切换）") : "";
     lab.classList.toggle("away", !!aid && AP !== tw.ws.active);
     lab.classList.toggle("busy", !!window.TSU_BROWSER?.tabActive(AP)); // 在跑：标志是橙的；闲着是灰的
     var fam = familyHost() === "side" && AP ? familyHtml(AP, subsInFoot(tw) ? ["todo", "bg"] : null) : ""; // 子 Agent 在面板的 Agent 那一层时，这里只放任务清单、后台任务
