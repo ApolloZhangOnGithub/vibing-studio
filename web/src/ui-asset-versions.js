@@ -4,7 +4,7 @@ export default {
   "desk.css": "3b1e01cb5177be478b5d",
   "desk.js": "614aca428518c896b3bf",
   "hl.js": "7897a9b3fb1c5d6e0f3b",
-  "live.js": "d0c39b9229518d249622",
+  "live.js": "86803f4dc856e333da92",
   "native.js": "34d1c32cae6c8741b798",
   "panes.css": "d5f4d33e10c5094da1dc",
   "remote.js": "8b4d284ed1de340da061",

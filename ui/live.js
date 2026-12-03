@@ -9204,8 +9204,13 @@
               [["  " + chev(key, false), ""], [label + " (" + items.length + ")", DIMC]]);
             if (!folded(key, false)) items.sort(cxOrd).forEach(x => { out += cxRow(x, "  "); });
           });
-          if (!only("cx") && !cxQ && cxLive.filter(x => x.listed && !x.verification).length > limit)
-            out += '<span class="ts-act" data-act="cx-more">' + H("  " + DIMC + tt("显示更多", "Show more") + RESET) + "</span>\n";
+          if (!only("cx") && !cxQ) {
+            var listedCount = cxLive.filter(x => x.listed && !x.verification).length;
+            if (Math.min(listedCount, limit) > 10)
+              out += '<span class="ts-act" data-act="cx-less" data-limit="' + Math.ceil(Math.min(listedCount, limit) / 10) * 10 + '">' + H("  " + DIMC + tt("显示更少", "Show less") + RESET) + "</span>\n";
+            if (listedCount > limit)
+              out += '<span class="ts-act" data-act="cx-more">' + H("  " + DIMC + tt("显示更多", "Show more") + RESET) + "</span>\n";
+          }
           if (cxVerification.length) {
             var vk = "cx:verification";
             out += row("ts-fold", foldAt(vk, true), [["  " + chev(vk, true), ""], [tt("验证会话", "Verification sessions") + " (" + cxVerification.length + ")", DIMC]]);
@@ -9925,6 +9930,12 @@
       if (!act) return;
       if (act.dataset.act === "cc-new") return S.newCC();
       if (act.dataset.act === "cc-all") { cc.all = !cc.all; return S.render(true); }
+      if (act.dataset.act === "cx-less") {
+        var current = Number(act.dataset.limit);
+        delete fold["cx:all"];
+        sidePref.cxTaskLimit = Math.max(10, current - 10);
+        saveSidePref(); return S.render(true);
+      }
       if (act.dataset.act === "cx-more") { sidePref.cxTaskLimit = (sidePref.cxTaskLimit || 10) + 10; saveSidePref(); return S.render(true); }
       if (act.dataset.act === "pi-all") { fold["pi:all"] = !fold["pi:all"]; saveSidePref(); return S.render(true); }
       if (act.dataset.act === "archived") { archived = true; S.render(true); }
