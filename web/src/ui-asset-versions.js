@@ -73,7 +73,7 @@ export default {
   "studio/files.css": "0841b0226c9f7cc3f229",
   "studio/files.js": "829cb96eec38a2e23fa0",
   "studio/flowchart.js": "e1eeca20f218ab62587b",
-  "studio/fonts.css": "9c44f90b1e7cc3ae846e",
+  "studio/fonts.css": "d771062650df54f7fbaa",
   "studio/globalagent.js": "ed6d712dc1131cfd01d9",
   "studio/gui.css": "6605fae6b4b16f563fab",
   "studio/gui.js": "b64289d7abfbcce40f75",
