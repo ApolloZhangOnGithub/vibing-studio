@@ -7388,7 +7388,7 @@
         if (!c2) return;
         if (!panel.cx || panel.cx.id !== c2.id || Date.now() - panel.cx.t > 1500) { panel.cx = { id: c2.id, t: Date.now() }; P.flash("Press ctrl+x again to " + (c2.archived ? "restore " : "archive ") + c2.name, 1500); return; }
         panel.cx = null;
-        if (c2.archived) { A.unarchive(c2.id); P.flash("Restored " + c2.name, 1500); } else { A.archive(c2.id); P.flash("Archived " + c2.name + " · nothing is deleted · ctrl+x twice restores it", 2500); }
+        if (c2.archived) { A.unarchive(c2.id); P.flash("Restored " + c2.name, 1500); } else { A.archive(c2.id); closeArchivedViews(new Set([c2.id])); P.flash("Archived " + c2.name + " · nothing is deleted · ctrl+x twice restores it", 2500); }
       }
       else if (e.ctrlKey && (k === "c" || k === "C")) return ctrlC();
       else return;
@@ -8644,7 +8644,20 @@
   function ccMarkRead(id) { var u = ccUnread(); if (u["cc:" + id]) { delete u["cc:" + id]; ccUnreadSave(u); } }
   // 分组（会话菜单「移到分组」）：自己起的名字，记在 st-claude-ext 的 group 里（{ cc:<id>: 组名 }）；树里在「已固定」下面各成一组
   function ccGroupNames() { var g = ccExt().group, seen = {}; Object.keys(g).forEach(function (k) { if (g[k]) seen[g[k]] = 1; }); return Object.keys(seen).sort(); }
-  function ccExtSave(e) { try { localStorage.setItem("st-claude-ext", JSON.stringify(e)); } catch (err) { /* 满了 */ } }
+  function closeArchivedViews(ids) {
+    for (const win of wins) {
+      if (!win.open || !win.ws) continue;
+      for (const pane of win.ws.all().slice()) {
+        if (ids.has(pane.program?.agentId)) win.ws.closePane(pane);
+      }
+    }
+  }
+  function ccExtSave(e) {
+    const previous = ccExt().arch;
+    try { localStorage.setItem("st-claude-ext", JSON.stringify(e)); } catch (err) { return; }
+    const added = Object.keys(e.arch).filter(id => e.arch[id] && !previous[id]);
+    if (added.length) closeArchivedViews(new Set(added));
+  }
   function saveSidePref() { try { localStorage.setItem(SIDE_KEY, JSON.stringify(sidePref)); } catch (e) { /* 满了 */ } }
   var SIDE_ICON = '<svg viewBox="0 0 20 20" width="17" height="17"><rect x="2.5" y="4" width="15" height="12" rx="2.6" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M7.5 4.4v11.2" stroke="currentColor" stroke-width="1.5"/></svg>';
   // Agents 视图标题行的按钮、树的右键菜单（16 格线条，同「文件」视图）
@@ -10375,7 +10388,7 @@
         TI(tt("复制路径", "Copy Path"), function () { copyText(addrOf({ id: id })); }, TREE_IC.copy, "⌥⌘C"),
         { sep: true },
         TI(tt("重命名…", "Rename…"), function () { startRename("a:" + id); }, MI.rename, "F2"),
-        a.archived ? mi("恢复", function () { A.unarchive(id); S.render(true); }, "archive") : mi("归档", function () { A.archive(id); S.render(true); }, "archive"),
+        a.archived ? mi("恢复", function () { A.unarchive(id); S.render(true); }, "archive") : mi("归档", function () { A.archive(id); closeArchivedViews(new Set([id])); S.render(true); }, "archive"),
         TI(tt("删除…", "Delete…"), function () { delRow("a:" + id); }, TREE_IC.trash, "⌘⌫"),
       ]);
     });
