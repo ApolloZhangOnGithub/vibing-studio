@@ -6,25 +6,13 @@
 const { CodexServer } = require("./codex");
 const win = require("./windows");
 const { platform, nativePath, viewPath } = require("./paths");
-const { app, BrowserWindow, dialog, Menu, Notification, clipboard, shell, nativeTheme, nativeImage } = require("electron");
+const { app, BrowserWindow, Menu, Notification, clipboard, shell, nativeTheme, nativeImage } = require("electron");
 const os = require("os");
 const fs = require("fs");
 const path = require("path");
 const { Local, BridgeError, COMMANDS: LOCAL_COMMANDS } = require("./local");
 
 let codex;
-async function codexApproval(message) {
-  const command = message.method === "item/commandExecution/requestApproval";
-  const edit = message.method === "item/fileChange/requestApproval";
-  if (!command && !edit) throw new Error("This Codex request requires the Codex client: " + message.method);
-  const p = message.params || {};
-  const detail = command ? p.command : p.grantRoot || p.reason;
-  if (!detail) return {decision:"decline"};
-  const options = {type:"question", message: command ? "Allow Codex to run this command?" : "Allow Codex to change files?", detail: String(detail) + (p.cwd ? "\n" + p.cwd : ""), buttons:["Decline", "Allow once"], defaultId:0, cancelId:0};
-  const parent = BrowserWindow.getFocusedWindow();
-  const reply = parent ? await dialog.showMessageBox(parent, options) : await dialog.showMessageBox(options);
-  return {decision: reply.response === 1 ? "accept" : "decline"};
-}
 app.once("before-quit", () => { if (codex && !codex.failure) codex.close(); });
 const PROTOCOL = 1;
 const COMMANDS = ["info", "permissions", "request", "settings", "notify", "clipboard.read", "clipboard.write", "openExternal", "badge", "attention", "window.fullscreen",
@@ -130,7 +118,7 @@ class Bridge {
         if (!codex || codex.failure) {
           const local = this.local;
           const argv = win.launch(["codex", "app-server", "proxy"], local.loginPath, local.bash);
-          codex = new CodexServer(argv, win.env(local.loginPath), local.home, codexApproval);
+          codex = new CodexServer(argv, win.env(local.loginPath), local.home);
         }
         return codex.call(a);
       }

@@ -8,13 +8,12 @@ const { EventEmitter } = require("events");
 const { nativePath, viewPath } = require("./paths");
 
 class CodexServer {
-  constructor(argv, env, cwd, onRequest) {
+  constructor(argv, env, cwd) {
     this.child = cp.spawn(argv[0], argv.slice(1), { cwd, env, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
     this.pending = new Map();
     this.liveText = new Map();
     this.events = new EventEmitter();
     this.nextId = 0;
-    this.onRequest = onRequest;
     this.failure = null;
     this.diagnostic = "";
     const transport = Duplex.from({readable:this.child.stdout, writable:this.child.stdin});
@@ -83,10 +82,12 @@ class CodexServer {
         this.events.emit("notification", msg);
         return;
       }
-      try {
-        this.send({id:msg.id, result:await this.onRequest(msg)});
-      } catch (err) {
-        if (!this.failure) this.send({id:msg.id, error:{code:-32601, message:err.message}});
+      // These requests are shared with interactive clients. Leave the decision pending
+      // so the TUI attached to this thread can answer with its original scope.
+      if (!["item/commandExecution/requestApproval", "item/fileChange/requestApproval",
+            "item/permissions/requestApproval", "mcpServer/elicitation/request",
+            "item/tool/requestUserInput", "applyPatchApproval", "execCommandApproval"].includes(msg.method)) {
+        this.send({id:msg.id, error:{code:-32601, message:"Unsupported Codex request: " + msg.method}});
       }
       return;
     }

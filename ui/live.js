@@ -6249,13 +6249,7 @@
     }
     function bindInputRequest(host) {
       const button = host.querySelector(".cx-open-request");
-      if (button) button.onclick = function (e) { e.stopPropagation(); rt.openInput(P.win, request => {
-        if (P.closed || P.program !== V) return;
-        picker({title:request.title, sub:request.message, cmd:"",
-          options:request.buttons.map((b,i) => ({value:i, label:b.label})),
-          onPick:i => request.buttons[i].run?.()});
-        P.focus();
-      }); };
+      if (button) button.onclick = function (e) { e.stopPropagation(); rt.openInput(P.win); };
     }
     function workRows(fcols, indent) {
       var terminalWait = agyTerminalWait();
