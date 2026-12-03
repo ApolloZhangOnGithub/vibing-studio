@@ -645,7 +645,7 @@
     // 右侧栏：和左边的侧栏是同一种东西——标题行（对话 · ··· 显示哪些内容）、上面是分区（任务清单、上下文……）、下面是对话（输入框）
     // 标题行左边「Agent | 全局」两层：Agent——跟着编辑区当前的那个 agent（下面的分区、输入框）；全局——全局助手（globalagent.js：看各个 agent、调布局）
     // 标题行：跟着的那个 agent 的名字（sideBody 放进来）、「···」。没有 Agent / 全局 的切换（全局助手在面板的「助手」视图里）
-    side.innerHTML = '<span class="st-sidelv"><button data-st="side-lv-agent" aria-label="详情">' + MI.info + '</button><button data-st="side-lv-global" aria-label="助手">' + MI.answer + '</button></span><div class="st-shdr st-sidehdr"><span class="st-fill"></span><button class="st-hbtn" data-st="side-views" title="更多操作"></button></div><div class="st-sbody"></div><div class="st-sactsplit" hidden></div><div class="st-sact tr-host" hidden></div><div class="st-scomp" hidden></div><div class="st-sglob" hidden></div>';
+    side.innerHTML = '<span class="st-shdr st-sidelv"><button data-st="side-lv-agent" aria-label="详情">' + MI.info + '</button><span class="st-fill"></span><button class="st-hbtn" data-st="side-views" title="更多操作"></button></span><div class="st-shdr st-sidehdr"></div><div class="st-sbody"></div><div class="st-sactsplit" hidden></div><div class="st-sact tr-host" hidden></div><div class="st-scomp" hidden></div><div class="st-sglob" hidden></div>';
     // 摆法（.tlab 是一张网格，见 studio.css）：主侧栏 | 编辑区 在上，面板在下面、从主侧栏底下一直到编辑区（同 VS Code 面板「左对齐」）；
     // 右侧栏在最右边，从顶一直到底
     lab.appendChild(grip);
@@ -702,7 +702,7 @@
     // 辅助侧栏上右键：只管这一块的（显示哪几块、Agent / 全局、隐藏辅助侧栏）；全局助手自己有菜单的地方、输入框里、选着字时不管
     side.addEventListener("contextmenu", function (e) {
       if (e.defaultPrevented || e.target.closest("input, textarea, [contenteditable='true'], [contenteditable='']") || String(window.getSelection() || "").trim()) return;
-      e.preventDefault();
+      e.preventDefault(); e.stopPropagation();
       menu(function () { return asideMenu(tw); }, { x: e.clientX, y: e.clientY });
     });
     status.addEventListener("contextmenu", function (e) { e.preventDefault(); menu(function () { return statusMenu(tw); }, { x: e.clientX, y: e.clientY }); });
@@ -744,7 +744,7 @@
     if (what === "preview-close") { parts(tw).previewImg = null; return render(tw); }
     if (what === "side-close") return toggleSide(tw, false);
     if (/^side-lv-/.test(what)) { L.sideLevel = what === "side-lv-global" ? "global" : "agent"; saveL(); return render(tw); } // 以前辅助侧栏的「Agent / 全局」：没有了
-    if (what === "side-views") return menu(function () { return L.sideLevel === "global" && window.TSU_GLOBAL ? [{ label: "返回 Agent 的任务", icon: MI.sideR, run: function () { L.sideLevel = "agent"; saveL(); render(tw); } }, { sep: true }].concat(TSU_GLOBAL.menu(tw)) : sideMenu(tw); }, { el: el, side: "below-end" });
+    if (what === "side-views") return menu(function () { return asideMenu(tw); }, { el: el, side: "below-end" });
     if (what === "panel-close") return togglePanel(tw, false);
     if (/^ptab-/.test(what)) return panelTab(tw, what.slice(5)); // 面板的视图：agent 的底部 · 终端 · Agent 活动
     if (/^pvtab-/.test(what)) { L.pvTab = what.slice(6); saveL(); renderPanel(tw); fitTerms(tw); return; } // 面板顶上的视图标签（同 VS Code：终端、Agent 活动、助手……一次看一个）
@@ -814,9 +814,8 @@
   // 辅助侧栏上右键 / ···：Agent 那一层——这里显示哪几块（任务清单 ⌃T、后台任务；子 Agent 在面板里时就不在这里列）；两层：Agent / 全局；隐藏辅助侧栏
   function asideMenu(tw, dots) {
     var P = agentPaneFor(tw), aid = P && P.program && P.program.agentId, g = (L.sideLevel || "agent") === "global";
-    var fam = g ? [] : famToggles(aid).filter(function (x) { return !(x.label === "子 Agent" && subsInFoot(tw)); });
-    var lv = window.TSU_GLOBAL ? [{ label: "助手", icon: (window.TSU_LOGOS && TSU_LOGOS.paimon) || MI.answer, checked: g, run: function () { L.sideLevel = g ? "agent" : "global"; saveL(); render(tw); } }] : []; // 右侧栏换成 Studio 的助手（再点一下回到这个 agent 的任务）
-    return fam.concat(fam.length && lv.length ? [{ sep: true }] : [], lv, [{ sep: true }, { label: "隐藏辅助侧栏", icon: MI.sideR, keys: "⌥⌘I", run: function () { toggleSide(tw, false); } }]);
+    var fam = famToggles(aid).filter(function (x) { return !(x.label === "子 Agent" && subsInFoot(tw)); });
+    return fam.concat([{ sep: true }, { label: "隐藏辅助侧栏", icon: MI.sideR, keys: "⌥⌘I", run: function () { toggleSide(tw, false); } }]);
   }
   // agent 的底部上右键：显示哪几块（运行状态行、状态信息、子 Agent）、隐藏面板——只管这一块
   function footMenu(tw) {
@@ -1091,10 +1090,7 @@
     var AP = agentPaneFor(tw), aid = AP && AP.program.agentId, nm = agentName(aid);
     var lab = S.side.querySelector(".st-sagent");
     if (!lab) { lab = document.createElement("button"); lab.type = "button"; lab.className = "st-sagent"; lab.dataset.st = "side-agent"; S.side.querySelector(".st-sidehdr").prepend(lab); }
-    // 名字左边是这个 agent 的标志（同右边的「···」一左一右）：Claude Code 的会话是 Claude 的标志（橙）、Codex 的是它的记号、Paimon 的是派蒙的头像
-    var LG = window.TSU_LOGOS || {}, alg = /^cc:/.test(aid || "") ? LG.claude : /^cx:/.test(aid || "") ? LG.codex : /^pi:/.test(aid || "") ? LG.pi : /^ty:/.test(aid || "") ? LG.teyvat : /^agy:/.test(aid || "") ? LG.agy : LG.paimon;
-    var lk = /^cc:/.test(aid || "") ? "cc" : /^(cx|pi|ty):/.test(aid || "") ? "cx" : "pm"; // pi、Teyvat 的标志同 Codex 的一样单色
-    var lh = aid ? (alg ? '<i class="st-salogo st-salogo-' + lk + '" aria-hidden="true">' + alg + "</i>" : "") + '<span class="st-cut">' + esc(nm || aid) + "</span>" : "";
+    var lh = aid ? '<span class="st-cut">' + esc(nm || aid) + "</span>" : "";
     if (lab.dataset.h !== lh) { lab.dataset.h = lh; lab.innerHTML = lh; }
     lab.hidden = !aid;
     lab.title = aid ? (AP === tw.ws.active ? nm : "当前：" + nm + "（最近使用的 Agent；点按以切换）") : "";
@@ -1132,9 +1128,9 @@
     S.lab.classList.toggle("st-aside-on", sideV);
     // 辅助侧栏的两层：Agent（下面原来那些）/ 全局（全局助手，globalagent.js 挂进 .st-sglob）
     // 辅助侧栏只有 agent 这一级（跟着的那个 agent 的任务、后台任务）；全局助手在面板的「助手」视图里。没有 Agent / 全局 的切换
-    var lvG = L.sideLevel === "global" && !!window.TSU_GLOBAL, gh = S.side.querySelector(".st-sglob");
+    var lvG = false, gh = S.side.querySelector(".st-sglob");
     if (L.side) {
-      var hb0 = S.side.querySelector('.st-sidehdr [data-st="side-views"]');
+      var hb0 = S.side.querySelector('[data-st="side-views"]');
       if (!hb0.innerHTML) hb0.innerHTML = ICO.more;
       S.side.classList.toggle("st-lv-global", lvG);
       S.side.querySelectorAll(".st-sidelv > button").forEach(function (b) { b.classList.toggle("on", b.dataset.st === (lvG ? "side-lv-global" : "side-lv-agent")); });
