@@ -6255,6 +6255,10 @@
       var terminalWait = agyTerminalWait();
       var out = [], s = rt.stream, D = P.DIM, w = Math.max(20, fcols - indent.length - 4), spinHere = !window.STUDIO || STUDIO.inline(P, "status");
       if (rt.inputWait?.()) return [indent + rgb(waitingColor()) + DOT + " " + rt.inputWait() + RESET + "  CXOPENREQUEST"];
+      if (["agy","codex"].includes(agent.connector) && rt.question?.()) {
+        return [indent + rgb(waitingColor()) + DOT + " Waiting for your answer" + RESET +
+          (panel?.kind === "ask" ? "" : D + " · ↑ 回答" + RESET)];
+      }
       if (V.errorLabel()) return spinHere && vmode("workLine") !== "hidden" ? [indent + RED + DOT + " " + errorStatusText(V.errorLabel()) + RESET] : [];
       if (V.reconnectLabel()) return spinHere && vmode("workLine") !== "hidden"
         ? [indent + reconnectLine()] : [];
@@ -6362,7 +6366,7 @@
       // （rt.queued 也画在对话最后）
       var aq = agent.claude && rt.question ? rt.question() : null; // 它在问你、问答面板收起着：一行提示（↑ 或点它打开）
       // 在这里答不了（会话在别的终端里跑）：只写它在问什么，不写「press ↑ to answer」（以前写了，按了又说答不了）
-      if (aq && !(panel && panel.kind === "ask")) out.push(indent + LAV + "? " + RESET + "Claude is asking: " + clip(String(aq.questions[0].question || ""), Math.max(10, fcols - 40)) + (rt.canAnswer && !rt.canAnswer() ? "" : D + " · press ↑ to answer" + RESET));
+      if (aq && !(panel && panel.kind === "ask")) out.push(indent + LAV + "? " + RESET + (agent.connector === "agy" ? "AGY is asking: " : agent.connector === "codex" ? "Codex is asking: " : "Claude is asking: ") + clip(String(aq.questions[0].question || ""), Math.max(10, fcols - 40)) + (rt.canAnswer && !rt.canAnswer() ? "" : D + " · press ↑ to answer" + RESET));
       return out; // 下面紧接着状态行，不另空一行（底部不留一大块空）
     }
     function renderStatus() {
@@ -7705,13 +7709,15 @@
     function askText(x, a) { var labs = a.pick.map(function (i) { return (x.options[i] || {}).label || ""; }).filter(Boolean); if (a.text) labs.push(a.text); return labs.join(", "); }
     function askSend() {
       askUnstash();
-      delete askDrafts[panel.q.id];
+      askKeep();
       var q = panel.q, qs = q.questions, ans = panel.ans;
       var text = qs.length === 1 ? askText(qs[0], ans[0]) : qs.map(function (x, i) { return (x.question || x.header || "Q" + (i + 1)) + " → " + (askText(x, ans[i]) || "(no answer)"); }).join("\n");
-      closePanel();
       askSeen = q.id;
-      P.flash(uiT("回答已送出"), 1500);
-      rt.answerQuestion(text).catch(function (e) { P.flash(String(e.message || e), 4000); askSeen = null; });
+      closePanel();
+      const answers = qs.map((x,i) => ({question:x.question, labels:ans[i].pick.map(k=>x.options[k].label), text:ans[i].text || ""}));
+      rt.answerQuestion(text,q,answers).then(() => {
+        delete askDrafts[q.id]; P.flash(uiT("回答已送出"),1500);
+      }).catch(function (e) { askSeen = null; askWatch(); P.flash(String(e.message || e), 4000); });
     }
     function askNextQ() { if (panel.qi < panel.q.questions.length - 1) { panel.qi++; panel.sel = 0; } else { panel.review = true; panel.sel = 0; } }
     function askKey(e) {

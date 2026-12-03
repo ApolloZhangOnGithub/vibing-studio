@@ -27,7 +27,7 @@ import sqlite3
 import subprocess
 import sys
 from urllib.error import HTTPError
-from urllib.request import Request, urlopen
+from urllib.request import Request, urlopen, build_opener, ProxyHandler
 from urllib.parse import unquote, urlsplit
 from uuid import UUID, uuid5
 
@@ -374,7 +374,7 @@ def history(path, known_prefix=None, known_turns=None, known_last=None, known_so
     logs = (path, path.with_name("transcript_full.jsonl"))
     revisions = [log_revision(p) for p in logs]
     working = summary_working(path)
-    inputs = ["planner-steps-v3", errors, current, working, revisions, times, durations, context_limit, owner_start, settings.get("model"), settings.get("mode")]
+    inputs = ["planner-steps-v4", errors, current, working, revisions, times, durations, context_limit, owner_start, settings.get("model"), settings.get("mode")]
     source = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
     if known_source == source:
         return {"unchanged": True, "source": source}
@@ -459,7 +459,14 @@ def history(path, known_prefix=None, known_turns=None, known_last=None, known_so
                             pass
                     tool["steps"] = steps
                 if action == "ask_question":
-                    tool["questions"] = args.get("questions") or []
+                    questions = args.get("questions") or []
+                    if isinstance(questions, str):
+                        try:
+                            questions = json.loads(questions)
+                        except ValueError:
+                            questions = []
+                    tool["questions"] = questions
+                    tool["plannerStep"] = row["step_index"]
                 if action in ("manage_task", "manage_subagents", "invoke_subagent"):
                     tool["taskArgs"] = args
                 if action == "schedule":
@@ -828,10 +835,129 @@ def session_rpc(service, method, body):
     url = f"{service}/{method}"
     request = Request(url, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
     try:
-        with urlopen(request, timeout=30) as response:
-            json.load(response)
+        with build_opener(ProxyHandler({})).open(request, timeout=30) as response:
+            return json.load(response)
     except HTTPError as error:
         sys.exit(json.loads(error.read()).get("message") or str(error))
+
+
+def answer_terminal_question(sid, planner_step, answers):
+    target = terminal_sessions(foreground=True).get(sid)
+    tmux = shutil.which("tmux")
+    if not target or not re.fullmatch(r"ttys[0-9]+", target[0]):
+        return False
+    panes = subprocess.run([tmux, "list-panes", "-a", "-F", "#{pane_tty} #{pane_id}"],
+                           capture_output=True, text=True).stdout.splitlines() if tmux else []
+    pane = next((line.split()[1] for line in panes if line.startswith("/dev/" + target[0] + " ")), None)
+    def iterm(operation, data=""):
+        script = """
+on run argv
+if application id "com.googlecode.iterm2" is not running then return ""
+tell application id "com.googlecode.iterm2"
+repeat with w in windows
+repeat with t in tabs of w
+repeat with s in sessions of t
+if tty of s is item 1 of argv then
+if item 2 of argv is "read" then return contents of s
+write s text (item 3 of argv) newline no
+return "sent"
+end if
+end repeat
+end repeat
+end repeat
+end tell
+return ""
+end run"""
+        return subprocess.check_output(["/usr/bin/osascript", "-e", script, "/dev/" + target[0],
+                                        operation, data], text=True, timeout=5).rstrip()
+    if not pane and not iterm("read"):
+        return False
+    transcript = session_transcript(sid)
+    latest = next((r for r in reversed(list(rows(transcript))) if r.get("type") == "PLANNER_RESPONSE"), {})
+    if latest.get("step_index") != planner_step:
+        raise ValueError("提问已变化")
+    def screen():
+        if not pane:
+            return iterm("read")
+        return subprocess.check_output([tmux, "capture-pane", "-p", "-J", "-t", pane], text=True)
+    def send(*keys):
+        if terminal_sessions(foreground=True).get(sid) != target:
+            raise ValueError("原会话已离开终端")
+        if pane:
+            subprocess.run([tmux, "send-keys", "-t", pane, *keys], check=True)
+        else:
+            chars = {"Up":"\x1b[A", "Down":"\x1b[B", "Space":" ", "Enter":"\r", "Escape":"\x1b"}
+            data = keys[-1] if keys[0] == "-l" else "".join(chars[k] for k in keys)
+            if iterm("write", data) != "sent":
+                raise ValueError("无法将答案送达原会话")
+        time.sleep(0.06)
+    for index, answer in enumerate(answers, 1):
+        heading = f"Question {index}/{len(answers)}: " + answer["question"]
+        def options():
+            text = screen()
+            if heading not in text or "Navigate" not in text.rsplit(heading,1)[1]:
+                raise ValueError("终端已切换问题，请重新查看")
+            return re.findall(r"^\s*(>?)\s*(\d+)\. (?:\[([ xX✓])\] )?(.+?)\s*$",
+                              text.rsplit(heading,1)[1], re.M)
+        def choose(label):
+            items = options()
+            current = next(int(n) for mark,n,_,_ in items if mark)
+            desired = next(int(n) for _,n,_,name in items if name == label)
+            if desired != current:
+                send(*(["Down" if desired > current else "Up"] * abs(desired-current)))
+            if not any(mark and name == label for mark,_,_,name in options()):
+                raise ValueError("选项已变化")
+        items = options()
+        wanted = set(answer["labels"])
+        if not wanted.issubset({name for _,_,_,name in items}):
+            raise ValueError("选项已变化")
+        multi = any(check for _,_,check,_ in items)
+        if multi:
+            for _,_,check,name in items:
+                if check and ((check != " ") != (name in wanted)):
+                    choose(name)
+                    send("Space")
+        elif wanted:
+            choose(next(iter(wanted)))
+        if answer["text"]:
+            choose("Write-in...")
+            send("Enter" if not multi else "Space")
+            if "Your answer:" not in screen().rsplit(heading,1)[-1]:
+                raise ValueError("终端尚未进入文字输入")
+            if any(ord(c) < 32 for c in answer["text"]):
+                raise ValueError("终端自填答案须为单行")
+            send("-l", "--", answer["text"])
+        send("Enter" if wanted or answer["text"] else "Escape")
+    return True
+
+
+def answer_question(sid, planner_step, answers):
+    if answer_terminal_question(sid, planner_step, answers):
+        return {"submitted": True}
+    service = session_service(sid)
+    trajectory = session_rpc(service, "GetCascadeTrajectory", {"cascadeId": sid})["trajectory"]
+    steps = trajectory["steps"]
+    for index in range(planner_step + 1, len(steps)):
+        step = steps[index]
+        if "plannerResponse" in step or "userInput" in step:
+            break
+        questions = step.get("askQuestion", {}).get("questions")
+        if not questions or step.get("completedInteractions") or step.get("status", "").endswith("DONE"):
+            continue
+        if [q["question"] for q in questions] != [a["question"] for a in answers]:
+            continue
+        responses = []
+        for q, a in zip(questions, answers):
+            options = {o["text"]: o["id"] for o in q.get("options", [])}
+            selected = [options[label] for label in a["labels"]]
+            if not q.get("isMultiSelect") and len(selected) > 1:
+                raise ValueError("此题只允许单选")
+            responses.append(dict(q, selectedOptionIds=selected, writeInResponse=a["text"],
+                                  skipped=not selected and not a["text"]))
+        session_rpc(service, "HandleCascadeUserInteraction", dict(conversationId=sid, interaction=dict(
+            trajectoryId=trajectory["trajectoryId"], stepIndex=index, askQuestion=dict(responses=responses))))
+        return {"submitted": True}
+    raise ValueError("问题已结束或已变化，请重新查看。")
 
 
 def apply_rewind(sid, index, key, conversation_only):
@@ -1158,6 +1284,7 @@ def main():
     parser.add_argument("--known-turns", type=int)
     parser.add_argument("--known-last")
     parser.add_argument("--screen", type=UUID)
+    parser.add_argument("--answer-question", type=UUID)
     parser.add_argument("--send", type=UUID)
     parser.add_argument("--send-iterm", type=UUID)
     parser.add_argument("--watch-planner", type=UUID)
@@ -1199,6 +1326,8 @@ def main():
         return interrupt(str(args.interrupt))
     if args.configure:
         return send_message(str(args.configure), "", args.model, configure=True)
+    if args.answer_question:
+        return answer_question(str(args.answer_question), args.step, json.loads(args.message))
     if args.send:
         return send_message(str(args.send), args.message or "", args.model, slash_command=args.slash_command)
     if args.send_iterm:

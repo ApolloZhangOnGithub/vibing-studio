@@ -1777,14 +1777,33 @@ else:
     }
     // 记录在哪：列表里有；刷新后第一次打开、列表还没扫到的：先扫一遍
     var inputSampleAt = 0, inputChecking = false, inputLabel = "";
+    let activeQuestion = null, readingQuestion = false;
+    rt.question = () => activeQuestion;
+    rt.answerQuestion = async (_, q, answers) => {
+      if (q !== activeQuestion) throw new Error("问题已变化");
+      const result = {answers:Object.fromEntries(q.questions.map((x,i) =>
+        [x.id,{answers:answers[i].labels.concat(answers[i].text ? [answers[i].text] : [])}]))};
+      await reviewRequest({thread:sid,key:q.id,result});
+      updateInput("",Date.now());
+    };
     function updateInput(label, at) {
       if (at < inputSampleAt) return;
       inputSampleAt = at;
+      if (label !== "Waiting for your answer") activeQuestion = null;
+      else if (!activeQuestion && !readingQuestion && subs.length) {
+        readingQuestion = true;
+        reviewRequest({thread:sid}).then(r => {
+          if (inputLabel === label && r.method === "item/tool/requestUserInput" && r.params.questions?.length && !r.params.questions.some(q => q.isSecret)) {
+            activeQuestion = {id:r.key,questions:r.params.questions};
+            emit("status");
+          }
+        }).catch(() => {}).finally(() => { readingQuestion = false; });
+      }
       if (inputLabel === label) return;
       inputLabel = label;
       emit("status"); emit("state");
     }
-    rt.inputWait = () => inputLabel;
+    rt.inputWait = () => activeQuestion ? "" : inputLabel;
     rt.inputActionLabel = () => window.TSU_I18N?.lang?.() === "en" ? "Review request" : "处理请求";
     rt.openInput = function (pane) {
       const thread = childThreadId(sid);

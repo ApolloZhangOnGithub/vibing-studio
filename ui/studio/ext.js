@@ -555,6 +555,9 @@
           }
           if (event.action === "ask_question") {
             var questions = Array.isArray(event.questions) ? event.questions.filter(q => q && q.question) : [];
+            tool.ask = {id:id + ":" + event.plannerStep + ":" + event.id, step:event.plannerStep,
+              questions:questions.map(q => ({question:q.question, multiSelect:!!q.is_multi_select,
+                options:(q.options || []).map(o => typeof o === "string" ? {label:o} : o)}))};
             var result = String(event.output || event.error || "").split(/\r?\n/);
             while (result.length && /^(?:Created At:|Completed At:|\s*$)/.test(result[0])) result.shift();
             tool.summary = [questions[0]?.question, result[0]].filter(Boolean).join(" → ");
@@ -798,7 +801,7 @@
       }
       async function load(observedRevision) {
         var changes = null, appended = [];
-        var scope = hostKey("agy-history-branch-v3:" + (window.TSU_UID || 0) + ":" + id);
+        var scope = hostKey("agy-history-branch-v4:" + (window.TSU_UID || 0) + ":" + id);
         async function applyMessages(messages) {
           rt.contextTokens = messages.contextTokens;
           rt.contextLimit = messages.contextLimit;
@@ -955,6 +958,14 @@
       }
       var rt = {
         agent: agent, sid: id, label: "Google Antigravity", terminalWorking: restoredWorking, tasks: [], stream: null,
+        question: function () {
+          const part = session.turns.at(-1)?.parts?.find(p => p.status === "running" && p.ask?.questions.length);
+          return part?.ask || null;
+        },
+        answerQuestion: async function (_, q, answers) {
+          if (rt.question()?.id !== q.id) throw new Error("问题已变化");
+          await readAgy(["--answer-question",id,"--step",String(q.step),"--message",JSON.stringify(answers)]);
+        },
         session: function () { return session; },
         on: function (fn) {
           listeners.add(fn);

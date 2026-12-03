@@ -78,10 +78,11 @@
   function next() {
     var qs = cur.q.questions;
     if (cur.qi < qs.length - 1) { cur.qi++; draw(); var f = cur.el.querySelector(".ap-opt"); if (f) f.focus(); return; }
-    var text = answerText(), rt = cur.rt, qid = cur.q.id;
+    var text = answerText(), rt = cur.rt, q = cur.q, qid = q.id;
+    const answers = qs.map((x,i) => ({question:x.question, labels:cur.ans[i].pick.map(k=>x.options[k].label), text:cur.ans[i].text || ""}));
     seen[qid] = 1;
     close(true);
-    if (rt.answerQuestion) rt.answerQuestion(text).catch(function (e) { seen[qid] = 0; if (window.TSU_DESK && TSU_DESK.alert) TSU_DESK.alert({ title: tr("回答没送出去", "Your answer wasn’t sent"), message: String(e && e.message || e), icon: "caution" }); });
+    if (rt.answerQuestion) rt.answerQuestion(text,q,answers).catch(function (e) { seen[qid] = 0; if (window.TSU_DESK && TSU_DESK.alert) TSU_DESK.alert({ title: tr("回答没送出去", "Your answer wasn’t sent"), message: String(e && e.message || e), icon: "caution" }); });
   }
   function choose(i) {
     var x = cur.q.questions[cur.qi], a = cur.ans[cur.qi];
@@ -124,5 +125,8 @@
   }
   setInterval(function () { try { scan(); } catch (e) { /* 下一秒再看 */ } }, 1000);
   document.addEventListener("vs-needs", function () { try { scan(); } catch (e) { /* 下一秒再看 */ } });
-  window.TSU_ASKPOP = { scan: scan };
+  window.TSU_ASKPOP = { scan: scan, open(aid,rt) {
+    const q = rt.question?.();
+    if (!cur && q) show({aid,name:rt.agent.name},rt,q);
+  } };
 })();
