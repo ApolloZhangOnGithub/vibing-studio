@@ -9128,7 +9128,7 @@
             if (!started && !dis && !icon) { var sp = /^ */.exec(t)[0].length; lead += sp; t = t.slice(sp); }
             if (!t) return;
             if (CHV[t.charAt(0)]) { dis = '<span class="' + CHV[t.charAt(0)] + '"></span>'; t = t.slice(1).replace(/^ +/, ""); if (!t) return; }
-            if (!started && /^[✻◎✦✳\uE030-\uE036\uE039-\uE03B] *$/.test(t)) { var col = colorOf(c + raw); icon = '<span class="ts-dic"' + (col ? ' style="color:' + col + '"' : "") + ">" + escHtml(t.trim()) + "</span>"; return; }
+            if (!started && /^[✻◎✦✳\uE030-\uE036\uE038\uE039-\uE03B] *$/.test(t)) { var col = colorOf(c + raw); icon = '<span class="ts-dic"' + (col ? ' style="color:' + col + '"' : "") + ">" + escHtml(t.trim()) + "</span>"; return; }
             started = true;
             label += ansiHtml(c + t + RESET);
           });
@@ -9140,6 +9140,10 @@
         };
         row = function (cls, attrs, segs, acts) {
           var x = parse(segs), isDir = / data-vdir="[^"]/.test(attrs) || / data-(?:conn|dir)="/.test(attrs), ic2 = / data-ic="(\w+)"/.exec(attrs); // 文件夹（Paimon 的、Claude Code / Codex 的目录）：前面一个文件夹图标，名字和同一层的 agent、会话对齐
+          const groupKey = /data-fold="(?:q:)?(\w+)"/.exec(attrs)?.[1];
+          const logoKey = {cx:"codex", cc:"claude", pm:"paimon", pi:"pi", agy:"agy", dsh:"dsh", ty:"teyvat"}[groupKey];
+          const logo = window.TSU_LOGOS?.[logoKey] || (groupKey === "tm" && window.STUDIO?.menuIcons?.().term);
+          if (logo) x.icon = '<span class="ts-dic"><i class="ts-ccl ts-cxl">' + logo + '</i></span>';
           if (ic2 && ROW_IC[ic2[1]] && !x.icon) x.icon = '<span class="ts-dic ts-dfold">' + ROW_IC[ic2[1]] + "</span>";
           return '<span class="ts-row' + (/ts-head/.test(cls) ? " ts-rhead" : "") + '"' + attrs + '><span class="' + cls + ' ts-dl" style="--d:' + x.d + '"><span class="ts-ddis">' + x.dis + "</span>" + (x.icon || (isDir ? FOLD_IC : "")) + '<span class="ts-dn">' + x.label + "</span></span>" +
             (acts || []).map(function (a) { return '<span class="ts-act ts-btn2" data-act="' + a[0] + '" title="' + escHtml(a[2] || "") + '"><span class="' + (ACTIC[a[1]] || "") + '"></span></span>'; }).join("") + "</span>\n";
@@ -9160,6 +9164,10 @@
       function sessionRow(id, segments, time, leaf) {
         const pane = typeof id === "string" ? paneBySession.get(id) : id;
         const dot = pane && window.TSU_BROWSER?.paneDot(pane);
+        if (dom) {
+          const parsed = parse(segments);
+          return '<span class="ts-dl" style="--d:' + Math.max(0, parsed.d - 1) + '"><span class="ts-dic ts-status-slot">' + (dot || "") + '</span><span class="ts-dn">' + parsed.label + '</span><span class="ts-dt">' + (dot ? "" : ansiHtml(time)) + '</span></span>';
+        }
         return dot ? HR(segments, "●", leaf).replace(/●(?=[^●]*$)/, () => dot) : HR(segments, time, leaf);
       }
       var out = "", all = A.list(), st = {}, openIds = new Set(paneBySession.keys());
@@ -9563,7 +9571,7 @@
       // 树里的淡色、更淡的颜色写的是固定的灰：换成配色方案里的（换了方案跟着变）
       out = out.replace(/color:rgb\((\d+),(\d+),(\d+)\)/g, function (m, r, g, b) { var k = r + "," + g + "," + b; return k === "120,120,120" || k === "130,130,130" ? "color:var(--st-dim)" : k === "80,80,80" || k === "180,180,180" ? "color:var(--st-faint)" : m; });
       out = out.replace(/<span style="display:inline-block;width:var\(--ttu-cell,1ch\)">([\uE020-\uE027])<\/span>/g, function (m, c) { return '<span class="' + { "\uE020": "ts-chev r", "\uE021": "ts-chev d", "\uE022": "ts-ic filter", "\uE023": "ts-ic filter on", "\uE024": "ts-ic collapse", "\uE025": "ts-ic newagent", "\uE026": "ts-ic newfolder", "\uE027": "ts-ic newsess" }[c] + '"></span>'; });
-      if (out !== lastHtml) { lastHtml = out; list.innerHTML = out; breathSync(list); if (S.paintFocus) S.paintFocus(); }
+      if (out !== lastHtml) { lastHtml = out; list.innerHTML = out; if (S.paintFocus) S.paintFocus(); }
       var tin = edit && list.querySelector(".ts-in"); // 新建 / 重命名的输入框：拿到焦点（改名的全选上）
       if (tin && document.activeElement !== tin) { tin.focus({ preventScroll: true }); tin.setSelectionRange(edit.kind === "rename" || edit.kind === "rendir" || edit.kind === "term" || edit.kind === "rentm" ? 0 : tin.value.length, tin.value.length); tin.scrollIntoView({ block: "nearest" }); }
     }
