@@ -47,6 +47,7 @@ html.light .divider { background: #cfcfcf; }
 .tpane .topgap { position: sticky; top: 0; z-index: 3; display: none; background: #000; }
 .tpane .topgap.on { display: block; }
 .tpane .botgap { position: sticky; bottom: 0; z-index: 3; background: #000; }
+.tpane:has(> .jump.on) .botgap::before { content: ""; position: absolute; left: 0; right: 0; bottom: 100%; height: var(--clip-partial-row, 0px); background: inherit; pointer-events: none; }
 .tpane.tl .topgap, .tpane.tl .botgap { background: #fff; }
 .tpane .jump { position: absolute; left: 50%; transform: translateX(-50%); bottom: 0; z-index: 4; margin: 0; padding: 0 1ch; display: none; cursor: pointer;
   white-space: pre; background: #3a3a3a; color: #eee; --ttu-font-size: 13px; transition: background 0.12s; }
