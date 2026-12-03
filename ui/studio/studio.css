@@ -987,7 +987,7 @@ html.st-qcenter .st-palette { top: 24%; }
 /* ---- 布局密度：紧凑——卡片之间的缝、圆角、活动栏小一号 ---- */
 html.termapp.st-compact .termwin .tlab { padding: 0 3px 3px 0; }
 html.termapp.st-compact .termwin .tlab.st-grid.st-sright { padding: 0 0 3px 3px; }
-html.termapp.st-compact .termwin .tside { margin-right: 3px; border-radius: 6px; }
+html.termapp.st-compact .termwin .tside { margin-right: 3px; }
 html.termapp.st-compact .termwin .tlab.st-sright > .tside { margin-right: 0; margin-left: 3px; }
 html.termapp.st-compact .tlab.st-grid > .st-panel { margin-top: 3px; border-radius: 6px; }
 html.termapp.st-compact .termwin .tlab.st-grid.st-aside-on { grid-template-columns: auto auto minmax(0, 1fr) 3px min(var(--aside-col, 340px), 75%); }
@@ -1640,5 +1640,7 @@ html.windows-app .vs-path-hint { font-family:var(--st-mono); font-size:var(--st-
 .st-aside .st-sidelv > button[hidden] { display: none; }
 
 /* Keep the outer gutter around the secondary card even in compact layout. */
-html.termapp.st-os-vscode .tlab.st-grid > .st-aside { margin-inline-end: 3px; margin-bottom: 3px; }
+html.termapp.st-os-vscode .tlab.st-grid > .st-aside { margin-inline-end: 3px; }
 html.termapp.st-os-vscode .tlab.st-grid.st-sright > .st-aside { margin-inline-end: 0; margin-inline-start: 3px; }
+
+html.termapp.st-os-vscode .termwin .tlab.st-grid.st-aside-on { padding-bottom: 6px; }
