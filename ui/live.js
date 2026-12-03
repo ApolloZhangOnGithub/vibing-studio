@@ -989,6 +989,7 @@
         var jumpText = P.unread ? P.unread + " new message" + (P.unread > 1 ? "s" : "") + " ↓" : "Jump to bottom ↓";
         if (!wasShown || jump.textContent !== jumpText) { jump.textContent = jumpText; placeJump(); }
       }
+      if (show && wasShown && root.classList.contains("native-app") && !root.classList.contains("linux-app")) placeJump();
       if (P.program && P.program.afterScroll) P.program.afterScroll();
     };
     // 「Jump to bottom」贴在对话区底边上方一点（不压着输入框上沿那条线）；输入框变高 / 变矮（换行、面板开关）时对话区变了，它跟着挪——看尺寸，不轮询
@@ -1005,7 +1006,16 @@
       jump.style.height = jump.style.lineHeight = P.rowH + "px";
       jump.style.padding = "0 " + P.chPx + "px";
       jump.style.transform = "none";
-      jump.style.bottom = Math.max(0, Math.round(cr.bottom - (root.classList.contains("windows-app") ? botgap.getBoundingClientRect().bottom : edge))) + "px";
+      var mask = botgap.getBoundingClientRect();
+      var jumpEdge = root.classList.contains("windows-app") ? mask.bottom : edge;
+      if (root.classList.contains("native-app") && !root.classList.contains("linux-app") && P.rowH > 0) {
+        var origin = tr.top + (parseFloat(getComputedStyle(term).paddingTop) || 0);
+        var rows = (mask.top - origin) / P.rowH;
+        var remainder = (rows - Math.floor(rows + 0.01)) * P.rowH;
+        botgap.style.setProperty("--clip-partial-row", Math.max(0, remainder) + "px");
+        jumpEdge = mask.bottom;
+      }
+      jump.style.bottom = Math.max(0, cr.bottom - jumpEdge) + "px";
       if (document.documentElement.classList.contains("windows-app")) {
         jump.style.left = Math.round(sr.left - cr.left + (screen.clientWidth - jump.offsetWidth) / 2) + "px";
         return;
