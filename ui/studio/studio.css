@@ -1638,3 +1638,6 @@ html.windows-app .vs-path-hint { font-family:var(--st-mono); font-size:var(--st-
 .cx-review button small { opacity:.72; }
 .cx-review input,.cx-review select { display:block; max-width:100%; font:inherit; color:inherit; background:var(--st-bg); }
 .st-aside .st-sidelv > button[hidden] { display: none; }
+
+/* Paint the header under the sidebar's clipping curve, like the editor tab. */
+html.termapp .st-aside > .st-shdr:first-child { background-color: var(--st-tab-selected, var(--st-bg)); }
