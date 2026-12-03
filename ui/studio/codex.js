@@ -1369,10 +1369,11 @@ else:
       }).finally(function () { checkingCompact = false; });
     }
     var lastIn = 0, lastOut = 0;
+    const pendingModelCalls = new Set();
     let lastTextChange = 0, messageStreaming = false;
     rt.thinkSince = function () {
       if (!rt.stream || !running || phase() || inputLabel || serverRetry || journalRetry) return 0;
-      if (cur?.parts.some(p => p.kind === "tool" && p.status === "running")) return 0;
+      if (pendingModelCalls.size) return 0;
       const since = Math.max(lastIn, lastTextChange);
       if (messageStreaming && lastTextChange <= lastOut) return 0;
       return since >= runAt && since >= lastOut && Date.now() - since >= 1000 ? since : 0;
@@ -1588,7 +1589,7 @@ else:
         c.compact.entries = entries.sort((a, b) => (a.order || 0) - (b.order || 0));
         turns.push(c); return c; }
       if (j.type === "event_msg") {
-        if (p.type === "task_started") { messageStreaming = false; lastTextChange = 0; }
+        if (p.type === "task_started") { pendingModelCalls.clear(); messageStreaming = false; lastTextChange = 0; }
         if (p.type === "item_started" && p.item?.type === "AgentMessage") {
           messageStreaming = true; lastOut = Math.max(lastOut, at);
         }
@@ -1724,15 +1725,18 @@ else:
         return p.role === "assistant" ? assistantText(textOf(p.content), p.phase, at, "response", p.id) : null;
       }
       if (p.type === "reasoning") {
-        lastOut = Math.max(lastOut, at); // 推理写进记录了：这一段想完了（接下来是回复或工具调用）
+        lastIn = Math.max(lastIn, at); // Reasoning finished without visible output; keep the gap indicator until text or a tool starts.
         var sm = (p.summary || []).map(function (x) { return x && x.text || ""; }).filter(Boolean).join("\n\n");
         var t2 = ensureTurn(at);
         if (sm) t2.thinking = (t2.thinking ? t2.thinking + "\n\n" : "") + sm;
         t2.thought = Math.max(t2.thought || 1, Math.round((at - t2.at) / 1000));
         return t2;
       }
-      if (/_call$/.test(p.type) && p.type !== "function_call_output") lastOut = Math.max(lastOut, at);
       if (/_call$/.test(p.type) && p.type !== "function_call_output") {
+        messageStreaming = false;
+        lastOut = Math.max(lastOut, at);
+        if (["function_call","custom_tool_call","tool_search_call"].includes(p.type) && (p.call_id || p.id))
+          pendingModelCalls.add(p.call_id || p.id);
         var po = pollOf(p), tg = po && sessOf[po.sess];
         if (po && !po.chars && (p.call_id || p.id)) pendingPolls.set(p.call_id || p.id, at);
         if (tg && (p.call_id || p.id)) { byCall[p.call_id || p.id] = { poll: tg, chars: po.chars }; return null; }
@@ -1749,6 +1753,7 @@ else:
       }
       if (p.type === "function_call_output" || p.type === "custom_tool_call_output" || p.type === "tool_search_output") lastIn = Math.max(lastIn, at); // 工具的结果回去了：它又要想了
       if (p.type === "function_call_output" || p.type === "custom_tool_call_output" || p.type === "tool_search_output") {
+        pendingModelCalls.delete(p.call_id || p.id);
         pendingPolls.delete(p.call_id);
         var pp = byCall[p.call_id];
         if (!pp) return null;

@@ -54,7 +54,7 @@ export default {
   "studio/claudeapp.js": "fbc50d42f0f58b4adc27",
   "studio/clips.css": "b65677ff5dd66ee70ac9",
   "studio/clips.js": "8acd87127834348433de",
-  "studio/codex.js": "ca90cbee064a1bf6c048",
+  "studio/codex.js": "4732a48ea902eddbdf09",
   "studio/ctxmap.css": "059ebb2d014cbeec58df",
   "studio/ctxmap.js": "0341b5ea14d190fe1d66",
   "studio/dash.css": "b8ea8bd132ed981b086e",
