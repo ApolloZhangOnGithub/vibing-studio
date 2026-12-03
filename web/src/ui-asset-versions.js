@@ -102,7 +102,7 @@ export default {
   "studio/status.css": "4ac5e6b882fb5de82ac6",
   "studio/status.js": "ebcba8007dc33807456b",
   "studio/studio.css": "69c9906a2125c9151a7f",
-  "studio/studio.js": "15e1222fa8bb77582a22",
+  "studio/studio.js": "737560f967c7827c57c7",
   "studio/svclog.js": "ed3724142d721b549835",
   "studio/tabtime.js": "6642d5b108f4da3848a1",
   "studio/tdrawer.css": "23158b45ebe24c5b0f19",
