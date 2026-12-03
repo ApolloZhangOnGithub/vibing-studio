@@ -126,10 +126,23 @@
     };
     const close = () => { panel.remove(); pane.focus?.(); };
     panel.onsubmit = e => e.preventDefault();
-    panel.onkeydown = e => { e.stopPropagation(); if (e.key === "Escape") close(); };
-    const dismiss = add("button", "关闭");
-    dismiss.type = "button"; dismiss.onclick = close; dismiss.focus();
+    panel.tabIndex = -1;
+    panel.focus();
     const status = add("div", "正在读取请求…");
+    const rows = [];
+    let cancel;
+    const footer = add("small","Esc  收起");
+    panel.onkeydown = e => {
+      e.stopPropagation();
+      if (busy) { e.preventDefault(); return; }
+      if (e.key === "Escape") { e.preventDefault(); if (cancel) cancel.click(); else close(); return; }
+      if (e.target.matches("input,select,textarea,a") || !rows.length) return;
+      const i = rows.indexOf(document.activeElement);
+      const next = e.key === "ArrowDown" ? (i+1)%rows.length :
+        e.key === "ArrowUp" ? (Math.max(0,i)+rows.length-1)%rows.length :
+        /^[1-9]$/.test(e.key) ? Number(e.key)-1 : -1;
+      if (rows[next]) { e.preventDefault(); rows[next].focus(); }
+    };
     let busy = false;
     try {
       const request = await reviewRequest({thread});
@@ -141,12 +154,17 @@
       const detail = p.command || p.permissions || p.fileChanges || p.grantRoot || p.networkApprovalContext;
       if (detail) add("pre", typeof detail === "string" ? detail : JSON.stringify(detail,null,2));
       if (p.cwd) add("small",p.cwd);
-      if (p.serverName) add("small",p.serverName);
+      if (p.serverName) panel.insertBefore(add("small","Server: " + p.serverName),status);
       const meta = p._meta || {};
-      for (const item of meta.tool_params_display || []) add("div", item.display_name + " · " + item.value);
+      for (const item of meta.tool_params_display || []) add("div", item.display_name + ": " + item.value);
       const actions = document.createElement("div");
       const action = (label, result, validate = false) => {
-        const b = add("button", label, actions); b.type = "button";
+        const b = add("button", "", actions); b.type = "button";
+        rows.push(b);
+        add("span", rows.length + ". " + label, b);
+        const hint = {"允许":"运行工具并继续","本会话允许":"在此会话中记住选择","始终允许":"为后续匹配的调用记住选择","取消调用":"取消这次工具调用"}[label];
+        if (hint) add("small",hint,b);
+        if (label === "取消调用") cancel = b;
         b.onclick = async () => {
           if (busy || (validate && !panel.reportValidity())) return;
           if (pane.program !== program) { close(); return; }
@@ -200,22 +218,26 @@
           }
           action("提交回答", () => ({answers:Object.fromEntries(fields.map(([k,read]) => [k,{answers:[read()]}]))}),true);
         } else {
-          action("拒绝", () => ({action:"decline"}));
+          const tool = meta.codex_approval_kind === "mcp_tool_call";
           if (p.mode === "url" && /^https?:\/\//i.test(p.url)) {
             const link = add("a",p.url); link.href = p.url; link.target = "_blank"; link.rel = "noopener noreferrer";
           }
           if (p.mode === "form" || p.mode === "url") {
             const schema = p.requestedSchema || {};
             for (const [name,spec] of Object.entries(schema.properties || {})) field(name,spec.title || name,spec,(schema.required || []).includes(name));
-            action("确认", () => ({action:"accept",content:Object.fromEntries(fields.map(([k,read]) => [k,read()]).filter(([,v]) => v !== undefined))}),true);
+            action(tool ? "允许" : "确认", () => ({action:"accept",content:Object.fromEntries(fields.map(([k,read]) => [k,read()]).filter(([,v]) => v !== undefined))}),true);
             if (meta.codex_approval_kind === "mcp_tool_call" && !fields.length && meta.callId) {
               for (const [scope,label,answer] of [["session","本会话允许","Allow for this session"],["always","始终允许","Allow and don't ask me again"]])
                 if ([meta.persist].flat().includes(scope)) action(label, () => ({action:"accept",_meta:{persist:scope},content:{["mcp_tool_call_approval_"+meta.callId]:answer}}));
             }
           } else add("div","此请求需要由身份验证提供方确认。");
+          if (tool) action("取消调用", () => ({action:"cancel"}));
+          else action("拒绝", () => ({action:"decline"}));
         }
       } else add("div","无法处理此类型的请求 · " + method);
-      panel.append(actions);
+      panel.append(actions,footer);
+      footer.textContent = "Enter  提交  ·  Esc  " + (cancel ? "取消" : "收起");
+      (panel.querySelector("input,select") || rows[0])?.focus();
     } catch (err) { status.textContent = err.message; }
   }
   // The three independent catalog reads share initialization. Forward raw JSON
