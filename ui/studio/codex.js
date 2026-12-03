@@ -1369,7 +1369,14 @@ else:
       }).finally(function () { checkingCompact = false; });
     }
     var lastIn = 0, lastOut = 0;
-    rt.thinkSince = function () { return rt.stream && !phase() && running && lastIn > lastOut ? lastIn : 0; };
+    let lastTextChange = 0, messageStreaming = false;
+    rt.thinkSince = function () {
+      if (!rt.stream || !running || phase() || inputLabel || serverRetry || journalRetry) return 0;
+      if (cur?.parts.some(p => p.kind === "tool" && p.status === "running")) return 0;
+      const since = Math.max(lastIn, lastTextChange);
+      if (messageStreaming && lastTextChange <= lastOut) return 0;
+      return since >= runAt && since >= lastOut && Date.now() - since >= 1000 ? since : 0;
+    };
 
     // 在跑的那一问（转圈那一行、「在跑」的画法跟着它）：读到新的一问就换成它——不然还指着上一问（已经答完的），
     //   新的一问的回复、「Worked for」那一行都画错（上一问当成在跑、少了做完那一行）
@@ -1523,6 +1530,8 @@ else:
       if (t.codexLiveText && (t.codexLiveText.item === id || text.endsWith(t.codexLiveText.text))) delete t.codexLiveText;
       if (last && last.kind === "text" && ((id && last.messageId === id) ||
           (last.text === text && last.source !== source))) return null;
+      messageStreaming = false;
+      lastTextChange = phase === "final_answer" ? 0 : at;
       lastOut = Math.max(lastOut, at);
       t.parts.push({kind: "text", text: text, whole: true, at: at, source: source, messageId: id,
         phase: phase === "commentary" ? "progress" : phase === "final_answer" ? "final" : ""});
@@ -1579,6 +1588,10 @@ else:
         c.compact.entries = entries.sort((a, b) => (a.order || 0) - (b.order || 0));
         turns.push(c); return c; }
       if (j.type === "event_msg") {
+        if (p.type === "task_started") { messageStreaming = false; lastTextChange = 0; }
+        if (p.type === "item_started" && p.item?.type === "AgentMessage") {
+          messageStreaming = true; lastOut = Math.max(lastOut, at);
+        }
         if ((p.type === "item_completed" && p.item?.type === "FileChange") || p.type === "patch_apply_end") {
           const item = p.item || p, changes = recordedChanges(item.changes, info.cwd);
           if (!cur || !changes.length) return null;
@@ -2099,6 +2112,9 @@ else:
         }
         if (view.version !== liveVersion && view.item && view.text &&
             !row.parts.some(p => p.messageId === view.item || p.text === view.text)) {
+          if (row.codexLiveText?.text !== view.text || row.codexLiveText?.item !== view.item) {
+            lastTextChange = Date.now(); messageStreaming = true;
+          }
           row.codexLiveText = {item:view.item, text:view.text};
           emit("turn", row);
         }
