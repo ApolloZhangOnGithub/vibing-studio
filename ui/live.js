@@ -6299,7 +6299,7 @@
         if (s.wait) { var left = Math.max(0, Math.ceil((s.wait.until - Date.now()) / 1000)); out.push(indent + RED + SPIN[Math.floor(Date.now() / 120) % SPIN.length] + (wl === "brief" ? " retry in " + left + "s" + RESET : " Waiting for API response" + RESET + D + " · will retry in " + left + "s (attempt " + s.wait.attempt + "/" + s.wait.max + ")" + RESET)); }
         else if (s.specialStatus === terminalWaitLabel) out.push(indent + timedWait(terminalWaitLabel, s.phaseAt || Date.now()));
         else if (waitStatus) out.push(indent + waitStatus);
-        else if (agent.connector === "codex" && wl !== "brief") out.push(indent + (s.specialStatus ? (s.specialStatus === "Compacting context" ? LAV : /^waiting\b/i.test(s.specialStatus) ? rgb(waitingColor()) : ORANGE) + DOT + " " + s.specialStatus : workingLabel(s.t0)) + SD + " (" + took + " • esc to interrupt)" + RESET);
+        else if (agent.connector === "codex" && wl !== "brief") out.push(indent + (s.specialStatus ? (s.specialStatus === "Compacting context" ? LAV : /^waiting\b/i.test(s.specialStatus) ? rgb(waitingColor()) : ORANGE) + DOT + " " + s.specialStatus : workingLabel(s.t0)) + SD + " (" + took + (!s.specialStatus && tph ? " · " + thinkTint(thinkT0(s), s.t0) + tph + RESET + SD : "") + " • esc to interrupt)" + RESET);
         else if (wl === "brief") out.push(indent + ORANGE + SPIN[tickN % SPIN.length] + " " + RESET + D + took + RESET);
         else {
           var pend = V.style !== "teyvat" && rt.pending ? rt.pending() : null;
@@ -6410,7 +6410,7 @@
           r.text(["", RED + SPIN[Math.floor(Date.now() / 120) % SPIN.length] + (wl === "brief" ? " retry in " + left + "s" + RESET : " Waiting for API response" + RESET + D + " · will retry in " + left + "s (attempt " + s.wait.attempt + "/" + s.wait.max + ")" + RESET)]);
         } else if (s.specialStatus === terminalWaitLabel) r.text(["", timedWait(terminalWaitLabel, s.phaseAt || Date.now())]);
         else if (waitStatus) r.text(["", waitStatus]);
-        else if (agent.connector === "codex" && wl !== "brief") r.text(["", (s.specialStatus ? (s.specialStatus === "Compacting context" ? LAV : /^waiting\b/i.test(s.specialStatus) ? rgb(waitingColor()) : ORANGE) + DOT + " " + s.specialStatus : workingLabel(s.t0)) + SD + " (" + took + " • esc to interrupt)" + RESET]);
+        else if (agent.connector === "codex" && wl !== "brief") r.text(["", (s.specialStatus ? (s.specialStatus === "Compacting context" ? LAV : /^waiting\b/i.test(s.specialStatus) ? rgb(waitingColor()) : ORANGE) + DOT + " " + s.specialStatus : workingLabel(s.t0)) + SD + " (" + took + (!s.specialStatus && tph ? " · " + thinkTint(thinkT0(s), s.t0) + tph + RESET + SD : "") + " • esc to interrupt)" + RESET]);
         else if (wl === "brief") r.text(["", ORANGE + SPIN[tickN % SPIN.length] + " " + RESET + D + took + RESET]);
         else {
           // Claude Code 风格：排着还没被读到的几句（它自己记的队 + 这边送进去的）画在转圈上面——灰底的「❯ 原话」，下面一行淡的说明（同 Claude Code）
