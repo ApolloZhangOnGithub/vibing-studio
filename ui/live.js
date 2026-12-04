@@ -3651,7 +3651,8 @@
     const keys = FILTER_KINDS, en = enLang(), program = pane.program;
     const rt = A.runtime(program.agentId);
     const read = rt?.filterReady || rt?.questionsReady;
-    let snapshot, counts, pending = !!read, changed = false, closed = false;
+    let snapshot = rt?.filterSnapshot?.(), counts;
+    let pending = !!read && snapshot === undefined, changed = false, closed = false;
     function count() {
       counts = messageCounts(rt,rt?.filterTurns?.(snapshot),program.agentId);
       const questions = questionBodies(program.agentId).size;
@@ -3673,7 +3674,7 @@
       changed = true;
       if (!pending || !pane.messageKinds?.length && !pane.savedKinds.length) render();
     }
-    if (!read) count();
+    if (!pending) count();
     const icons = STUDIO.menuIcons();
     const symbols = {msg:icons.bookmark,flag:icons.flag,unhandled:icons.bell,all:icons.filter, user:icons.msg, reply:icons.answer, question:icons.question, thinking:icons.think, tool:icons.tool, error:icons.stop, unconfirmed:icons.clock, system:icons.info};
     function updateErrorCount(event) {
@@ -3689,8 +3690,8 @@
       const numbers = {...counts};
       function item(key, label, checked, run) {
         const number = numbers[key];
-        const display = number ?? (pending ? "…" : "—");
-        return { selectAll: key === "all", subset: saved.some(([k]) => k === key), icon: symbols[key], label: en ? label + " (" + display + ")" : label + "（" + display + "）", checked, dim: number === 0, run };
+        const title = number == null ? label : en ? label + " (" + number + ")" : label + "（" + number + "）";
+        return { selectAll: key === "all", subset: saved.some(([k]) => k === key), icon: symbols[key], label: title, checked, dim: number === 0, run };
       }
       const saved = [["msg",en ? "Favorited" : "已收藏"],["flag",en ? "Flagged" : "已标记"],["unhandled",en ? "Unread messages" : "未读消息"]];
       for (const [key] of saved) numbers[key] = key === "unhandled" ? (counts && unreadQuestions(program.agentId).size) : TSU_CLIPS.savedView(program.agentId,[key]).count;
@@ -3724,7 +3725,7 @@
       closed = true;
       document.removeEventListener("studio-session-errors", updateErrorCount);
     }});
-    if (read) Promise.resolve().then(() => read.call(rt)).then(history => {
+    if (pending) Promise.resolve().then(() => read.call(rt)).then(history => {
       snapshot = history;
       if (!closed) count();
     }).catch(error => {
