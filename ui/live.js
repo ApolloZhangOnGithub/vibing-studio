@@ -5634,7 +5634,8 @@
             }
             r.text([""]);
             mark(part.t0);
-            r.block('<span class="grp dense-latest' + (full ? ' open' : '') + '" data-key="' + latestKey + '" data-def="preview"><span class="hot">' +
+            const reserve = !full && !isInterruptedTurn(turn);
+            r.block('<span class="grp dense-latest' + (full ? ' open' : '') + (reserve ? ' reserve-preview' : '') + '" data-key="' + latestKey + '" data-def="preview"><span class="hot">' +
               P.toHtml(full ? latestRows : latestRows.slice(0, 5)) + '</span></span>');
             if (full && part.thumb) r.block(imageRefs([part.thumb], 5));
           }

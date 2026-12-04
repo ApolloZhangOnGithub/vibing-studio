@@ -11,6 +11,9 @@
   var esc = function (s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); };
   // 日期按真的发布日期写（tools/deploy.sh 每次部署把版本号和时间记进 builds.json）；同一天发的几版并成一段，版本号写那天最后一版
   var LOG = [
+    { date: "2026-12-04", ver: "0.3.0", devBuild: 5, items: { fixed: [
+      ["正文视图中，中断提示紧接最后一条命令的输出。","In the conversation body view, the interruption notice appears directly below the last command’s output."]
+    ] } },
     { date: "2026-12-04", ver: "0.3.0", devBuild: 4, items: { fixed: [
       ["更新页的中文日期使用 YYYY-MM-DD 格式。","Release dates in Chinese use YYYY-MM-DD."],
       ["打开会话筛选菜单时直接显示已就绪的计数。首次读取历史时，数量算好后出现在分类旁。","The conversation filter shows available counts immediately. On first load, each category gains its count once history is ready."]

@@ -423,9 +423,9 @@ html.light, .ttu-light, .tpane.tl { --vs-visited-link: #743fa3; }
 .st-tacts button[data-t="text-filter"] svg { width: 15px; flex: none; }
 
 .tpane .dense-latest { display: block; }
-.tpane .dense-latest:not(.open) { height: 5lh; overflow: hidden; }
+.tpane .dense-latest.reserve-preview { height: 5lh; overflow: hidden; }
 .tpane .pending-tail { display: block; }
-.tpane .out > .blk:has(+ .status > .pending-tail) .dense-latest:last-child:not(.open) {
+.tpane .out > .blk:has(+ .status > .pending-tail) .dense-latest.reserve-preview:last-child {
   height: auto;
   min-height: max(0px, calc(5lh - var(--pending-tail-height, 0px)));
   max-height: 5lh;
