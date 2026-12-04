@@ -149,7 +149,8 @@
     const program = pane.program;
     const composer = pane.program.gui ? host.querySelector(".gv-bottom") : pane.foot;
     if (!composer?.parentElement) return;
-    composer.before(panel);
+    if (pane.program.gui) composer.before(panel);
+    else pane.reviewSlot.append(panel);
     panel.dataset.thread = thread;
     const canFocus = () => !pane.off && pane.win.ws.active === pane &&
       (host.contains(document.activeElement) || document.activeElement === document.body);

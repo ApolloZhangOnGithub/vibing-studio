@@ -1658,6 +1658,9 @@ html.windows-app.termapp #win .bar :is(button, input, a, [role="button"], .st-la
 
 html.windows-app .vs-path-hint { font-family:var(--st-mono); font-size:var(--st-fs); }
 .cx-review { position:relative; flex:0 1 auto; min-height:0; z-index:15; max-height:75%; overflow:auto; padding:1em 1.3em .7em; box-sizing:border-box; background:var(--st-bg2); color:var(--st-fg); font:var(--st-fs) / 1.4 var(--st-mono); }
+.tpane > .review-slot { flex: none; max-height: 75%; overflow: auto; }
+.tpane > .review-slot:empty { display: none; }
+.review-slot > .cx-review { max-height: none; overflow: visible; margin: 0; }
 .cx-review pre { white-space:pre-wrap; overflow-wrap:anywhere; font:inherit; }
 .cx-review small,.cx-review label { display:block; font:inherit; }
 .cx-review > small { color:var(--st-dim); }
