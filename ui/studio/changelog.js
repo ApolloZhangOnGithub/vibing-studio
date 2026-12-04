@@ -11,6 +11,13 @@
   var esc = function (s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); };
   // 日期按真的发布日期写（tools/deploy.sh 每次部署把版本号和时间记进 builds.json）；同一天发的几版并成一段，版本号写那天最后一版
   var LOG = [
+    { date: "2026-12-04", ver: "0.3.0", devBuild: 4, items: { fixed: [
+      ["更新页的中文日期使用 YYYY-MM-DD 格式。","Release dates in Chinese use YYYY-MM-DD."],
+      ["打开会话筛选菜单时直接显示已就绪的计数。首次读取历史时，数量算好后出现在分类旁。","The conversation filter shows available counts immediately. On first load, each category gains its count once history is ready."]
+    ] } },
+    { date: "2026-12-04", ver: "0.3.0", devBuild: 3, items: { fixed: [
+      ["更新页的日期与分隔线右端对齐。","Release dates align with the right edge of the divider."]
+    ] } },
     { date: "2026-12-04", ver: "0.3.0", devBuild: 2, items: { fixed: [
       ["更新内容恢复连续列表，可直接向下滚动查看以前的版本。","Scroll directly through previous versions in Release Notes."]
     ] } },
@@ -1552,7 +1559,10 @@
   var SECS = [["new", "新增", "New"], ["improved", "改进", "Improved"], ["fixed", "修复", "Fixed"]];
   var ICON = '<i class="st-ico st-i-svg"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.8l1.5 3.4 3.7.4-2.8 2.5.8 3.6L8 9.9l-3.2 1.8.8-3.6L2.8 5.6l3.7-.4z"/></svg></i>';
   var inline = function (s) { return esc(s).replace(/`([^`]+)`/g, "<code>$1</code>"); };
-  var dateOf = function (d) { if (!d) return ""; var x = new Date(d + "T12:00:00"); return en() ? x.toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" }) : x.getFullYear() + " 年 " + (x.getMonth() + 1) + " 月 " + x.getDate() + " 日"; };
+  function dateOf(day) {
+    if (!day || !en()) return day || "";
+    return new Date(day + "T12:00:00").toLocaleDateString("en-US", {year:"numeric", month:"long", day:"numeric"});
+  }
   // 只写了版本号、没写日期的条目：日期从 builds.json（部署时记的每一版的时间）取
   async function readBuilds() {
     const dir = window.TSU_UI_LOCAL?.dir;

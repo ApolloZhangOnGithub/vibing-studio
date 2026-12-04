@@ -2345,7 +2345,7 @@ else:
       return page;
     }
     // Prepare the logical thread's question index independently of transcript pagination.
-    let questionLoad;
+    let questionLoad, questionGeneration;
     async function preloadQuestions(path, generation) {
       const st = await LOC.stat(path);
       if (!st || generation !== gen) return;
@@ -2404,10 +2404,16 @@ else:
         const rows = history.session().turns;
         snapshot.errors = rows.filter(TSU_TERM.turnHasError).map(TSU_TERM.errorKey);
         scheduleTabErrors();
-        return {...snapshot, rows};
+        snapshot.rows = rows;
+        return snapshot;
       })().catch(e => { if (current()) prepared = null; throw e; });
       return prepared;
     }
+    // undefined while loading, null for a complete transcript, or its prepared prefix.
+    rt.filterSnapshot = function () {
+      if (!loading || loadingNow || retryHistoryAt || questionGeneration !== gen) return undefined;
+      return prefix && !prefix.rows ? undefined : prefix || null;
+    };
     rt.filterReady = async function () {
       await rt.historyReady();
       if (retryHistoryAt) throw new Error("无法读取完整会话记录");
@@ -2445,7 +2451,7 @@ else:
       loadingNow = true;
       rt.historyProgress = -1; emit("historyProgress");
       const pathReady = withPath();
-      questionLoad = pathReady.then(pth => pth && preloadQuestions(pth,g)).catch(console.warn);
+      questionLoad = pathReady.then(pth => pth && preloadQuestions(pth,g)).catch(console.warn).then(() => { if (g === gen) questionGeneration = g; });
       loading = pathReady.then(async function (pth) {
         if (g !== gen) return;
         if (!pth) { rt.tabLightReady = !!(info.fresh || info.live); emit("reset"); emit("status"); return; }
