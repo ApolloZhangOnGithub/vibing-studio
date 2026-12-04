@@ -11,6 +11,9 @@
   var esc = function (s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); };
   // 日期按真的发布日期写（tools/deploy.sh 每次部署把版本号和时间记进 builds.json）；同一天发的几版并成一段，版本号写那天最后一版
   var LOG = [
+    { date: "2026-12-04", ver: "0.3.0", devBuild: 6, items: { fixed: [
+      ["修复终端会话里的授权请求被输入框遮住的问题。","Approval requests are fully accessible above the terminal composer."]
+    ] } },
     { date: "2026-12-04", ver: "0.3.0", devBuild: 5, items: { fixed: [
       ["正文视图中，中断提示紧接最后一条命令的输出。","In the conversation body view, the interruption notice appears directly below the last command’s output."]
     ] } },

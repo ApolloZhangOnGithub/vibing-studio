@@ -684,7 +684,7 @@
 
   // ======== 面板：屏幕 + 输入 + 光标 + 滚动 + 选区；上面跑一个程序（ShellView / AgentView）========
   var PANE_HTML = '<div class="screen"><div class="topgap"></div><div class="page"><pre class="term terminal-style-ui"><div class="sel"></div><span class="out"></span></pre></div>' +
-    '<div class="botgap"></div></div><pre class="jump terminal-style-ui"></pre><pre class="foot terminal-style-ui"><span class="input"></span></pre>' +
+    '<div class="botgap"></div></div><pre class="jump terminal-style-ui"></pre><div class="review-slot"></div><pre class="foot terminal-style-ui"><span class="input"></span></pre>' +
     '<textarea class="ta" rows="1" spellcheck="false" autocomplete="off" autocapitalize="off" aria-label="终端输入"></textarea><i class="grip" title="拖动以移动面板（或按住 ⌥⌘ 拖动面板任意位置）">⠿</i>';
   var paneSeq = 0;
   // ---- 拖进终端的路径：访达拖出来的带着 application/x-tsu-paths（JSON 数组）----
@@ -827,7 +827,7 @@
     var q = function (c) { return el.querySelector("." + c); };
     var P = {
       el: el, win: tw, savedKinds: Array.isArray(spec.savedKinds) ? spec.savedKinds : [], messageKinds: restoreMessageKinds(spec.messageKinds), textFilter: spec.textFilter || "", densityAgent: ("textFilter" in spec || restoring) ? spec.agent : null, id: ++paneSeq, side: !!spec.side, // side：右侧栏里的那个对话（跟着编辑区当前的 agent，见 studio.js）
-      screen: q("screen"), term: q("term"), out: q("out"), foot: q("foot"), input: q("input"), ta: q("ta"), jump: q("jump"), page: q("page"),
+      screen: q("screen"), term: q("term"), out: q("out"), reviewSlot: q("review-slot"), foot: q("foot"), input: q("input"), ta: q("ta"), jump: q("jump"), page: q("page"),
       chPx: 8, rowH: 17, cols: 80, padL: 0, theme: "dark", DIM: "", light: false, program: null, dirty: true,
     };
     P.agentOpenedAt = Number.isFinite(spec.agentOpenedAt) ? spec.agentOpenedAt : Date.now();
@@ -1289,7 +1289,7 @@
     function placeJump() {
       if (!jump.classList.contains("on")) return;
       var cb = jump.offsetParent || el, cr = cb.getBoundingClientRect(), er = el.getBoundingClientRect(), sr = screen.getBoundingClientRect(), fr = foot.getClientRects().length ? foot.getBoundingClientRect() : null;
-      var edge = fr && fr.height && fr.top >= sr.top && fr.top <= er.bottom + 1 ? fr.top : Math.min(sr.bottom, er.bottom); // 输入框在这一格里：贴着它的上沿；不在（输入框挪到右侧栏了）：贴着对话区的下沿
+      var edge = P.reviewSlot.offsetHeight ? sr.bottom : fr && fr.height && fr.top >= sr.top && fr.top <= er.bottom + 1 ? fr.top : Math.min(sr.bottom, er.bottom); // 输入框在这一格里：贴着它的上沿；不在（输入框挪到右侧栏了）：贴着对话区的下沿
       jump.style.font = getComputedStyle(term).font;
       jump.style.height = jump.style.lineHeight = P.rowH + "px";
       jump.style.padding = "0 " + P.chPx + "px";
@@ -1311,7 +1311,14 @@
       var dr = el.querySelector(":scope > .st-tdrawer"), drH = dr && !dr.hidden && dr.offsetParent ? dr.offsetHeight : 0; // 这个标签页底下「后台任务 · 子 Agent」的抽屉（tdrawer.js）也要让出来
       var fs = el.querySelector(":scope > .st-fsubs"); if (fs && !fs.hidden && fs.offsetParent) drH += fs.offsetHeight; // 面板的 Agent 那一层里输入框上面的「子 Agent」（studio.js footSubs）
       var footH = foot.offsetParent ? foot.offsetHeight : 0, avail = el.clientHeight - footH - drH;
-      var h = Math.max(P.rowH * 3, Math.floor(avail / P.rowH) * P.rowH);
+      let reviewHeight = 0;
+      if (P.reviewSlot.firstElementChild) {
+        const limit = Math.max(0, Math.min(avail, el.clientHeight * .75)) + "px";
+        if (P.reviewSlot.style.maxHeight !== limit) P.reviewSlot.style.maxHeight = limit;
+        reviewHeight = P.reviewSlot.offsetHeight;
+        avail -= reviewHeight;
+      }
+      var h = Math.max(reviewHeight ? 0 : P.rowH * 3, Math.floor(avail / P.rowH) * P.rowH);
       if (P.side && P.compact) h = Math.min(Math.ceil(P.page.offsetHeight / P.rowH) * P.rowH, Math.max(P.rowH, Math.floor((P.maxH ? P.maxH() : 400) / P.rowH) * P.rowH) - footH); // 右侧栏只有输入框：对话区按内容（状态、任务清单）有多高就多高
       if (P.program && P.program.full && P.program.full()) h = 0;
       var vg = P.vs && h && P.vs.fit ? P.vs.fit(avail) : null; // 拆成了几格（vsplit.js）：这一格（主视图）多高，上面让出标题行，下面让给别的格
@@ -1358,6 +1365,7 @@
     P.check = check;
     // ResizeObserver already batches layout changes before paint. A timer here
     // presents the old column layout for a frame inside the resized pane.
+    observeResize(P.reviewSlot, () => { if (!P.closed && !P.off && (P.reviewSlot.offsetHeight || P.reviewSlot.style.maxHeight)) P.fit(); });
     observeResize(el, layoutPane);
     observeResize(screen, layoutPane);
     observeResize(term, function () { P.stick(); P.refreshSelection?.(); }); // 内容长高了 → 跟随中就贴底
