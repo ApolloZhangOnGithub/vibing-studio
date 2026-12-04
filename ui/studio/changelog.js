@@ -11,6 +11,14 @@
   var esc = function (s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); };
   // 日期按真的发布日期写（tools/deploy.sh 每次部署把版本号和时间记进 builds.json）；同一天发的几版并成一段，版本号写那天最后一版
   var LOG = [
+    { date: "2026-12-04", ver: "0.3.0", devBuild: 2, items: { fixed: [
+      ["更新内容恢复连续列表，可直接向下滚动查看以前的版本。","Scroll directly through previous versions in Release Notes."]
+    ] } },
+    { date: "2026-12-04", ver: "0.3.0", devBuild: 1, items: { fixed: [
+      ["终端提问使用主题蓝色，题干与编号选项之间留一行。","Terminal questions use the theme’s blue, with a blank line before the numbered choices."],
+      ["更新日期只在各版本标题旁显示一次。","Each release date appears once beside its version."],
+      ["折叠的工具调用统一显示为 Run 1 command 或 Run N commands。","Collapsed tool groups now read Run 1 command or Run N commands."]
+    ] } },
     { date: "2026-12-04", ver: "0.2.9", items: {
       added: [
         ["「文件」菜单可分别打开最近的文件和 Agent。「历史记录」把两者按访问日期排列，可从菜单栏直接打开。", "Open recent files or agents from the File menu, or browse both by visit date in History."],
@@ -1586,7 +1594,7 @@
     return index > 0 ? index : 1;
   }
   function releaseDate(release) {
-    if (!Number.isFinite(release.timestamp)) return [dateOf(release.date), "--:--"].filter(Boolean).join(" ");
+    if (!Number.isFinite(release.timestamp)) return dateOf(release.date);
     const d = new Date(release.timestamp);
     const pad = value => String(value).padStart(2, "0");
     const date = dateOf([d.getFullYear(), pad(d.getMonth() + 1), pad(d.getDate())].join("-"));
@@ -1595,8 +1603,7 @@
   function divider(i, boundary) {
     if (i < 1) return "";
     if (i !== boundary) return '<hr class="cl-release-divider">';
-    const date = releaseDate(LOG[0]);
-    const text = tr("本次更新", "This update") + (date ? " · " + date : "");
+    const text = tr("本次更新", "This update");
     return '<div class="cl-update-divider" role="separator" aria-label="' + esc(text) + '"><span>' + esc(text) + '</span></div>';
   }
   function releaseHeader(release, i) {

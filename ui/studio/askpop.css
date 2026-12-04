@@ -35,8 +35,9 @@ html.light .ap-card { background: #fff; }
 .cx-inline-question, .cx-question-field { display:block; white-space:normal; }
 .cx-question-field { padding:.3em 1em .4em; }
 .tpane .term .cx-question-field { padding-block:0; padding-inline-start:0; }
-.cx-question-field strong { display:grid; grid-template-columns:2ch minmax(0,1fr); color:var(--st-accent,#72aaff); }
-.cx-question-options { margin:0; padding-inline-start:5ch; list-style:decimal outside; }
+.cx-question-field strong { display:grid; grid-template-columns:2ch minmax(0,1fr); }
+.cx-question-title, .cx-question-field strong { color:var(--st-blue); }
+.cx-question-options { margin:.5lh 0 0; padding-inline-start:5ch; list-style:decimal outside; }
 .cx-question-options > li { overflow-wrap:anywhere; }
 .cx-question-result, .cx-inline-question:has(+ .cx-inline-question) { margin-block-end:1lh; }
 .cx-inline-question { cursor:pointer; }
