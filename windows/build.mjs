@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const desktop = path.join(root, "linux");
 const shared = JSON.parse(fs.readFileSync(path.join(desktop, "package.json"), "utf8"));
-const { version } = JSON.parse(fs.readFileSync(path.join(root, "ui", "version.json"), "utf8"));
+const { version, devBuild } = JSON.parse(fs.readFileSync(path.join(root, "ui", "version.json"), "utf8"));
 if (!/^\d+\.\d+\.\d+(?:\.\d+)?$/.test(version)) throw new Error("Invalid Studio version");
 
 const cache = process.platform === "win32"
@@ -46,8 +46,8 @@ try {
   });
   const pkg = {
     ...shared,
-    version: version.replace(/^(\d+\.\d+\.\d+)\.(\d+)$/, "$1-$2"),
-    vsVersion: version,
+    version: devBuild ? version + "-dev." + devBuild : version.replace(/^(\d+\.\d+\.\d+)\.(\d+)$/, "$1-$2"),
+    vsVersion: version, vsDevBuild: devBuild,
     build: { ...shared.build, electronVersion: shared.devDependencies.electron, npmRebuild: false }
   };
   delete pkg.devDependencies;

@@ -164,7 +164,7 @@
         if (j.rest > 0 && j.after && j.after !== after) { after = j.after; return page(); }
         skew = (first.now || Date.now()) - Date.now();
         note(first);
-        return { recs: assemble(rows), head: first.head || 0, notices: first.notices || [], leases: first.leases || [] };
+        return { recs: assemble(rows), defaultDensity:first.defaultDensity, head: first.head || 0, notices: first.notices || [], leases: first.leases || [] };
       });
     }
     return page();
@@ -216,7 +216,7 @@
     if (cur.length) batches.push(cur);
     var rev = 0;
     return batches.reduce(function (p, b) {
-      return p.then(function () { return post("/api/store", "[" + b.join(",") + "]").then(function (j) { rev = j.rev; }); });
+      return p.then(function () { return post("/api/store", "[" + b.join(",") + "]").then(function (j) { if (j.n !== b.length) throw new Error("Incomplete account update"); rev = j.rev; }); });
     }, Promise.resolve()).then(function () { return rev; });
   }
 

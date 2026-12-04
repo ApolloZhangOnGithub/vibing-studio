@@ -103,6 +103,8 @@ button.gv-more:hover, .gv-gmore:hover { color: var(--st-fg); text-decoration: un
 .gv-rows > .gv-tool > .gv-sum > i { margin-left: 4px; }
 .gv-activity-rows { margin: 2px 0 2px 5px; padding-left: 10px; border-left: 1px solid var(--st-line); }
 .gv-activity-line { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0 6px; min-width: 0; }
+.gv-computer-title { color: rgb(128,174,250); font-weight: 400; }
+html.light .gv-computer-title { color: rgb(32,80,165); }
 .gv-activity-name { overflow-wrap: anywhere; }
 .gv-activity-name a { color: var(--st-blue, var(--st-lav)); text-decoration: none; }
 .gv-activity-name a:hover { text-decoration: underline; }
@@ -331,3 +333,9 @@ html.st-reduced .gv-spin > .gv-logo { animation: none; }
 .gv .gv-mode { color: rgb(175, 165, 0); cursor: default; }
 .gv .gv-mode:hover { background: none; }
 .gv .gv-mode[hidden] { display: none; }
+
+.gv-question { max-height: min(40vh, 24em); overflow: auto; padding: .4em 0; }
+.gv-question fieldset { margin: 0 0 .6em; padding: .4em 0; border: 0; }
+.gv-question legend { font-weight: 600; }
+.gv-question label { display: block; margin: .25em 0; }
+.gv-question input:not([type]) { display: block; width: 100%; box-sizing: border-box; }

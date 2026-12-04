@@ -16,9 +16,17 @@ html.light .cl-top { border-bottom-color: rgba(0, 0, 0, 0.08); }
 html.light .cl-x:hover { background: rgba(0, 0, 0, 0.06); }
 .cl-x:focus-visible { outline: 2px solid #5b8def; outline-offset: 1px; }
 .cl-scroll { flex: 1; min-height: 0; overflow: auto; padding: 4px 24px 20px; }
+.cl-release-divider { height: 0; border: 0; border-top: 1px solid color-mix(in srgb, currentColor 18%, transparent); margin: 1em 0 0; }
 .cl-rel { padding: 18px 0 6px; }
-.cl-rel + .cl-rel { border-top: 1px solid rgba(128, 128, 128, 0.16); }
-.cl-h { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 6px; }
+.cl-update-divider { display: flex; align-items: center; gap: .85em; margin: 1em 0 .2em; color: inherit; font: 600 .92em/1.5 var(--st-font, system-ui); }
+.cl-update-divider::before, .cl-update-divider::after { content: ""; flex: 1; border-top: 1px solid currentColor; opacity: .55; }
+.cl-update-divider span { text-align: center; }
+.cl-list { display: grid; grid-template-columns: minmax(0, 1fr) fit-content(55%); column-gap: 12px; }
+.cl-list > *, .cl-rel > * { grid-column: 1 / -1; min-width: 0; }
+.cl-rel, .cl-h { display: grid; grid-template-columns: subgrid; }
+.cl-h { align-items: center; margin-bottom: 6px; }
+.cl-h .cl-ver { justify-self: start; }
+.cl-h .cl-date { text-align: start; font-variant-numeric: tabular-nums; }
 .cl-date { font-size: 16px; font-weight: 650; }
 .cl-ver { flex: none; padding: 2px 8px; border-radius: 6px; background: rgba(128, 128, 128, 0.16); font: 12.5px/1.5 var(--st-mono, ui-monospace, "SF Mono", Menlo, monospace); letter-spacing: 0.3px; }
 .cl-sec { margin: 14px 0 4px; font-size: 12.5px; font-weight: 500; letter-spacing: 0.6px; text-transform: uppercase; opacity: 0.55; }
@@ -29,14 +37,24 @@ html.light .cl-x:hover { background: rgba(0, 0, 0, 0.06); }
 /* 一页（VS Code 的发行说明、macOS 的窗口） */
 .cl-page { box-sizing: border-box; height: 100%; overflow: auto; padding: 28px max(32px, calc(50% - 380px)) 48px; color: var(--st-fg, #ccc); background: var(--st-bg, #1e1e1e);
   font: 13.5px/1.55 var(--ca-font, var(--mac-font, var(--st-font, -apple-system, BlinkMacSystemFont, "PingFang SC", system-ui, sans-serif))); -webkit-user-select: text; user-select: text; }
-.cl-page h1 { margin: 0 0 8px; font-size: 24px; font-weight: 600; }
+.cl-page > .st-page-heading { margin: 0 0 8px; }
+.cl-tui > .st-page-heading { margin: 14px 0 var(--notes-row); }
 html.st-macos .cl-page { font-family: var(--mac-font); background: var(--mac-content, #1e1e20); color: var(--mac-fg, #ececef); }
 
 .cl-content { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
 .cl-tui { box-sizing: border-box; position: relative; height: 100%; overflow: auto; overscroll-behavior: none; outline: 0;
-  padding: 0 10px; background: var(--st-bg); -webkit-user-select: text; user-select: text; }
+  font: var(--tsu-fs, 12px)/1.3 var(--st-mono, monospace);
+  --notes-row: round(nearest, calc(var(--tsu-fs, 12px) * 1.3), 1px);
+  line-height: var(--notes-row); padding: 0 clamp(12px, 2vw, 20px); background: var(--st-bg); -webkit-user-select: text; user-select: text; }
 .cl-modal .cl-tui { height: auto; }
-.cl-tui pre.cl-rows { --ttu-font-size: var(--tsu-fs, 12px); position: static; margin: 0; padding: 1lh 0 0; overflow: visible; }
-.cl-tui pre.cl-rows:last-child { padding-bottom: 2lh; }
-.cl-metric { position: absolute; width: 0; height: 0; overflow: hidden; }
-.cl-tui pre.cl-probe { position: absolute; width: max-content; height: 1lh; padding: 0; visibility: hidden; pointer-events: none; }
+.cl-tui .cl-h { margin: 0; font: inherit; color: var(--st-fg); }
+.cl-tui .cl-ver { padding: 0; border-radius: 0; background: none; font: inherit; font-weight: 700; letter-spacing: normal; }
+.cl-tui .cl-date { font: inherit; color: var(--st-dim); }
+
+.cl-tui .cl-rel { padding: 0; color: var(--st-fg); font: inherit; }
+.cl-tui :is(.cl-release-divider, .cl-update-divider) { margin: .5lh 0; }
+.cl-tui .cl-sec { margin: .5lh 0 0; font: inherit; font-weight: 700; letter-spacing: normal; opacity: 1; }
+.cl-tui ul { list-style-type: "– "; margin: 0; padding-inline-start: 2ch; }
+.cl-tui li { white-space: pre-wrap; overflow-wrap: anywhere; }
+.cl-tui code { font: inherit; color: var(--st-dim); }
+.cl-tui .cl-list { padding-bottom: 2lh; }

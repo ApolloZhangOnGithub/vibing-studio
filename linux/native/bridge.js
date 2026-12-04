@@ -56,7 +56,7 @@ class Bridge {
   commands() { return COMMANDS.concat(LOCAL_COMMANDS); }
   info() {
     const w = this.win;
-    return { platform, app: "Vibing Studio", version: this.opts.version || app.getVersion(), build: this.opts.build || "", protocol: PROTOCOL, local: true,
+    return { platform, app: "Vibing Studio", version: this.opts.version || app.getVersion(), devBuild: this.opts.devBuild, build: this.opts.build || "", protocol: PROTOCOL, local: true,
       os: os.release(), arch: process.arch, commands: this.commands(), active: !!(w && !w.isDestroyed() && w.isFocused()), fullscreen: !!(w && !w.isDestroyed() && w.isFullScreen()), inset: 0 };
   }
   async call(cmd, a) {
@@ -100,8 +100,18 @@ class Bridge {
         n.show();
         return { id: id };
       }
-      case "clipboard.read": return { text: await clipboard.readText() };
-      case "clipboard.write": if (typeof a.text !== "string") throw BridgeError.args("clipboard.write { text }"); await clipboard.writeText(a.text); return { chars: a.text.length };
+      case "clipboard.read": return {text:clipboard.readText(), ...(a.formatted ? {html:clipboard.readHTML()} : {})};
+      case "clipboard.write": {
+        if (typeof a.text !== "string") throw BridgeError.args("clipboard.write { text }");
+        const formats = {text:a.text};
+        if (typeof a.html === "string") formats.html = a.html;
+        if (typeof a.image === "string" && a.image.startsWith("data:image/")) {
+          const image = nativeImage.createFromDataURL(a.image);
+          if (!image.isEmpty()) formats.image = image;
+        }
+        clipboard.write(formats);
+        return {chars:a.text.length, html:typeof formats.html === "string"};
+      }
       case "openExternal": {
         let u;
         try { u = new URL(String(a.url || "")); } catch (e) { u = null; }

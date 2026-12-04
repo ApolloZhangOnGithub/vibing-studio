@@ -13,7 +13,7 @@
 
 - 写入任何文件时都要保护用户身份，包括 LICENSE、源码、文档、示例和验证记录。署名使用项目或贡献者的统称，路径使用相对路径，示例使用虚构值。提交前检查新增内容中的姓名、用户名、邮箱、个人账号、设备标识和本机绝对路径。
 - 不删文件：要挪走的用 `mv`（废纸篓或备份目录）。
-- 不自己退出、重启 Vibing Studio。原生部分的新版只放进待更新：`BUILD=<比装着的大> tools/stage-app.sh`，用户点「重启以更新」时才换。
+- 不自己退出、重启 Vibing Studio。原生部分的新版只放进待更新：`tools/stage-app.sh`，用户点「重启以更新」时才换。
 - 测试不写 `studio.json`、不往用户正在用的会话里送键、不 attach 用户的会话。
 - 不打开、不点名用户具体的会话内容；修问题按通用的做法修。
 
@@ -25,8 +25,10 @@
 
 ## 发布
 
-- 界面：`tools/deploy.sh`（语法检查、冒烟测试、版本号 +1、装成 App 的本地界面、从 `web/` 上线网站）。改了用户看得到的东西，在 `ui/studio/changelog.js` 最前面加一条。
+- 界面：`tools/deploy.sh`（语法检查、冒烟测试、更新构建号、装成 App 的本地界面、从 `web/` 上线网站）。改了用户看得到的东西，在 `ui/studio/changelog.js` 最前面加一条。
 - 网页端在 `web/`（Worker、中转、登录页；界面就是 `ui/`）。**`teyvat-mac-simulator` 已经开源，Vibing Studio 的代码一行都不要放进去，也不要从那里部署。**
 - 原生（macOS）：见上面「待更新」。iPhone / iPad：`ios/build.sh`。
+- 本地界面更新走 `tools/install-ui.sh`，发布走 `tools/deploy.sh`。开发更新入口自动分配 Dev 号，更新说明以 `{ pending: true, items: … }` 和 `## Unreleased` 起草，由管线填入版本和日期。
+- 开发版标记为 X.Y.Z Dev N，在目标版本内递增。正式发布 X.Y.Z 成功后，开发转入下一个补丁版本的 Dev 1。跨版本时通过 `NEXT_DEV_VERSION` 指定下一开发线。
 - 每次发布维护两份按版本对应的日志。先回看上次发布以来的工作会话、实际操作和验证结果。开发日志写入 docs/CHANGELOG.dev.md，记录实现原因、涉及模块、实测证据和验证缺口。公开说明写入 ui/studio/changelog.js，使用中英文，从用户视角说明哪里变了、如何使用、哪些问题得到修复。
 - 发版前实际运行并核对本次修改的功能。涉及 RDP 时才运行对应的 RDP 用例。验证普通界面时使用应用内容快照，避免调用系统录屏或截取桌面。发版脚本自己收拾旧的安装包、旧的构建（`tools/prune-releases.sh`）。

@@ -72,6 +72,11 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownl
     window.onDiagramMagnify = { [weak self] delta, point in
       self?.emit("diagram-magnify", ["delta": delta, "x": point.x, "y": point.y])
     }
+    window.onImagePan = { [weak self] event, point in
+      self?.emit("image-pan", ["dx": -event.scrollingDeltaX, "dy": -event.scrollingDeltaY,
+                               "began": event.phase.contains(.began), "momentum": !event.momentumPhase.isEmpty,
+                               "x": point.x, "y": point.y])
+    }
     webView.allowsMagnification = false
     webView.isInspectable = Config.debug
     // 启动时的底色：页面上次记下的（见 bootLook）。WKWebView 不画它自己的白底：页面画出来之前露出来的就是窗口的底色——一开窗就是 App 的深 / 浅色，不闪白
@@ -85,7 +90,6 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownl
     window.tabbingMode = .disallowed
     window.collectionBehavior.insert(.fullScreenPrimary)
     window.minSize = NSSize(width: 720, height: 480)
-    if Config.terminal { window.contentResizeIncrements = NSSize(width: columnStep, height: rowStep) }
     window.backgroundColor = look.bg
     if let ap = look.appearance { window.appearance = ap } // 页面定死了深 / 浅（不跟系统）：红黄绿、标题栏一开始就对
     window.isReleasedWhenClosed = false
@@ -99,6 +103,9 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownl
     window.setFrameAutosaveName(frameName) // 记住大小、位置（下次开还在那）
     // Paimon Terminal：拖进来的文件交给页面（贴路径），窗口到前面好接着打字
     if Config.terminal {
+      webView.onFileHover = { [weak self] point in
+        self?.emit("drop.hover", point.map { ["x": $0.x, "y": $0.y] } ?? [:])
+      }
       webView.onFiles = { [weak self] paths, at in
         MainActor.assumeIsolated {
           guard let self else { return }
@@ -252,30 +259,23 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownl
   // ---- 窗口 ----
   private var rowStep: CGFloat = 14
   private var columnStep: CGFloat = 7
+  private var lastGridChange: TimeInterval?
+  private var lastResizeSize: NSSize?
   private var fixedWidth: CGFloat = 0
   private var fixedHeight: CGFloat = 0
 
   func setRowGrid(row: CGFloat, chrome: CGFloat, viewport: CGFloat, column: CGFloat?, chromeWidth: CGFloat?) {
     let scale = webView.pageZoom
-    guard Config.terminal, row > 0 else { return }
+    // Layout reports describe the grid for the next drag. Resizing the window
+    // here feeds intermediate sidebar and composer measurements back to WebKit.
+    guard Config.terminal, row > 0, !window.inLiveResize,
+          abs(webView.bounds.height - viewport * scale) < 2 else { return }
     rowStep = row * scale
-    if !window.inLiveResize, let column, column > 0, let chromeWidth, chromeWidth >= 0 {
+    fixedHeight = window.frame.height - webView.bounds.height + chrome * scale
+    if let column, column > 0, let chromeWidth, chromeWidth >= 0 {
       columnStep = column * scale
       fixedWidth = window.frame.width - webView.bounds.width + chromeWidth * scale
     }
-    window.contentResizeIncrements = NSSize(width: columnStep, height: rowStep)
-    fixedHeight = window.frame.height - webView.bounds.height + chrome * scale
-    guard rowStep > 0, !window.inLiveResize, !isFullScreen,
-          abs(webView.bounds.height - viewport * scale) < 2 else { return }
-    var frame = window.frame
-    let height = snappedHeight(frame.height)
-    let width = snappedWidth(frame.width)
-    guard abs(height - frame.height) >= 1 || abs(width - frame.width) >= 1,
-          window.screen?.visibleFrame.height ?? height >= height else { return }
-    frame.origin.y += frame.height - height
-    frame.size.width = width
-    frame.size.height = height
-    window.setFrame(frame, display: true)
   }
 
   private func snappedWidth(_ width: CGFloat) -> CGFloat {
@@ -292,12 +292,31 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownl
 
   func windowWillResize(_ sender: NSWindow, to proposed: NSSize) -> NSSize {
     guard Config.terminal, !isFullScreen else { return proposed }
-    return NSSize(width: snappedWidth(proposed.width), height: snappedHeight(proposed.height))
+    let current = sender.frame.size
+    let snapped = NSSize(width: proposed.width == current.width ? current.width : snappedWidth(proposed.width),
+                  height: proposed.height == current.height ? current.height : snappedHeight(proposed.height))
+    if sender.inLiveResize, let previous = lastResizeSize, previous != snapped {
+      let now = ProcessInfo.processInfo.systemUptime
+      // Mark the first detent or a deliberate step after a pause. Each crossed
+      // grid line extends the quiet interval during a continuous drag.
+      if lastGridChange.map({ now - $0 >= 0.18 }) ?? true {
+        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+      }
+      lastGridChange = now
+      lastResizeSize = snapped
+    }
+    return snapped
   }
 
   func windowDidBecomeKey(_ notification: Notification) { emitActive(); menus.reapply() } // 菜单栏跟着前面那个窗口
-  func windowWillClose(_ notification: Notification) { bridge.local?.dockTerminals(); bridge.rdp?.closeAll(); if winId > 1 { (NSApp.delegate as? AppDelegate)?.closed(self) } } // 关窗口：这个窗口里的远程桌面都断开
-  func windowDidResignKey(_ notification: Notification) { emitActive() }
+  func windowWillClose(_ notification: Notification) { menus.closeChecklist(); bridge.local?.dockTerminals(); bridge.rdp?.closeAll(); if winId > 1 { (NSApp.delegate as? AppDelegate)?.closed(self) } } // 关窗口：这个窗口里的远程桌面都断开
+  func windowDidResignKey(_ notification: Notification) { menus.closeChecklist(); emitActive() }
+  func windowWillStartLiveResize(_ notification: Notification) {
+    menus.closeChecklist()
+    lastResizeSize = window.frame.size
+    lastGridChange = nil
+  }
+  func windowDidEndLiveResize(_ notification: Notification) { lastResizeSize = nil }
   func windowDidEnterFullScreen(_ notification: Notification) { emit("fullscreen", ["on": true, "inset": 0]) }
   func windowDidExitFullScreen(_ notification: Notification) { emit("fullscreen", ["on": false, "inset": buttonsInset]) }
   // 点红色按钮：窗口收起来但页面不关（agent 还在跑）；点 Dock 图标再出来

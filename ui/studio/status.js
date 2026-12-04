@@ -95,7 +95,12 @@
       return mine.list;
     });
   }
+  var loading;
   function load() {
+    if (!loading) loading = readStatus().finally(function () { loading = null; });
+    return loading;
+  }
+  function readStatus() {
     var since = Date.now() - KEEP;
     return Promise.all([loadLocal(), L.hours(since - DAY), loadServer()]).then(function (res) {
       var calls = res[0].slice(), hours = res[1], sv = res[2];
@@ -155,11 +160,16 @@
   // 现在（最近 15 分钟）：正常 · 性能下降 · 故障；从来没有记录的：无记录
   function current(list, has) {
     if (!has) return { k: "none", text: t("无记录", "No data") };
-    var since = Date.now() - NOW_WIN, rc = list.filter(function (r) { return r.at >= since; });
-    if (!rc.length) return { k: "up", text: t("正常", "Operational") };
-    var c = ZERO(); rc.forEach(function (r) { addCall(c, r); });
-    if (rc[0].cls === "fail" || c.fail / c.n >= 0.25) return { k: "major", text: t("故障", "Outage") };
-    if (c.fail || c.limit || c.auth || c.drop || c.slow / c.n >= 0.3) return { k: "partial", text: t("性能下降", "Degraded Performance") };
+    const since = Date.now() - NOW_WIN, latest = new Map();
+    for (const call of list) {
+      if (call.at < since) break;
+      const key = JSON.stringify([call.op, call.info?.dev || ""]);
+      if (!latest.has(key)) latest.set(key, call.cls);
+    }
+    if (!latest.size) return { k: "none", text: t("暂无近期记录", "No recent data") };
+    const states = Array.from(latest.values());
+    if (states.includes("fail")) return { k: "major", text: t("故障", "Outage") };
+    if (states.some(state => state !== "ok")) return { k: "partial", text: t("性能下降", "Degraded Performance") };
     return { k: "up", text: t("正常", "Operational") };
   }
   // 事件：同一个服务里不正常的调用，前后隔不到 5 分钟的连成一段；有失败、或者不正常的有两次以上才算。
@@ -212,6 +222,39 @@
     return s + t("。", ".");
   }
 
+  const rank = {none: 0, up: 1, partial: 2, major: 3};
+  function serviceHealth(data, first) {
+    const cur = {};
+    let worst = "none";
+    for (const service of L.services) {
+      const state = current(data.calls.filter(call => call.svc === service.id), !!first[service.id]);
+      cur[service.id] = state;
+      if (rank[state.k] > rank[worst]) worst = state.k;
+    }
+    return {cur, worst};
+  }
+  function levelText(level) {
+    return {none:t("暂无近期服务记录", "No recent service data"), up:t("所有服务运行正常", "All Systems Operational"), partial:t("部分服务性能下降", "Degraded Performance"), major:t("部分服务异常", "Partial System Outage")}[level];
+  }
+  let tabLevel = "none", tabTimer, checkingTab;
+  function setTabLevel(level) {
+    tabLevel = level;
+    for (const dot of document.querySelectorAll(".tab-service-dot")) {
+      dot.dataset.level = level;
+      dot.setAttribute("aria-label", levelText(level));
+    }
+  }
+  function refreshTab() {
+    if (!document.querySelector(".tab-service-dot") || checkingTab) return;
+    checkingTab = load().then(d => setTabLevel(serviceHealth(d, firstSeen(d)).worst))
+      .catch(() => setTabLevel("none")).finally(() => { checkingTab = null; });
+  }
+  L.onRec(() => {
+    if (tabTimer || !document.querySelector(".tab-service-dot")) return;
+    tabTimer = setTimeout(() => { tabTimer = 0; refreshTab(); }, 300);
+  });
+  setInterval(refreshTab, 60000);
+
   // ======== 画 ========
   function render(host, P, arg, V) {
     if (!V.ss) {
@@ -254,9 +297,9 @@
     if (!d || !root) return;
     var g = grid(ss.range), first = firstSeen(d);
     var svcs = L.services.filter(function (s) { return CORE.indexOf(s.id) >= 0 || first[s.id]; });
-    var cur = {}, worst = "up";
-    svcs.forEach(function (s) { var c = current(d.calls.filter(function (r) { return r.svc === s.id; }), !!first[s.id]); cur[s.id] = c; if (c.k === "major") worst = "major"; else if (c.k === "partial" && worst !== "major") worst = "partial"; });
-    var banner = { up: t("所有服务运行正常", "All Systems Operational"), partial: t("部分服务性能下降", "Degraded Performance"), major: t("部分服务异常", "Partial System Outage") }[worst];
+    const {cur, worst} = serviceHealth(d, first);
+    setTabLevel(worst);
+    var banner = levelText(worst);
     var h = '<div class="svs-head"><h1>' + esc(t("服务状态", "Service Status")) + "</h1></div>" +
       '<div class="svs-banner svs-' + worst + '"><b>' + esc(banner) + "</b><span>" + esc(t("更新于 ", "Updated ") + hm(d.at)) + "</span></div>" +
       '<div class="svs-range">' + esc(ss.range === "24h" ? t("过去 24 小时的可用率。", "Uptime over the past 24 hours. ") : t("过去 30 天的可用率。", "Uptime over the past 30 days. ")) +
@@ -302,7 +345,7 @@
     var ss = V.ss, k = "inc:" + x.svc + ":" + x.start, open = !!ss.open[k];
     var span = x.end - x.start, tm = span >= 60e3 ? hm(x.start) + " – " + hm(x.end) + " · " + dur(span) : hm(x.start, true);
     if (!sameDay(x.start, x.end)) tm = md(x.start) + " " + tm;
-    return '<div class="svs-inc' + (open ? " open" : "") + '"><button type="button" class="svs-incT svs-' + x.sev + '" data-open="' + esc(k) + '">' + esc(incTitle(x)) + "</button>" +
+    return '<div class="svs-inc' + (open ? " open" : "") + '"><button type="button" class="svs-incT svs-' + x.sev + '" aria-expanded="' + open + '" data-open="' + esc(k) + '">' + esc(incTitle(x)) + "</button>" +
       '<p class="svs-incB"><b>' + esc(x.live ? t("进行中", "Ongoing") : t("已恢复", "Resolved")) + "</b> - " + esc(incText(x)) + "</p>" +
       '<p class="svs-incD">' + esc(tm + " · " + t(x.list.length + " 次调用", x.list.length + (x.list.length === 1 ? " call" : " calls"))) + "</p>" +
       (open ? '<div class="svs-incL">' + rowsHtml(x.list.slice().reverse().slice(0, 100), V, k) + "</div>" : "") + "</div>";
@@ -311,7 +354,7 @@
     var ss = V.ss;
     return list.map(function (r) {
       var k = pre + ":" + r.svc + ":" + r.at + ":" + r.op, open = !!ss.open[k];
-      return '<div class="svs-call' + (open ? " open" : "") + '"><button type="button" class="svs-row svs-' + sevOfCls(r.cls) + '" data-open="' + esc(k) + '"><span>' + esc(when(r.at)) + "</span><span>" + esc(svcName(r.svc)) + "</span><span>" + esc(opName(r)) + (r.n ? '<span class="svs-dim"> · ' + esc(t(r.n + " 条", r.n + (r.n === 1 ? " item" : " items"))) + "</span>" : "") + "</span><span>" + esc(dur(r.ms)) + '</span><span class="svs-res">' + esc(result(r)) + "</span></button>" +
+      return '<div class="svs-call' + (open ? " open" : "") + '"><button type="button" class="svs-row svs-' + sevOfCls(r.cls) + '" aria-expanded="' + open + '" data-open="' + esc(k) + '"><span>' + esc(when(r.at)) + "</span><span>" + esc(svcName(r.svc)) + "</span><span>" + esc(opName(r)) + (r.n ? '<span class="svs-dim"> · ' + esc(t(r.n + " 条", r.n + (r.n === 1 ? " item" : " items"))) + "</span>" : "") + "</span><span>" + esc(dur(r.ms)) + '</span><span class="svs-res">' + esc(result(r)) + "</span></button>" +
         (open ? detail(r) : "") + "</div>";
     }).join("");
   }
@@ -386,6 +429,7 @@
   }
 
   S.pages.status = {
+    tabDot: () => '<b class="tab-finished-dot tab-service-dot" data-level="' + tabLevel + '" aria-label="' + esc(levelText(tabLevel)) + '"></b>',
     title: function () { return t("服务状态", "Service Status"); },
     address: function () { return "status.local.paimon"; },
     icon: function () { return TAB_ICON; },

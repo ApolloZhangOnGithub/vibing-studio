@@ -5,4 +5,4 @@ set -e
 cd "$(dirname "$0")/../app"
 U="$HOME/Library/Application Support/Vibing Studio/update"
 mkdir -p "$U"
-MODE=terminal APP_DIR="$U" ./build.sh "$@"
+MODE=terminal APP_DIR="$U" exec python3 ../tools/version.py dev --native --run ./build.sh "$@"

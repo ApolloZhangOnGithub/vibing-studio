@@ -67,13 +67,33 @@
   });
 
   // ---- Markdown → HTML（回答用）：代码块（按语言高亮）、标题、列表、引用、表格、分隔线；行内的代码、粗体、斜体、删除线、链接 ----
-  function inline(s) {
+  function inline(s, options) {
     var codes = [];
     s = esc(s).replace(/`([^`]+)`/g, function (m, c) { codes.push(c); return "\u0000" + (codes.length - 1) + "\u0000"; });
-    s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
-      .replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" target="_blank" rel="noopener">$2</a>')
+    const links = [];
+    const unescape = text => text.replace(/&amp;|&quot;|&lt;|&gt;/g, entity => ({"&amp;":"&","&quot;":'"',"&lt;":"<","&gt;":">"})[entity]);
+    function anchor(label, target, embed, title) {
+      const href = unescape(target);
+      const url = /^https?:\/\//i.test(href) ? href : window.STUDIO?.replyImageHref(href, options?.cwd || "/");
+      if (!url) return label;
+      if (embed && options?.mode === "hidden") return "";
+      if (embed && options?.mode === "agent") {
+        const key = TSU_IMG.replyKey(url);
+        const captionText = text => unescape(text.replace(/\u0000(\d+)\u0000/g, (_, i) => codes[+i] || ""));
+        const caption = TSU_MD.replyImageCaption(captionText(title || ""), captionText(label), url);
+        links.push(TSU_MD.replyImageHtml(key, ++options.imageNumber, true, options.imageShow) + (caption ? " " + esc(caption) : ""));
+        return "\u0001" + (links.length - 1) + "\u0001";
+      }
+      const glyph = window.TSU_MD?.linkIcon(url);
+      links.push('<a href="' + esc(url) + '" target="_blank" rel="noopener">' + (glyph || "") + '<u class="st-link-label">' + (label || (embed ? "Image" : target)) + '</u>' + '</a>');
+      return "\u0001" + (links.length - 1) + "\u0001";
+    }
+    s = s.replace(/(!?)\[([^\]]*)\]\((?:&lt;([^\n]*?)&gt;|((?:[^()\n]|\([^()\n]*\))+?))(?:[ \t]+(?:&quot;([^\n]*?)&quot;|'([^'\n]*)'|\(([^()\n]*)\)))?\)/g,
+      (_, bang, label, angle, path, quoted, single, parenthesized) => anchor(label, angle || path || "", !!bang, quoted || single || parenthesized))
+      .replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, (_, lead, url) => lead + anchor(url, url))
       .replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>").replace(/__([^_]+)__/g, "<b>$1</b>")
       .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, "$1<i>$2</i>").replace(/~~([^~]+)~~/g, "<s>$1</s>");
+    s = s.replace(/\u0001(\d+)\u0001/g, (_, i) => links[+i] || "");
     return s.replace(/\u0000(\d+)\u0000/g, function (m, i) { return "<code>" + codes[+i] + "</code>"; });
   }
   function codeHtml(text, lang) {
@@ -82,9 +102,10 @@
     var st = "";
     return text.split("\n").map(function (l) { var r = H.line(l, st, L); st = r[1]; return r[0]; }).join("\n");
   }
-  function md(src) {
+  function md(src, options) {
+    const format = text => inline(text, options);
     var lines = String(src || "").replace(/\r/g, "").split("\n"), out = [], i = 0, para = [];
-    var flush = function () { if (para.length) { out.push("<p>" + para.map(inline).join("<br>") + "</p>"); para = []; } };
+    var flush = function () { if (para.length) { out.push("<p>" + para.map(format).join("<br>") + "</p>"); para = []; } };
     while (i < lines.length) {
       var l = lines[i], m;
       if ((m = /^\s*(```|~~~)\s*([\w+-]*)/.exec(l))) {
@@ -96,28 +117,28 @@
         out.push('<div class="gv-codebox"><button class="gv-copy" title="复制">' + ICON.copy + '</button><pre class="gv-code"' + (lang ? ' data-lang="' + esc(lang) + '"' : "") + "><code>" + codeHtml(buf.join("\n"), lang) + "</code></pre></div>");
         continue;
       }
-      if ((m = /^(#{1,6})\s+(.*)$/.exec(l))) { flush(); out.push("<h" + m[1].length + ">" + inline(m[2]) + "</h" + m[1].length + ">"); i++; continue; }
+      if ((m = /^(#{1,6})\s+(.*)$/.exec(l))) { flush(); out.push("<h" + m[1].length + ">" + format(m[2]) + "</h" + m[1].length + ">"); i++; continue; }
       if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(l)) { flush(); out.push("<hr>"); i++; continue; }
-      if (/^\s*>/.test(l)) { flush(); var q = []; while (i < lines.length && /^\s*>/.test(lines[i])) q.push(lines[i++].replace(/^\s*>\s?/, "")); out.push("<blockquote>" + md(q.join("\n")) + "</blockquote>"); continue; }
+      if (/^\s*>/.test(l)) { flush(); var q = []; while (i < lines.length && /^\s*>/.test(lines[i])) q.push(lines[i++].replace(/^\s*>\s?/, "")); out.push("<blockquote>" + md(q.join("\n"),options) + "</blockquote>"); continue; }
       if (/^\s*\|.*\|\s*$/.test(l) && i + 1 < lines.length && /^\s*\|?\s*:?-{2,}/.test(lines[i + 1])) {
         flush();
         var cells = function (r) { return r.trim().replace(/^\||\|$/g, "").split("|").map(function (c) { return c.trim(); }); };
         var head = cells(l), rows = [];
         i += 2;
         while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) rows.push(cells(lines[i++]));
-        out.push("<table><thead><tr>" + head.map(function (c) { return "<th>" + inline(c) + "</th>"; }).join("") + "</tr></thead><tbody>" +
-          rows.map(function (r) { return "<tr>" + r.map(function (c) { return "<td>" + inline(c) + "</td>"; }).join("") + "</tr>"; }).join("") + "</tbody></table>");
+        out.push("<table><thead><tr>" + head.map(function (c) { return "<th>" + format(c) + "</th>"; }).join("") + "</tr></thead><tbody>" +
+          rows.map(function (r) { return "<tr>" + r.map(function (c) { return "<td>" + format(c) + "</td>"; }).join("") + "</tr>"; }).join("") + "</tbody></table>");
         continue;
       }
       if ((m = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/.exec(l))) {
         flush();
         var ordered = /\d/.test(m[2]), items = [], ind = m[1].length;
         while (i < lines.length && (m = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/.exec(lines[i])) && m[1].length >= ind) {
-          if (m[1].length > ind && items.length) { var sub = []; while (i < lines.length && /^(\s*)([-*+]|\d+[.)])\s+/.test(lines[i]) && /^\s*/.exec(lines[i])[0].length > ind) sub.push(lines[i++].slice(ind + 2)); items[items.length - 1] += md(sub.join("\n")); continue; }
+          if (m[1].length > ind && items.length) { var sub = []; while (i < lines.length && /^(\s*)([-*+]|\d+[.)])\s+/.test(lines[i]) && /^\s*/.exec(lines[i])[0].length > ind) sub.push(lines[i++].slice(ind + 2)); items[items.length - 1] += md(sub.join("\n"),options); continue; }
           var t = m[3], task = /^\[( |x|X)\]\s+(.*)$/.exec(t);
-          items.push(task ? '<span class="gv-task' + (task[1] !== " " ? " done" : "") + '"></span>' + inline(task[2]) : inline(t));
+          items.push(task ? '<span class="gv-task' + (task[1] !== " " ? " done" : "") + '"></span>' + format(task[2]) : format(t));
           i++;
-          while (i < lines.length && /^\s{2,}\S/.test(lines[i]) && !/^(\s*)([-*+]|\d+[.)])\s+/.test(lines[i])) items[items.length - 1] += "<br>" + inline(lines[i++].trim());
+          while (i < lines.length && /^\s{2,}\S/.test(lines[i]) && !/^(\s*)([-*+]|\d+[.)])\s+/.test(lines[i])) items[items.length - 1] += "<br>" + format(lines[i++].trim());
         }
         out.push((ordered ? "<ol>" : "<ul>") + items.map(function (x) { return "<li>" + x + "</li>"; }).join("") + (ordered ? "</ol>" : "</ul>"));
         continue;
@@ -142,7 +163,7 @@
     if (a.collaboration) return [n === "Agent" ? "Spawn" : n === "followup_task" ? "Follow up" : n === "send_message" ? "Send message" : n, a.target].filter(Boolean).join(" ");
     if (n === "Bash") return a.description ? clip(a.description, 90) : "运行 " + clip(a.command, 70);
     if (n === "Code" && a.language === "javascript") return scriptTitle(a, false);
-    if (n === "Read") return "读取 " + base(a.file_path);
+    if (n === "Read") return "读取 " + (base(a.file_path) || a.imageLabel || "");
     if (n === "Edit" || n === "MultiEdit") return "编辑 " + base(a.file_path);
     if (n === "Write") return "写入 " + base(a.file_path);
     if (n === "Glob") return "查找文件 " + clip(a.pattern, 60);
@@ -169,6 +190,10 @@
     return n;
   }
   function titleHtml(p, sourceVisible) {
+    if (p.name === "mcp__cua_repl__js" || p.name === "mcp__cua_repl__js_reset") {
+      const caption = window.TSU_TERM.mcpActionTitle(p) || (p.name.endsWith("_reset") ? "Reset session" : "");
+      return "<strong>Computer</strong>" + (caption ? ' <span class="gv-computer-title">' + esc(caption) + "</span>" : "");
+    }
     if (p.name === "Code" && p.input?.language === "javascript") {
       return sourceVisible ? "JavaScript" : scriptTitle(p.input, true);
     }
@@ -263,6 +288,7 @@
       else if (lines.length) out += '<pre class="gv-out' + (isErr(p) ? " err" : "") + '">' + esc(lines.slice(0, n).join("\n")) + "</pre>" + more(lines.length);
       return out;
     }
+    if (p.name === "Read" && p.img) return '<span class="st-imgref" data-img="' + TSU_IMG.key(p.img) + '">' + esc(p.summary || "Viewed image") + '</span>';
     if (p.diff) { var dn = lvl === "peek" ? 12 : lvl === "card" ? 60 : 2000; return '<div class="gv-ch">' + esc(p.summary || "") + '</div><div class="gv-diff">' + diffHtml(p.diff.slice(0, dn)) + "</div>" + (p.diff.length > dn ? (k && lvl !== "peek" ? '<button type="button" class="gv-more gv-morebtn" data-more="' + esc(k) + '">… 另外 ' + (p.diff.length - dn) + " 行改动</button>" : '<div class="gv-more">… 另外 ' + (p.diff.length - dn) + " 行改动</div>") : lvl === "all" && k && p.diff.length > 60 ? '<button type="button" class="gv-more gv-morebtn" data-more="' + esc(k) + '">' + (EN() ? "Show less" : "收起") + "</button>" : ""); }
     if (short && p.spawnChildren && p.spawnBrief) return '<div class="gv-md">' + esc(p.spawnBrief) + '</div>' +
       p.spawnChildren.map(child => '<div class="gv-step">' + esc(child.title) + (child.error || child.status === "failed" ? ' · Failed' : child.status === "running" ? ' · Running…' : '') + '</div>').join("");
@@ -277,7 +303,7 @@
       return '<div class="gv-md">' + md(result.slice(0, n).join("\n")) + "</div>" + more(result.length);
     }
     if (p.name === "web_search" && p.results) return '<div class="gv-ch">' + esc(p.summary || "搜索结果") + "</div>" + p.results.slice(0, short ? 3 : 100).map(function (x) { return '<div class="gv-res"><a href="' + esc(x.url) + '" target="_blank" rel="noopener">' + esc(x.title) + '</a><span class="gv-dim">' + esc(x.url) + "</span></div>"; }).join("") + (short && p.results.length > 3 ? '<div class="gv-more">… 另外 ' + (p.results.length - 3) + " 条结果</div>" : "");
-    var headL = p.summary || (isErr(p) ? p.error : "");
+    var headL = window.TSU_TERM.toolResultSummary(p, rtx?.agent?.id) || (isErr(p) ? p.error : "");
     if (headL) out += '<div class="gv-ch' + (isErr(p) ? " err" : "") + '">' + esc(headL) + "</div>";
     if (lines.length) out += '<pre class="gv-out">' + esc(lines.slice(0, n).join("\n")) + "</pre>" + more(lines.length);
     else if (!headL && !short) out += '<pre class="gv-out">' + esc(JSON.stringify(a, null, 2)) + "</pre>";
@@ -296,6 +322,7 @@
     // 对话的详细程度（同 Claude App 对话记录的「普通 / 思考 / 详细」；用户 2026-10-28）：简洁——每一问只露出最后的回答，中间的话、工具调用收成一行；
     //   标准——现在这样，一段话一组工具交替着；最详细——所有的都展开。默认标准（设置 › 对话、对话 ··· 里改）
     var detailMode = function () { var d = window.STUDIO && STUDIO.get ? STUDIO.get("guiDetail") : ""; return d === "brief" || d === "full" ? d : "standard"; };
+    const replyMd = text => md(text, {imageNumber:0,imageShow:cfg.imageShow,mode:TSU_MD.replyImageMode(vm("images")), cwd:rt.info?.cwd || rt.session()?.cwd || rt.cwd?.() || "/"});
     V.title = function () { return agent.name; }; // 在跑不在名字后面挂 ✳：标签页图标那一格换成转圈（V.working，见 drawTabs）
     // 同名的 Claude Code 会话：标签页、窗口标题上名字后面淡淡地带短 id（同终端界面，见 live.js titleInto）
     V.titleTag = function () { return /^cc:/.test(agentId) && window.TSU_CLAUDE && TSU_CLAUDE.dupTag ? TSU_CLAUDE.dupTag(agentId.slice(3), agent.name) : ""; };
@@ -388,15 +415,31 @@
         for (var j = ti - 1; j >= 0 && !prev; j--) prev = TT.turnTime(ts0[j]);
         if (t0 && (!prev || TT.dayKey(prev) !== TT.dayKey(t0))) h = '<div class="gv-day">' + esc(TT.dayLabel(t0)) + "</div>";
       }
+      if (out0 && TT.turnHasError(t) && TT.allowsMessage(P,TT.errorKind(agentId,t)) && vm("sysErrors") !== "hidden") out0 += TT.ignoreAction(agentId,t);
       return h + out0;
     }
     // 时间戳：一块的右上角（你的话：气泡左边）一个小的灰时间，悬停看完整的日期时间；隐藏时什么都不加
     function tsEl(t) { var TT = window.TSU_TERM; if (!t || !TT || !TT.tsFmt || (vm("timestamps") || "hide") === "hide") return ""; var f = TT.tsFmt(t); return '<time class="gv-ts" title="' + esc(f.full) + '">' + esc(f.hm) + "</time>"; }
     function tsw(t, html) { var e = html ? tsEl(t) : ""; return e ? '<div class="gv-tsb">' + e + html + "</div>" : html; }
+    function promptImages(prompt) {
+          var inl = ((A && A.cfg && A.cfg.imageShow) || "hover") === "inline";
+          return prompt.images && prompt.images.length ? (inl ? '<div class="gv-imgs">' + prompt.images.map(function (im) { return '<img src="' + TSU_IMG.of(im) + '" alt="">'; }).join("") + "</div>" : '<div class="gv-imgrefs">' + prompt.images.map(function (im, i) { return TSU_IMG.refHtml(TSU_IMG.key(im),im.no || i+1,false); }).join(" ") + "</div>") : "";
+    }
     function turnHtml0(t, ti) {
       var h = "";
+      if (TT().questionsOnly(P) && !P.savedKinds.length)
+        return (t.parts || []).map((part,i) => part.questions ? TT().questionHtml(part,i,agentId,true) : "").join("");
+      if (P.savedKinds.length) return TT().selectedMessageRows(P,t,ti).map(rec => {
+        if (rec.question) return TT().questionHtml(rec.question,rec.index,agentId,true);
+        const reply = rec.src.role === "assistant";
+        const key = rec.src.message || "ask";
+        if (!TT().allowsMessage(P,reply && key.startsWith("reply-") && t.parts?.[Number(key.slice(6))]?.questions ? "question" : reply ? "reply" : "user")) return "";
+        const prompt = key === "ask" ? t : t.leadingPrompts?.[Number(key.slice(7))];
+        return '<div class="' + (reply ? "gv-ai" : "gv-user") + '" data-message="' + esc(key) + '"><div class="' + (reply ? "gv-md" : "gv-bubble") + '">' + (reply ? replyMd(rec.text) : (prompt ? promptImages(prompt) : "") + esc(prompt?.ask ?? rec.text)) + '</div></div>';
+      }).join("");
       const textFilter = locatedSpawn && t.parts?.includes(locatedSpawn) ? null : P.textFilter;
       // 连接器那边压缩了上下文（Claude Code、Codex）：一条分隔线，点开是它写的摘要——不是用户的气泡
+      if (P.messageKinds && TT().systemRecord(t) && !TT().allowsMessage(P,t.err ? TT().errorKind(agentId,t) : "system")) return "";
       if (textFilter && ((t.compact && textFilter !== "body") || t.recap !== undefined || t.cmd !== undefined || t.bash !== undefined || t.system || (t.note && t.ask === undefined))) return "";
       if (t.compact) { // 压缩了上下文：一条分隔线（点开是摘要）；中英文照界面语言
         var ck = ti + ":c", co = !!open[ck], en1 = !!(window.TSU_I18N && TSU_I18N.lang && TSU_I18N.lang() === "en"), kt = t.compact.pre ? esc(String(Math.round(t.compact.pre / 1000))) + "k tokens" : "", kp = t.compact.post ? esc(String(Math.round(t.compact.post / 100) / 10)) + "k" : "";
@@ -424,49 +467,47 @@
       }
       var prompts = t.leadingPrompts || [];
       if (!t.promptMoved) prompts = prompts.concat(t);
-      for (var prompt of prompts) {
+      for (const [index, prompt] of prompts.entries()) {
         var ask = String(prompt.ask || "");
-        if ((P.textFilter || on("prompts")) && (ask.trim() || (prompt.images && prompt.images.length))) {
+        if (TT().allowsMessage(P,"user") && (P.textFilter || on("prompts")) && (ask.trim() || (prompt.images && prompt.images.length))) {
           // 图片：悬停预览（默认，[Image #N] 指着看、点了放大）/ 直接显示（缩略图）——设置 › 对话 › 图片
-          var inl = ((A && A.cfg && A.cfg.imageShow) || "hover") === "inline";
-          var imh = prompt.images && prompt.images.length ? (inl ? '<div class="gv-imgs">' + prompt.images.map(function (im) { return '<img src="' + TSU_IMG.of(im) + '" alt="">'; }).join("") + "</div>" : '<div class="gv-imgrefs">' + prompt.images.map(function (im, i) { return '<span class="st-imgref" data-img="' + TSU_IMG.key(im) + '" data-name="Image #' + (im && im.no ? im.no : i + 1) + '">[Image #' + (im && im.no ? im.no : i + 1) + "]</span>"; }).join(" ") + "</div>") : "";
-          h += '<div class="gv-user">' + tsEl(prompt.submittedAt || prompt.at) + '<div class="gv-bubble' + (prompt.pendingDelivery ? ' vs-queue-row' : '') + '">' + (prompt.pendingDelivery ? TT().queueIcon() : "") + imh + esc(ask).replace(/\n/g, "<br>") + "</div></div>";
+          var imh = promptImages(prompt);
+          h += '<div class="gv-user" data-message="' + (prompt === t ? "ask" : "prompt-" + index) + '">' + tsEl(prompt.submittedAt || prompt.at) + '<div class="gv-bubble' + (prompt.pendingDelivery ? ' vs-queue-row' : '') + '">' + (prompt.pendingDelivery ? TT().queueIcon() : "") + imh + esc(ask).replace(/\n/g, "<br>") + "</div></div>";
         }
       }
       const interrupted = TT().isInterruptedTurn(t);
-      const genericStop = t.error === "Interrupted by user" || t.error === "Interrupted · Codex";
+
       function turnStop() {
-        if (!interrupted || vm("sysErrors") === "hidden" || genericStop) return "";
+        if (P.messageKinds || !h || !TT().turnInterruption(t)) return "";
         const label = t.error;
         return tsw(t.stats?.at || t.last, '<div class="gv-note">' + esc(label) + '</div>');
       }
       if (textFilter) {
-        h += TT().filteredParts(t, textFilter, rt).map(function (part) {
-          if (part.kind === "tool") {
-            var index = t.parts.indexOf(part);
-            var earlier = t.parts.slice(0, t.beforeCompaction ? index + 1 : index).filter(function (item) { return item.kind === "tool"; });
-            var key = ti + ":tool-history", history = "";
-            if (earlier.length) {
+        h += TT().filteredParts(t, textFilter, rt, P).map(function (part) {
+          if (part.questions) return TT().questionHtml(part,t.parts.indexOf(part),agentId);
+          if (part.kind === "toolHistory") {
+              const earlier = part.items, key = ti + ":" + part.start + ":tool-history";
               var details = open[key] ? earlier.map(function (item) {
                 const stopped = item.status === "interrupted";
                 return '<div class="gv-st">' + titleHtml(item, true) + (stopped ? toolTime(item) : "") + '</div>' + detail(item, "all", rt, P.view);
               }).join("") : "";
-              history = '<div class="gv-group' + (open[key] ? ' open' : '') + '" data-k="' + key +
+              return '<div class="gv-group' + (open[key] ? ' open' : '') + '" data-k="' + key +
                 '"><button class="gv-sum">' + TT().toolHistoryTitle(earlier) + '<i></i></button>' +
                 (open[key] ? '<div class="gv-card gv-rows">' + details + '</div>' : '') + '</div>';
-            }
-            if (t.beforeCompaction) return history;
-            return '<div class="gv-ai latest-tool">' + history + '<div class="dense-latest-gui' + (open[ti + ":t" + index] ? " expanded" : "") + '">' + toolOne(part, ti + ":t" + index, "preview", false, true) + "</div></div>";
+          }
+          if (part.kind === "tool") {
+            const index = t.parts.indexOf(part);
+            return '<div class="gv-ai latest-tool"><div class="dense-latest-gui' + (open[ti + ":t" + index] ? " expanded" : "") + '">' + toolOne(part, ti + ":t" + index, "preview", false, true) + "</div></div>";
           }
           var i = t.parts?.indexOf(part) ?? -1;
-          return '<div class="gv-ai"><div class="gv-md" data-reply="' + i + '">' + md(part.text) + '</div></div>';
+          return '<div class="gv-ai"><div class="gv-md" data-message="reply-' + Math.max(0, i) + '" data-reply="' + i + '">' + replyMd(part.text) + '</div></div>';
         }).join("");
-        return h + turnStop();
+        return h + (interrupted ? turnStop() : t.error && TT().allowsMessage(P,TT().errorKind(agentId,t)) && vm("sysErrors") !== "hidden" ? sysErr(t.error, ti + ":err", vm("sysErrors") || "full", true) : "");
       }
       var ai = "";
       var tm = vm("thinking") || "hidden", dl = detailMode();
       if (dl === "full" && tm === "hidden") tm = "collapsed";
-      if ((t.thought || t.thinking) && tm !== "hidden" && !t.parts?.some(p => p.kind === "agyThinking" || p.kind === "thinking")) { // 思考：一行（点开看）/ 展开
+      if (TT().allowsMessage(P,"thinking") && (t.thinking?.trim() || (!P.messageKinds && t.thought)) && tm !== "hidden" && !t.parts?.some(p => p.kind === "agyThinking" || p.kind === "thinking")) { // 思考：一行（点开看）/ 展开
         var k0 = ti + ":th", o0 = k0 in open ? open[k0] : tm === "expanded" || dl === "full";
         ai += '<div class="gv-think' + (o0 ? " open" : "") + '" data-k="' + k0 + '"><button class="gv-sum">' + (t.thought ? "思考了 " + t.thought + " 秒" : "思考") + "<i></i></button>" + (o0 && t.thinking ? '<div class="gv-det gv-thought">' + md(window.TSU_TRANSLATE?.thought(t.thinking, agentId, !!rt.stream && rt.stream.turn === t, cfg.translateShow === "only").body || t.thinking) + "</div>" : "") + "</div>";
       }
@@ -492,6 +533,7 @@
         group = [];
       };
       parts.forEach(function (p, i) {
+        if (!TT().allowsPart(P,p) || (P.messageKinds && (p.kind === "agyThinking" || p.kind === "thinking") && !p.text?.trim())) return;
         if (p.kind === "tool") {
           lastEnd = Math.max(lastEnd, (p.t0 || lastEnd) + (p.secs || 0) * 1000);
           var m = modeOf(p);
@@ -521,7 +563,7 @@
             var translated = body?.ready && tm === "expanded", original = translated && open[key];
             ai += '<div class="gv-thought' + (translated ? " gv-tr" + (original ? " on" : "") : "") + '"' +
               (translated ? ' data-tr="' + key + '"' : tm === "expanded" ? "" : ' data-k="' + key + '"') + '>' +
-              md(original ? p.text : body?.body || p.text) + '</div>';
+              replyMd(original ? p.text : body?.body || p.text) + '</div>';
           } else ai += '<div class="gv-think" data-k="' + key + '"><button class="gv-sum">' + label + '</button></div>';
           return;
         }
@@ -532,6 +574,7 @@
         }
         // Claude Code 自己的提示（API 出错、到了会话上限）：一行淡的提示，不当回答；重试的同一句并成一行写次数
         if (p.kind === "apinote") { ai += '<div class="gv-note gv-apinote' + (p.err ? " err" : "") + '">' + esc(String(p.text || "").replace(/\s*\n\s*/g, " · ")) + (p.n > 1 ? ' <span class="gv-apin">×' + p.n + "</span>" : "") + "</div>"; return; }
+        if (p.questions) { ai += TT().questionHtml(p,i,agentId); return; }
         if (p.kind !== "text" || !String(p.text || "").trim()) return;
         // 回复翻译（translate.js 的 reply）：说完了的一段有译文就换上（还在流的那段照原文）。没有「原文 / 译文」按钮：
         //   译文那一块指上去淡淡一层高亮，点一下换成原文（浅色底）；原文那块里任何地方点一下换回译文（划选文字、点链接不算）
@@ -539,16 +582,16 @@
         var trk = ti + ":tr" + i, ptx = String(p.text), trd = !(live && i === parts.length - 1 && !p.whole) && window.TSU_TRANSLATE && TSU_TRANSLATE.reply ? TSU_TRANSLATE.reply(ptx, agentId) : null, showO = !!(trd && open[trk]);
         if (trd && !showO) ptx = trd;
         else if (!trd && !(live && i === parts.length - 1 && !p.whole) && window.TSU_TRANSLATE && TSU_TRANSLATE.replyPending && (function () { try { return ((typeof A.cfg === "function" ? A.cfg() : A.cfg) || {}).translateShow === "only"; } catch (e) { return false; } })() && TSU_TRANSLATE.replyPending(ptx)) { ai += '<div class="gv-md gv-trwait">…</div>'; return; } // 只显示译文：还没翻好的段落先是一个淡的 …
-        var mdT = function (x) { var h0 = md(x); return trd ? '<div class="gv-tr' + (showO ? " on" : "") + '" data-tr="' + trk + '">' + h0 + "</div>" : h0; };
+        var mdT = function (x) { var h0 = replyMd(x); return trd ? '<div class="gv-tr' + (showO ? " on" : "") + '" data-tr="' + trk + '">' + h0 + "</div>" : h0; };
         // 最后一次调用工具之后的话是最终回复；夹在工具调用之间的是过程说明（完整 / 一行：灰的第一句，点开看全 / 隐藏；在跑的这一问，最后那段也先算过程说明）
         var tAt = p.at || (!live && i > lastTool && t.stats && t.stats.at) || lastEnd;
-        if ((!live || agyFinal) && i > lastTool) { if (on("answers")) { if (dl === "brief") finalA += tsw(tAt, '<div class="gv-md">' + mdT(ptx) + "</div>"); else ai += tsw(tAt, '<div class="gv-md">' + mdT(ptx) + "</div>"); } return; }
+        if ((!live || agyFinal) && i > lastTool) { if (on("answers")) { if (dl === "brief") finalA += tsw(tAt, '<div class="gv-md" data-message="reply-' + i + '">' + mdT(ptx) + "</div>"); else ai += tsw(tAt, '<div class="gv-md" data-message="reply-' + i + '">' + mdT(ptx) + "</div>"); } return; }
         var pm = vm("progress") || "full", xk = ti + ":x" + i, po = xk in open ? !!open[xk] : pm === "full" || dl === "full";
         if (pm === "hidden") return;
-        if (po && !(xk in open)) { ai += tsw(tAt, '<div class="gv-md gv-prog">' + mdT(ptx) + "</div>"); return; }
+        if (po && !(xk in open)) { ai += tsw(tAt, '<div class="gv-md gv-prog" data-message="reply-' + i + '">' + mdT(ptx) + "</div>"); return; }
         var first = String(ptx).trim().split("\n")[0].replace(/^[#>*\-\s]+/, "").replace(/[*`_]/g, "");
         ai += tsEl(tAt) ? '<div class="gv-tsb">' + tsEl(tAt) : "";
-        ai += '<div class="gv-progl' + (po ? " open" : "") + '" data-k="' + xk + '"><button class="gv-sum"><span class="gv-st">' + esc(first) + "</span><i></i></button>" + (po ? '<div class="gv-md gv-prog">' + mdT(ptx) + "</div>" : "") + "</div>";
+        ai += '<div data-message="reply-' + i + '" class="gv-progl' + (po ? " open" : "") + '" data-k="' + xk + '"><button class="gv-sum"><span class="gv-st">' + esc(first) + "</span><i></i></button>" + (po ? '<div class="gv-md gv-prog">' + mdT(ptx) + "</div>" : "") + "</div>";
         if (tsEl(tAt)) ai += "</div>"; // 时间戳那层
       });
       flushG();
@@ -562,10 +605,10 @@
       // 系统错误（API 出错、网络、登录、沙盒、中断、模型什么都没回……）：不是 Agent 说的，不放进回答里——单独一条紧凑的条（出错红、中断灰）；
       // 按「系统错误」的档位：完整 / 一行（点一下看全）/ 隐藏
       var em = vm("sysErrors") || "full";
-      if (em !== "hidden") {
+      if (interrupted) h += turnStop();
+      if (TT().allowsMessage(P,"error") && em !== "hidden") {
         var tErr = (t.stats && t.stats.at) || lastEnd; // 出错的时间：这一问结束的时候
-        if (interrupted) h += turnStop();
-        else if (t.error) h += tsw(tErr, sysErr(t.error, ti + ":err", em, !/^(Interrupted|Stopped)\b/.test(t.error)));
+        if (!interrupted && t.error && TT().allowsMessage(P,TT().errorKind(agentId,t))) h += tsw(tErr, sysErr(t.error, ti + ":err", em, !/^(Interrupted|Stopped)\b/.test(t.error)));
         if (t.note && t.ask !== undefined) h += tsw(tErr, sysErr(t.note, ti + ":note", em, false));
       }
       return h;
@@ -603,7 +646,7 @@
       return '<div class="gv-syserr' + (bad ? " bad" : "") + (o ? " open" : "") + '" data-k="' + k + '"><button class="gv-sum" title="' + esc(o ? "" : text) + '"><span class="gv-sei">' + (bad ? ERR_IC : STOP_IC) + '</span><span class="gv-set">' + esc(text) + "</span></button></div>";
     }
     function toolTime(p) {
-      if (p.status === "interrupted") return '<span class="gv-tm">' + esc(TT().toolInterruptionLabel(p)) + '</span>';
+      if (p.status === "interrupted") return '<span class="gv-tm">' + esc(["Interrupted", TT().toolInterruptionLabel(p)].filter(Boolean).join("  ")) + '</span>';
       const ms = p.t0 && p.t1 ? p.t1 - p.t0 : (p.secs || 0) * 1000;
       if (running(p) && p.t0) return '<span class="gv-tm gv-tick" data-t0="' + p.t0 + '"></span>';
       return ms >= 1000 ? '<span class="gv-tm">' + esc(durC(ms)) + '</span>' : "";
@@ -701,7 +744,7 @@
       if (!ref) ref = a.turn;
       if (!ref.isConnected) return;
       var d = ref.getBoundingClientRect().top - a.top;
-      if (Math.abs(d) >= 1) scroll.scrollTop += d;
+      if (Math.abs(d) >= 1) P.positionTranscript(scroll,"anchor",scroll.scrollTop + d);
     }
     // Body-filtered sessions can contain hundreds of completed paragraphs in one turn.
     // Queue translations only for text in or near the viewport.
@@ -715,7 +758,7 @@
       var pending = !translated && cfg.translateShow === "only" && window.TSU_TRANSLATE?.replyPending(source);
       var original = !!open[el.dataset.tr];
       var value = original ? source : translated || (pending ? "…" : source);
-      if (el._display !== value) { el.innerHTML = md(value); el._display = value; }
+      if (el._display !== value) { el.innerHTML = replyMd(value); el._display = value; }
       el.classList.toggle("gv-tr", !!translated);
       el.classList.toggle("on", original && !!translated);
     }
@@ -733,7 +776,7 @@
         el.querySelectorAll("[data-reply]").forEach(node => {
           node.dataset.tr = ti + ":tr" + node.dataset.reply; replyIO.observe(node);
         });
-        tickTm(el); fitCmds(el); reanchor(an); }
+        flagMark(el, t); tickTm(el); fitCmds(el); reanchor(an); }
       else if (P.textFilter && !P.off) el.querySelectorAll("[data-reply]").forEach(node => { if (nearReplies.has(node)) translateReply(node); });
       el.hidden = !h;
     }
@@ -745,6 +788,7 @@
     // 离看着的那段很远（前后三屏以外）的几问才不画（.gv-far：content-visibility: hidden，高度记着）；近处的一直排好、画好——滚动时不露白、回去也不重画
     var farIO = window.IntersectionObserver ? new IntersectionObserver(function (es) { es.forEach(function (e) { var wasFar = e.target.classList.contains("gv-far"); e.target.classList.toggle("gv-far", !e.isIntersecting); if (wasFar && e.isIntersecting && !P.off && !P.textFilter && e.target.isConnected) redraw(e.target._t); }); }, { root: scroll, rootMargin: "300% 0px 300% 0px" }) : null;
     function add(t, before) {
+      if (TT().sparseKinds(P) && !TT().sparseTurn(P,t) || TT().questionsOnly(P) && !t.parts?.some(part => part.questions)) return;
       if (blocks.has(t)) return paintTurn(t, blocks.get(t));
       if (!blocks.size) scroll.classList.add("transcript-at-end");
       var el = document.createElement("div");
@@ -753,7 +797,6 @@
       blocks.set(t, el);
       listEl.insertBefore(el, before || null);
       paintTurn(t, el);
-      flagMark(el, t);
       if (farIO) farIO.observe(el);
     }
     function redraw(t) { var el = blocks.get(t); if (el) paintTurn(t, el); else if (rt.session().turns.includes(t)) add(t); }
@@ -771,6 +814,7 @@
       if (mark._html !== html) { mark.innerHTML = html; mark._html = html; }
     }
     function renderAll() {
+      const reading = anchorOf(), previousTop = scroll.scrollTop;
       scroll.classList.toggle("transcript-at-end", !!P.textFilter || rt.session().turns.length > 0);
       pend.clear();
       hintNow();
@@ -779,23 +823,35 @@
       listEl.textContent = "";
       blocks = new Map();
       syncForkOrigin();
-      rt.session().turns.forEach(function (t) { add(t); });
+      const turns = rt.session().turns;
+      const archived = TT().archivedQuestionHtml(P,turns);
+      if (archived) listEl.insertAdjacentHTML("beforeend",archived);
+      let newer = null;
+      for (let i = turns.length - 1; i >= 0; i--) {
+        add(turns[i], newer);
+        newer = blocks.get(turns[i]) || newer;
+      }
       status();
       bar();
-      toBottom();
+      if (follow) stick();
+      else {
+        const block = reading && blocks.get(reading.turn._t);
+        if (block) reanchor({...reading, turn:block});
+        else P.positionTranscript(scroll,"anchor",previousTop);
+      }
     }
     var jumpShow = function () { var h = follow || scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 120; if (jumpB.hidden !== h) jumpB.hidden = h; };
-    var toBottom = function () { follow = true; scroll.scrollTop = scroll.scrollHeight; jumpShow(); };
-    var stick = function () { if (follow && !P.off) scroll.scrollTop = scroll.scrollHeight; }; // 藏在同一组后面的（live.js bodyPanes）：不量，露出来时 unpark 贴底
-    jumpB.addEventListener("click", function () { scroll.scrollTo({ top: scroll.scrollHeight, behavior: "smooth" }); follow = true; jumpB.hidden = true; });
-    scroll.addEventListener("contextmenu", function (e) { if (window.TSU_TERM && TSU_TERM.transcriptCtx) TSU_TERM.transcriptCtx(e, P); }); // 消息上右键：对话里显示什么（同终端界面）
+    var toBottom = function (reason = "user") { if (P.positionTranscript(scroll,reason,scroll.scrollHeight)) follow = true; jumpShow(); };
+    var stick = function () { if (follow && !P.off) toBottom("follow"); }; // 藏在同一组后面的（live.js bodyPanes）：不量，露出来时 unpark 贴底
+    jumpB.addEventListener("click", function () { toBottom(); });
+    TT().bindTranscriptMenu(host, P);
     scroll.addEventListener("scroll", function () {
       follow = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 40;
       scroll.classList.toggle("gv-scrolled", scroll.scrollTop > 2); // 滚过了：上面淡出去（Claude App 风格的遮罩，见 claudeapp.css）
       jumpShow();
-      if (scroll.scrollTop < 200 && rt.more && rt.more() && rt.earlier) rt.earlier(); // 会话记录只读了后面一段（Claude Code 的大会话）：滚到顶接着往前读
+      if (!TT().questionsOnly(P) && !P.off && !follow && scroll.scrollTop < 200 && rt.more && rt.more() && rt.earlier) rt.earlier(); // 会话记录只读了后面一段（Claude Code 的大会话）：滚到顶接着往前读
     }, { passive: true });
-    var pullEarlier = () => { if (scroll.scrollTop < 2 && rt.more?.()) rt.earlier?.(); };
+    var pullEarlier = () => { if (!TT().questionsOnly(P) && scroll.scrollTop < 2 && rt.more?.()) rt.earlier?.(); };
     scroll.addEventListener("wheel", e => { if (e.deltaY < 0) pullEarlier(); }, {passive:true});
     scroll.addEventListener("touchmove", pullEarlier, {passive:true});
     var scrollResize = new ResizeObserver(stick);
@@ -807,6 +863,7 @@
     var colT = 0;
     listEl.addEventListener("dblclick", function () { clearTimeout(colT); });
     listEl.addEventListener("click", function (e) {
+      if (window.TSU_MD?.openFileReference(e, P.win)) return;
       const child = e.target.closest("a[data-codex-child]");
       if (child) {
         e.preventDefault();
@@ -865,7 +922,7 @@
       // 点的那一行留在原处、内容往下展开（贴着底时以前是往上顶）
       var b2 = tEl.querySelector('[data-k="' + (window.CSS && CSS.escape ? CSS.escape(bk) : bk) + '"] > .gv-sum');
       if (b2) {
-        var dy = b2.getBoundingClientRect().top - y0; if (Math.abs(dy) >= 1) scroll.scrollTop += dy;
+        var dy = b2.getBoundingClientRect().top - y0; if (Math.abs(dy) >= 1) P.positionTranscript(scroll,"user",scroll.scrollTop + dy);
         if (e.detail === 0) (b2.querySelector("button") || b2).focus({preventScroll:true});
       }
     });
@@ -901,7 +958,56 @@
         i.textContent = SPIN_G[++spinN % SPIN_G.length];
       }, 120);
     }
+    function inlineQuestion(q) {
+      const form = colEl.querySelector(".gv-question");
+      if (form && q && form.dataset.request === String(q.id)) return;
+      form?.remove();
+      if (!q?.questions?.length || !rt.answerQuestion) return;
+      const box = document.createElement("form");
+      box.className = "gv-question";
+      box.dataset.request = q.id;
+      const fields = q.questions.map((field,i) => {
+        const section = document.createElement("fieldset"), legend = document.createElement("legend");
+        legend.textContent = field.question || field.header;
+        section.append(legend);
+        for (const option of field.options || []) {
+          const label = document.createElement("label"), input = document.createElement("input");
+          input.type = field.multiSelect ? "checkbox" : "radio";
+          input.name = "choice-" + i;
+          input.value = option.label;
+          label.append(input,option.label);
+          section.append(label);
+        }
+        const other = document.createElement("input");
+        other.placeholder = window.TSU_I18N?.lang() === "en" ? "Your answer" : "自定义回答";
+        other.setAttribute("aria-label",other.placeholder);
+        if (!field.multiSelect) {
+          other.oninput = () => { if (other.value) section.querySelectorAll(":checked").forEach(el => { el.checked = false; }); };
+          section.onchange = e => { if (e.target.checked) other.value = ""; };
+        }
+        section.append(other);
+        box.append(section);
+        return {section,other,field};
+      });
+      const submit = document.createElement("button");
+      submit.textContent = window.TSU_I18N?.lang() === "en" ? "Send answer" : "发送回答";
+      box.append(submit);
+      box.onsubmit = async e => {
+        e.preventDefault();
+        if (submit.disabled) return;
+        const answers = fields.map(({section,other,field}) => ({question:field.question,
+          labels:Array.from(section.querySelectorAll(":checked"), el => el.value), text:other.value.trim()}));
+        const missing = answers.findIndex(a => !a.labels.length && !a.text);
+        if (missing !== -1) { fields[missing].other.focus(); return; }
+        const lines = answers.map(a => [...a.labels,a.text].filter(Boolean).join(", "));
+        submit.disabled = true;
+        try { await rt.answerQuestion(lines.length === 1 ? lines[0] : lines.map((line,i) => q.questions[i].question + " → " + line).join("\n"),q,answers); }
+        catch (error) { submit.disabled = false; STUDIO.toast(error.message); }
+      };
+      colEl.querySelector(".gv-comp").before(box);
+    }
     function status() {
+      rt.syncApproval?.(P);
       var s = rt.stream, wl = vm("workLine") || "full"; // 运行状态行：完整 / 简洁（转圈和用时）/ 隐藏（Esc、对话 ··· 照样能停）
       var prefs = cfg.connectorFooter || {}, customWork = prefs[(agent.connector || "paimon") + ".workLine"];
       if (customWork) wl = customWork === "on" ? "full" : "hidden";
@@ -919,12 +1025,14 @@
         var dh = waiting ? '<div class="gv-spin gv-wait">✳ ' + esc(waiting) + (since ? ' · ' + A.fmt.ccDur(Math.max(0, Date.now() - since)) + (timeout ? '/' + A.fmt.ccDur(timeout * 1000) : '') : '') + '</div>' : doneHtml(); liveEl.hidden = !dh; if (liveEl.dataset.h !== dh) { liveEl.dataset.h = dh; liveEl.innerHTML = dh; } }
       var reconnect = V.reconnectLabel() || V.errorLabel();
       const question = rt.question?.();
+      inlineQuestion(question);
       if (question || rt.inputWait?.()) {
         liveEl.hidden = false;
-        var request = '<div class="gv-spin gv-wait">' + esc(question ? "Waiting for your answer" : rt.inputWait()) + ' <button type="button" class="cx-open-request">' + esc(question ? "回答" : rt.inputActionLabel()) + '</button></div>';
+        var request = '<div class="gv-spin gv-wait">' + esc(question ? "Waiting for your answer" : rt.inputWait()) + (question || P.el.querySelector(".cx-review") ? "" : ' <button type="button" class="cx-open-request">' + esc(question ? "回答" : rt.inputActionLabel()) + '</button>') + '</div>';
         if (liveEl.dataset.h !== request) {
           liveEl.dataset.h = request; liveEl.innerHTML = request;
-          liveEl.querySelector("button").onclick = () => question ? window.TSU_ASKPOP.open(agentId,rt) : rt.openInput(P);
+          const requestButton = liveEl.querySelector("button");
+          if (requestButton) requestButton.onclick = () => question ? window.TSU_ASKPOP.open(agentId,rt) : rt.openInput(P);
         }
       } else if (reconnect && wl !== "hidden") {
         liveEl.hidden = false;
@@ -956,19 +1064,27 @@
       }
       // 排着的那条（在跑的时候又发的：答完接着发）：立即发送（打断这一轮马上发）、编辑（拿回输入框，同 Esc）；送进去还没被读到的几条（Claude Code 的后台会话）
       var pm = rt.pendingMsgs ? rt.pendingMsgs() : 0, pq = [];
-      if (rt.queued) pq.push({ text: rt.queued.text, local: true });
+      if (rt.queued) pq.push(rt.queued);
       if (rt.pending) rt.pending().forEach(function (q) { pq.push(q); });
-      var canNow = !!rt.sendNow && pq.some(function (q) { return q.local; }), canEdit = !!rt.takeQueued && (!!rt.queued || !!(rt.localQueued && rt.localQueued()));
+      var canNow = !!rt.sendNow && pq.some(function (q) { return q === rt.queued || q.local; }), canEdit = !!rt.takeQueued && (!!rt.queued || !!(rt.localQueued && rt.localQueued()));
       var qh = pq.length ? pq.map(function (q) {
-        if (q.from) return '<div class="gv-pq gv-pqfrom"><span class="gv-dim">@' + esc(q.from) + " · </span>" + esc(clip(q.text, 200)) + "</div>";
+        if (!TT().allowsMessage(P, TT().pendingKind(q,agentId))) return "";
+        const attrs = TSU_CLIPS.pendingAttrs(q,pq,agentId);
+        if (P.savedKinds.length && !TSU_CLIPS.savedRows(agentId,P.savedKinds,{uuid:TSU_CLIPS.queueKey(q,pq)}).length) return "";
+        if (q.from) return '<div' + attrs + ' class="gv-pq gv-pqfrom"><span class="gv-dim">@' + esc(q.from) + " · </span>" + esc(clip(q.text, 200)) + "</div>";
         if (q.err && agent.connector === "codex") {
           var caption = (q.images || []).map((im, i) => "[Image #" + (i + 1) + "]").concat(q.text).join(" ");
-          return '<div class="gv-user gv-pq"><div class="gv-bubble">' + esc(caption) + '</div></div><div class="gv-pqh">未发送：' + esc(q.err) + ' <button type="button" data-g="q-retry" data-li="' + q.li + '" data-at="' + q.at + '">重试</button>' + (rt.editUnsent && q.local ? ' <button type="button" data-g="q-edit-unsent" data-li="' + q.li + '" data-at="' + q.at + '">编辑</button>' : "") + '</div>';
+          const button = (act, label) => ' <button type="button" data-g="' + act + '" data-li="' + q.li + '" data-at="' + q.at + '">' + label + '</button>';
+          const retry = q.unconfirmed ? "" : button("q-retry", EN() ? "Retry" : "重试");
+          const edit = rt.editUnsent && q.local ? button("q-edit-unsent", q.unconfirmed ? (EN() ? "Return to draft" : "取回草稿") : (EN() ? "Edit" : "编辑")) : "";
+          const dismiss = rt.cancelUnsent && q.local ? button("q-cancel-unsent", q.unconfirmed ? (EN() ? "Dismiss" : "移除记录") : (EN() ? "Cancel send" : "取消发送")) : "";
+          return '<div' + attrs + ' class="gv-user gv-pq"><div class="gv-bubble">' + esc(caption) + '</div></div><div class="gv-pqh">' + esc(TT().deliveryStatus(q)) + retry + edit + dismiss + TT().ignoreAction(agentId,q) + '</div>';
         }
-        return '<div class="gv-user gv-pq"><div class="gv-bubble vs-queue-row">' + TT().queueIcon(q.delivery) + esc(q.text).replace(/\n/g, "<br>") + "</div></div>";
+        return '<div' + attrs + ' class="gv-user gv-pq"><div class="gv-bubble vs-queue-row">' + TT().queueIcon(q.delivery) + esc(q.text).replace(/\n/g, "<br>") + "</div></div>";
       }).join("") + (pq.every(q => q.err || q.delivery) ? "" : '<div class="gv-pqh"><span class="gv-dim">排队中 · ctrl+x ctrl+s ' + (canNow ? '</span><button type="button" class="gv-qlink" data-g="q-now" title="中断当前回合，将排队的消息合并后立即发送">' + (EN() ? "send now" : "立即发送") + "</button>" : "立即发送</span>") + // 「立即发送」这几个字就能点（用户：比另外一个按钮顺手）
  (canEdit ? '<button type="button" class="gv-qb" data-g="q-edit" title="移回输入框编辑 (↑)">编辑</button>' : "") + "</div>")
         : pm ? '<div class="gv-pqh"><span class="gv-dim">' + esc(pm + " 条消息等它下一步读到") + "</span></div>" : "";
+      if (TT().questionsOnly(P)) qh = "";
       qEl.hidden = !qh;
       if (qEl.dataset.h !== qh) { qEl.dataset.h = qh; qEl.innerHTML = qh; }
       // 发送键一直是发送（在跑的时候发 = 排在后面）
@@ -1155,7 +1271,7 @@
       if (ta.style.height === h) return;
       var pin = follow || scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 2;
       ta.style.height = h;
-      if (pin) { follow = true; scroll.scrollTop = scroll.scrollHeight; }
+      if (pin) toBottom("follow");
     }
     // GUI uses thumbnails. Keep the position of each actual attachment in the shared text.
     var previousText = "", savedDraft, savedImages = [];
@@ -1210,7 +1326,7 @@
         return "";
       });
       byNo.forEach(im => attach.push({...im}));
-      ta.value = previousText;
+      if (ta.value !== previousText) ta.value = previousText;
       atts(); grow();
     }
     function prependDraft(text, images) {
@@ -1248,6 +1364,7 @@
     // 从访达、截图缩略图拖进来的（原生给的是路径，live.js 读成文件再交过来）：同 TUI 的 V.attachFile——当附图；不是图的插路径
     V.attachFile = addImage;
     V.syncDraft = draftLoad;
+    var unwatchDraft = T.watchDraft(agentId, draftLoad);
     V.insertText = function (t) { ta.focus(); document.execCommand("insertText", false, t); };
     // 「+」（同 Claude App）：马上出一个小菜单——添加文件或照片…（系统的选文件窗口）、截取屏幕（有屏幕录制权限时，不拍 Vibing Studio 自己）。
     //   以前一点就直接开选文件的窗口：要等它从窗口顶上滑下来，看着像卡住了
@@ -1266,8 +1383,27 @@
         } } : null,
       ].filter(Boolean), { el: b, side: "above" });
     }
-    ta.addEventListener("contextmenu", e => TSU_CHAT_PASTE.menu(ta, e));
+    function pasteStudioImages(html) {
+      if (!html?.includes("data-studio-draft")) return false;
+      const tmpl = document.createElement("template"); tmpl.innerHTML = html;
+      const wrapper = tmpl.content.querySelector("[data-studio-draft]");
+      if (!wrapper) return false;
+      const images = [], text = [];
+      for (const node of wrapper.childNodes) {
+        if (node.nodeType === Node.TEXT_NODE) { text.push(node.data); continue; }
+        const m = node.tagName === "IMG" && /^data:(image\/(?:png|jpeg|webp|gif|avif));base64,([A-Za-z0-9+/=]+)$/.exec(node.getAttribute("src") || "");
+        if (!m) return false;
+        images.push({media_type:m[1],data:m[2]});
+      }
+      if (!images.length) return false;
+      attach.push(...images); atts(); draftSave();
+      TSU_CHAT_PASTE.insert(ta,text.join(""));
+      return true;
+    }
+    ta.addEventListener("contextmenu", e => TSU_CHAT_PASTE.menu(ta, e, null, pasteStudioImages));
     ta.addEventListener("paste", function (e) {
+      if (pasteStudioImages(e.clipboardData?.getData("text/html"))) { e.preventDefault(); return; }
+      if (TSU_CHAT_PASTE.pasteStoredImages(e, ta, pasteStudioImages, text => TSU_CHAT_PASTE.insert(ta,text))) return;
       const text = TSU_CHAT_PASTE.text(e);
       if (text) { e.preventDefault(); TSU_CHAT_PASTE.insert(ta, text); return; }
       Array.prototype.forEach.call((e.clipboardData && e.clipboardData.items) || [], function (it) { if (it.kind === "file" && /^image\//.test(it.type)) { e.preventDefault(); addImage(it.getAsFile()); } }); });
@@ -1431,6 +1567,7 @@
         var draft = rt.editUnsent?.(+b.dataset.li, +b.dataset.at);
         if (draft) { prependDraft(draft.text, draft.images); ta.focus(); }
       }
+      else if (b.dataset.g === "q-cancel-unsent") rt.cancelUnsent?.(+b.dataset.li, +b.dataset.at);
       else if (b.dataset.g === "q-retry") rt.retryOne?.(+b.dataset.li, +b.dataset.at);
       else if (b.dataset.g === "q-now") { if (rt.sendNow) (rt.sendQueuedNow ? rt.sendQueuedNow() : rt.sendNow("", [])); }
       else if (b.dataset.g === "q-edit" && (rt.queued || (rt.localQueued && rt.localQueued())) && rt.takeQueued) { var q = rt.takeQueued(); if (q) prependDraft(q.text, q.images); }
@@ -1446,6 +1583,13 @@
     var pend = new Set(), raf = 0;
     var soon = function (t) { if (t) pend.add(t); if (raf) return; raf = requestAnimationFrame(function () { raf = 0; pend.forEach(redraw); pend.clear(); status(); }); };
     var off1 = rt.on(function (type, data) {
+      if (type === "append") P.observeAppend(agentId, data);
+      if (type === "reset" && P.interactedAgent !== agentId) P.observeAppend(agentId, rt.session().turns.findLast(t => !t.system && t.at >= P.agentOpenedAt));
+      if (P.off && (type === "reset" || type === "prepend")) {
+        P.dirty = true;
+        P.prepareRestored?.();
+        return;
+      }
       if (!shown) return;
       if (type === "historyProgress") { syncForkOrigin(); return; }
       if (type === "append") {
@@ -1457,7 +1601,7 @@
       }
       else if (type === "turn") soon(data);
       else if (type === "reset") renderAll();
-      else if (type === "prepend") { var h0 = scroll.scrollHeight, t0 = scroll.scrollTop; renderAll(); follow = false; scroll.scrollTop = t0 + (scroll.scrollHeight - h0); }
+      else if (type === "prepend") { var h0 = scroll.scrollHeight, t0 = scroll.scrollTop; renderAll(); follow = false; P.positionTranscript(scroll,"anchor",t0 + scroll.scrollHeight - h0); }
       else if (type === "tick") { status(); if (rt.stream && rt.stream.turn) soon(rt.stream.turn); }
       else if (type === "status" || type === "state" || type === "tasks") { status(); bar(); if (V.claude) hintNow(); if (P.win) { if (P.win.syncTitlesSoon) P.win.syncTitlesSoon(); else P.win.syncTitles(); } }
       else if (type === "config") { bar(); if (V.claude) hintNow(); }
@@ -1483,16 +1627,17 @@
       renderAll();
       if (lower && blocks.has(lower.turn)) {
         follow = false;
-        scroll.scrollTop += blocks.get(lower.turn).getBoundingClientRect().bottom - lower.bottom;
+        P.positionTranscript(scroll,"anchor",scroll.scrollTop + blocks.get(lower.turn).getBoundingClientRect().bottom - lower.bottom);
         jumpShow();
       }
     };
     // 换标签页时这一格被从页面上拿下来再放回去（live.js P.park / P.reshow）：不整段重画，回到离开时看着的地方（贴底的接着贴底）
     var parkedAt = null;
     V.park = function () { if (shown && scroll.isConnected && scroll.clientHeight) parkedAt = { follow: follow, top: scroll.scrollTop }; };
-    V.unpark = function () { var s0 = parkedAt; parkedAt = null; if (!shown) return; if (!s0 || s0.follow) toBottom(); else { follow = false; scroll.scrollTop = s0.top; jumpShow(); } };
+    V.unpark = function () { var s0 = parkedAt; parkedAt = null; if (!shown) return; if (!s0 || s0.follow) toBottom("follow"); else { follow = false; P.positionTranscript(scroll,"restore",s0.top); jumpShow(); } };
     V.detach = function () {
       if (host.classList.contains("gv-docked")) V.dock(null);
+      unwatchDraft();
       off1(); off2();
       document.removeEventListener("vs-clips", onClips);
       document.removeEventListener("tsu-draft-image", onDraftImage);
@@ -1503,38 +1648,20 @@
     };
     V.focus = function () { ta.focus({ preventScroll: true }); };
     V.exportText = function () { return rt.session().turns.map(function (t) { return (t.ask ? "> " + t.ask + "\n\n" : "") + (t.parts || []).filter(function (p) { return p.kind === "text"; }).map(function (p) { return p.text; }).join("\n\n"); }).join("\n\n"); };
-    // 摘录本（clips.js）：这一处是哪一问——出处同终端界面（live.js 的 clipSrc）；标记了的那一问左边一道橙线
-    V.clipSrc = function (node) {
-      var el0 = node && node.nodeType === 3 ? node.parentElement : node, b = el0 && el0.closest ? el0.closest(".gv-turn") : null, t = b && b._t;
-      if (!t) return null;
-      var sid = (rt.session && rt.session().id) || String(agentId).replace(/^[a-z]{2}:/, ""), cwd = "";
-      try { cwd = rt.home ? String(rt.home() || "") : ""; } catch (e) { cwd = ""; }
-      var kind = TSU_CLIPS.sourceKind(agentId);
-      return { kind: kind, agent: agentId, session: sid, title: String(agent.name || ""), cwd: cwd, uuid: t.uuid || "", turn: rt.session().turns.indexOf(t), at: t.at || 0, role: el0.closest(".gv-user, .gv-ask") ? "user" : "assistant", label: String(t.ask || "").replace(/\s+/g, " ").trim().slice(0, 160) };
-    };
-    V.flagOf = function (src) { if (!src || !window.TSU_CLIPS) return null; return TSU_CLIPS.flagsFor(agentId).filter(function (f) { var s0 = f.src || {}; return src.uuid ? s0.uuid === src.uuid : s0.at === src.at; })[0] || null; };
-    // 收藏一整条消息：你说的（这一问）或回答（这一问里写的字，按 Markdown）——同终端界面（live.js 的 clipMsg）
-    V.clipMsg = function (node) {
-      var el0 = node && node.nodeType === 3 ? node.parentElement : node, b = el0 && el0.closest ? el0.closest(".gv-turn") : null, t = b && b._t;
-      if (!t) return null;
-      var u = el0.closest(".gv-user, .gv-ask"), user = !!u;
-      var text = user ? String(t.ask || "") : (t.parts || []).filter(function (p) { return p && p.kind === "text" && p.text; }).map(function (p) { return p.text; }).join("\n\n");
-      if (!String(text).trim()) text = String((u || b).innerText || "");
-      return { text: String(text).replace(/\s+$/, ""), md: !user, role: user ? "user" : "assistant" };
-    };
+    V.messageAt = row => TSU_CLIPS.messageAt(row, rt, agentId, agent.name);
+    var flags;
     function flagMark(el, t) {
-      if (!window.TSU_CLIPS || !el) return;
-      var on = TSU_CLIPS.flagsFor(agentId).some(function (f) { var s0 = f.src || {}; return t.uuid ? s0.uuid === t.uuid : !!t.at && s0.at === t.at; });
-      el.classList.toggle("vs-flag", on);
+      flags ||= window.TSU_CLIPS?.flagIndex(agentId);
+      window.TSU_CLIPS?.paintFlags(el, t, flags);
     }
-    function onClips() { if (host.isConnected) blocks.forEach(function (el, t) { flagMark(el, t); }); }
+    function onClips() { flags = null; if (P.savedKinds.length) V.render({alignBottom:false}); if (host.isConnected) { blocks.forEach((el, t) => flagMark(el, t)); status(); } }
     document.addEventListener("vs-clips", onClips);
     // 搜索结果、摘录本跳过来：滚到那一问，闪一下
     V.reveal = function (t) {
       var el = blocks.get(t);
       if (!el) return false;
       follow = false;
-      scroll.scrollTop = Math.max(0, el.offsetTop - scroll.clientHeight / 3);
+      P.positionTranscript(scroll,"user",el.offsetTop - scroll.clientHeight / 3);
       el.classList.remove("st-flash"); void el.offsetWidth; el.classList.add("st-flash");
       return true;
     };
@@ -1554,7 +1681,7 @@
       function centerRow() {
         if (row.isConnected && !P.off) {
           follow = false;
-          scroll.scrollTop += row.getBoundingClientRect().top - scroll.getBoundingClientRect().top - scroll.clientHeight / 3;
+          P.positionTranscript(scroll,"user",scroll.scrollTop + row.getBoundingClientRect().top - scroll.getBoundingClientRect().top - scroll.clientHeight / 3);
         }
       }
       centerRow();

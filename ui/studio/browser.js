@@ -53,7 +53,7 @@
   var FAV = { claude: '<span class="bfav bf-claude">' + CLG() + '</span>', paimon: '<span class="bfav bf-paimon">' + PMAV() + '</span>', shell: '<span class="bfav bf-shell">›_</span>', history: '<span class="bfav bf-hist">' + CLOCK + '</span>', codex: '<span class="bfav bf-codex">' + CXL() + '</span>', pi: '<span class="bfav bf-pi">' + PIL() + '</span>', teyvat: '<span class="bfav bf-pi bf-ty">' + TYL() + '</span>', web: '<span class="bfav bf-web">◍</span>' };
   // 主页里每行前面：状态点（在干活绿、开着闲着灰圈、没在跑不画），同一页里不用每行都挂同一个图标
   var DOT = function (st) { return '<span class="bdot' + (st ? " " + st : "") + '"></span>'; };
-  var kindOfURL = function (u) { return /^(local\.)?claude[:.]/.test(u) ? "claude" : /^(local\.)?codex[:.]/.test(u) ? "codex" : /^(local\.)?pi[:.]/.test(u) ? "pi" : /^(local\.)?teyvat[:.]/.test(u) ? "teyvat" : /^((dash|explorer)\.)?(local\.)?paimon[:.]?/.test(u) ? "paimon" : /^(~|\/)/.test(u) ? "shell" : /^https?:/.test(u) ? "web" : "history"; };
+  var kindOfURL = function (u) { return /^studio-file:/.test(u) ? "file" : /^(local\.)?claude[:.]/.test(u) ? "claude" : /^(local\.)?codex[:.]/.test(u) ? "codex" : /^(local\.)?pi[:.]/.test(u) ? "pi" : /^(local\.)?teyvat[:.]/.test(u) ? "teyvat" : /^((dash|explorer)\.)?(local\.)?paimon[:.]?/.test(u) ? "paimon" : /^(~|\/)/.test(u) ? "shell" : /^https?:/.test(u) ? "web" : "history"; };
 
   // ---- 面板现在的地址：{ url, title, kind } ----
   function ccOf(tw) { return tw && tw.side && tw.side.cc ? tw.side.cc() : { list: [], panes: {} }; }
@@ -81,22 +81,78 @@
   }
 
   // ======== 历史记录（本机）：访问过的 agent 网址 { url, title, t } ========
-  var HKEY = "tsu-term-history", HMAX = 3000;
+  var HKEY = "tsu-term-history" + (N?.hybrid ? ":" + N.mac : "");
   var hist = (function () { try { return JSON.parse(localStorage.getItem(HKEY) || "[]"); } catch (e) { return []; } })();
-  var saveHist = function () { try { localStorage.setItem(HKEY, JSON.stringify(hist.slice(-HMAX))); } catch (e) { /* 满了 */ } menusSoon(); document.dispatchEvent(new Event("tsu-history")); };
+  function storeVisits() {
+    try { localStorage.setItem(HKEY, JSON.stringify(hist)); }
+    catch (error) {
+      if (error.name !== "QuotaExceededError") throw error;
+      // The history page displays the latest visit per address and local calendar day.
+      const daily = new Map();
+      for (const visit of hist) daily.set(new Date(visit.t).toDateString() + " " + visit.url, visit);
+      const compact = [...daily.values()].sort((a,b)=>a.t-b.t);
+      localStorage.setItem(HKEY, JSON.stringify(compact));
+      hist = compact;
+    }
+  }
+  function saveHist() { storeVisits(); menusSoon(); document.dispatchEvent(new Event("tsu-history")); }
+  async function restoreLegacyVisits() {
+    if (!N?.local || N.remote || N.hybrid || location.origin !== "https://code.paimon.beer" || !LOC) return;
+    const key = HKEY + ":import-localhost8787";
+    const cleared = () => localStorage.getItem("tsu-clear-range") === "all";
+    if (localStorage.getItem(key) || cleared()) return;
+    const info = await N.call("info");
+    if (info.platform !== "macos") return;
+    const path = await LOC.studioHelper("legacy_history.py");
+    const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
+    const result = await LOC.exec({cmd:"/usr/bin/python3 " + quote(path) + " " + quote(info.bundle)});
+    if (result.code || localStorage.getItem(key) || cleared()) return;
+    const legacy = JSON.parse(result.out);
+    const current = JSON.parse(localStorage.getItem(HKEY) || "[]");
+    const entries = new Map([...legacy,...current].map(v => [v.t + " " + v.url,v]));
+    hist = [...entries.values()].sort((a,b)=>a.t-b.t);
+    saveHist();
+    localStorage.setItem(key,"1");
+  }
+  setTimeout(() => restoreLegacyVisits().catch(error => console.warn("History migration:",error.message)), 0);
+  window.addEventListener("storage", function (event) {
+    if (event.key !== HKEY) return;
+    try { hist = JSON.parse(event.newValue || "[]"); } catch (_) { return; }
+    menusSoon();
+    document.dispatchEvent(new Event("tsu-history"));
+  });
+  function addVisit(entry) {
+    try { hist = JSON.parse(localStorage.getItem(HKEY) || "[]"); } catch (_) {}
+    hist.push(entry);
+    saveHist();
+  }
+  function recordFile(path, title) {
+    addVisit({url:"studio-file:" + encodeURIComponent(path), path, title, kind:"file", t:Date.now()});
+  }
+  function isAgentVisit(h) {
+    return /^(?:local\.(?:claude|paimon|codex|pi|teyvat|agy|dsh):|(?:claude|paimon)\.code(?:\/|$))/i.test(h.url);
+  }
   // 每个标签页记着它上一次的地址：地址变了（走到了别处）才记一笔；切标签页不算
   var tabLast = new WeakMap();
   function record(tab, addr) {
     var prev = tabLast.get(tab);
-    if (prev && prev.url === addr.url) { if (addr.title && prev.title !== addr.title && prev.entry) { prev.title = prev.entry.title = addr.title; saveHist(); } return; }
+    if (prev && prev.url === addr.url) { if (addr.title && prev.title !== addr.title && prev.entry) { prev.title = prev.entry.title = addr.title; const h = hist.findLast(x => x.t === prev.entry.t && x.url === addr.url); if (h) { h.title = addr.title; saveHist(); } } return; }
     var o = { url: addr.url, title: addr.title };
     tabLast.set(tab, o);
-    if (!/^local\.(claude|paimon):|\.code/.test(addr.url)) return; // 只记 agent 的网址（local.claude:、local.paimon:），目录不记
+    if (addr.kind === "file" || !(isAgentVisit(addr) || /\.code(?:\/|$)/.test(addr.url))) return; // 只记 agent 的网址（local.claude:、local.paimon:），目录不记
     o.entry = { url: addr.url, title: addr.title || addr.url, t: Date.now() };
-    hist.push(o.entry);
-    saveHist();
+    addVisit(o.entry);
   }
-  function recent(n) { var seen = {}, out = []; for (var i = hist.length - 1; i >= 0 && out.length < n; i--) { var h = hist[i]; if (seen[h.url]) continue; seen[h.url] = 1; out.push(h); } return out; }
+  function recent(limit, matches) {
+    const seen = new Set(), entries = [];
+    for (let i = hist.length - 1; i >= 0 && entries.length < limit; i--) {
+      const entry = hist[i];
+      if (seen.has(entry.url) || (matches && !matches(entry))) continue;
+      seen.add(entry.url);
+      entries.push(entry);
+    }
+    return entries;
+  }
 
   // ======== 走到一个地址（地址栏回车、主页里点、历史记录里点）========
   // 就地（这个面板变成它）：主页、历史记录这种页面；shell 闲着时敲目录是 cd。别的开新标签页（不把跑着的东西换掉）
@@ -107,6 +163,10 @@
     if (!tw) return false;
     P = P || tw.ws.active;
     var s = String(text || "").trim().replace(/^[a-z]+:\/\/(?=(claude|paimon)\.code)/i, "");
+    if (s.startsWith("studio-file:")) {
+      try { STUDIO.openFile(tw, decodeURIComponent(s.slice(12))); } catch (_) { return false; }
+      return true;
+    }
     // 新的写法 local.claude:<账号>/<会话>/、local.paimon:<agent>/（也认 claude:、paimon:）→ 换成老的 claude.code/<账号>/<会话> 再往下走
     var nm = /^(?:local\.)?(claude|paimon):\/*([^\s]*?)\/*$/i.exec(s);
     if (nm) { var segs = nm[2].split("/").filter(Boolean), k0 = nm[1].toLowerCase(); s = k0 + ".code" + (segs.length ? "/" + (k0 === "claude" ? (segs.length > 1 ? segs[0] + "/" + segs[1] : (ccAcct || "me") + "/" + segs[0]) : pmAcct() + "/" + segs[segs.length - 1]) : ""); }
@@ -283,22 +343,22 @@
         var days = {}, order = [], seenDay = {};
         for (var i = hist.length - 1; i >= 0; i--) {
           var h = hist[i];
-          if (!f(h.title) && !f(h.url)) continue;
+          if (!f(h.title) && !f(h.path || h.url)) continue;
           var d = new Date(h.t), k = d.toDateString();
           if (seenDay[k + " " + h.url]) continue; // 同一天去过好几次的只列最近那次（同 Safari）
           seenDay[k + " " + h.url] = 1;
           if (!days[k]) { days[k] = []; order.push(k); }
-          if (days[k].length < 500) days[k].push({ h: h, i: i });
+          days[k].push({ h: h, i: i });
         }
         order.sort(function (a, b) { return new Date(b) - new Date(a); }); // 新的一天在上面
         var lastN = window.TSU_TERM && TSU_TERM.lastTabs ? TSU_TERM.lastTabs().length : 0; // 上次开着、现在没开的标签页：一个按钮全开回来
         var body = order.map(function (k) {
           var shut = !q && (k in HFOLD ? HFOLD[k] : hShut(k, days[k].length)), g = '<div class="sf-grp' + (shut ? "" : " open") + '" data-day="' + esc(k) + '"><div class="sf-c1"><i class="sf-chev"></i><i class="sf-clk"></i>' + esc(dayGroup(k)) + '</div><div class="sf-c2">' + days[k].length + " 项</div></div>";
-          return g + (shut ? "" : days[k].map(function (x) { var on = hSel === x.h.t + " " + x.h.url; return '<div class="sf-row' + (on ? " sel" : "") + '" data-go="' + esc(x.h.url) + '" data-key="' + esc(x.h.t + " " + x.h.url) + '"><div class="sf-c1">' + (FAV[kindOfURL(x.h.url)] || "") + '<span class="sf-t">' + esc(x.h.title || x.h.url) + '</span></div><div class="sf-c2">' + esc(x.h.url) + "</div></div>"; }).join(""));
+          return g + (shut ? "" : days[k].map(function (x) { var on = hSel === x.h.t + " " + x.h.url; return '<div class="sf-row' + (on ? " sel" : "") + '" data-go="' + esc(x.h.url) + '" data-key="' + esc(x.h.t + " " + x.h.url) + '"><div class="sf-c1">' + (x.h.path ? icon(x.h) : FAV[kindOfURL(x.h.url)] || "") + '<span class="sf-t">' + esc(x.h.title || x.h.url) + '</span></div><div class="sf-c2">' + esc(x.h.path ? tilde(x.h.path) : isAgentVisit(x.h) ? x.h.url.replace(/\/+$/, "") : x.h.url) + "</div></div>"; }).join(""));
         }).join("");
-        html = '<div class="sf-top"><div class="sf-title">历史记录</div><div class="sf-tools">' + (lastN ? '<button class="sf-btn" data-act="reopen-last">恢复上次的 ' + lastN + " 个标签页</button>" : "") +
+        html = '<div class="sf-top"><div class="st-page-heading">历史记录</div><div class="sf-tools">' + (lastN ? '<button class="sf-btn" data-act="reopen-last">恢复上次的 ' + lastN + " 个标签页</button>" : "") +
           '<button class="sf-btn" data-act="clear-history"' + (hist.length ? "" : " disabled") + '>清除历史记录…</button><label class="sf-find"><i class="sf-mag"></i><input class="tw-search" type="search" placeholder="搜索" spellcheck="false" autocomplete="off"></label></div></div>' +
-          '<div class="sf-table"><div class="sf-hd"><div class="sf-c1">网站</div><div class="sf-c2">地址</div></div><div class="sf-body">' + body + "</div></div>" +
+          '<div class="sf-table"><div class="sf-hd"><div class="sf-c1">名称</div><div class="sf-c2">地址</div></div><div class="sf-body">' + body + "</div></div>" +
           (order.length ? "" : '<div class="sf-empty">' + (q ? "未找到结果" : "暂无历史记录") + "</div>");
       }
       var had = host.querySelector(".tw-search"), focused = had && document.activeElement === had, sel = had ? [had.selectionStart, had.selectionEnd] : null;
@@ -370,6 +430,7 @@
       localStorage.setItem("tsu-clear-range", r);
       hist = r === "all" ? [] : hist.filter(function (h) { return h.t < from; });
       saveHist();
+      window.TSU_MD?.clearVisited?.(from);
     };
     var onKey = function (e) { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); done(false); } else if (e.key === "Enter" && e.target !== sel) { e.preventDefault(); e.stopPropagation(); done(true); } };
     document.addEventListener("keydown", onKey, true);
@@ -513,17 +574,27 @@
   }
 
   // ======== 同步：地址栏、标签页上的小图标、历史记录、窗口标题、macOS 菜单 ========
+  function toggleHistory(tw) {
+    if (!tw) return;
+    const pane = tw.ws.active;
+    if (pane?.program?.page === "history") {
+      if (tw.ws.all().length === 1) tw.ws.newTab({});
+      tw.ws.closePane(pane);
+    } else window.STUDIO.apps.open("history", tw);
+  }
   function sync(tw) {
     var B = setup(tw), P = tw.ws.active, addr = addressOf(P);
     B.show(addr);
     if (window.STUDIO) STUDIO.renderSoon(tw); // 底栏、右侧栏跟着当前标签页
-    tw.ws.tabs.forEach(function (t) { var p = t.active || tw.ws.leaves(t.root)[0].pane; record(t, p === P ? addr : addressOf(p)); });
+    tw.ws.tabs.forEach(function (t) { var p = t.active || tw.ws.leaves(t.root)[0].pane; record(p, p === P ? addr : addressOf(p)); });
     if (N && P && tw === T().front()) {
+      const onHistory = P.program?.page === "history";
+      if (onHistory !== lastMenuHistory) { lastMenuHistory = onHistory; menusSoon(); }
       var t = P.title();
       if (t !== lastTitle) { lastTitle = t; if (can("window.title")) N.call("window.title", { title: t }).catch(function () {}); }
     }
   }
-  var lastTitle = "";
+  var lastTitle = "", lastMenuHistory;
   function syncAll() { var tt = T(); if (!tt) return; tt.wins().forEach(function (w) { if (w.open && w.ws.active) w.ws.syncTitles(); }); }
   // 连接器的图（Teyvat 那颗星球是一张图片，载好得晚一点）：载好了，标签页上的图标重画一遍（不然一直是空的 / 终端的）
   document.addEventListener("tsu-logos", function () { FAV.teyvat = '<span class="bfav bf-ty">' + TYL() + "</span>"; syncAll(); });
@@ -566,12 +637,14 @@
       try { cache.value = JSON.parse(localStorage.getItem(key)); } catch (_) {}
     }
     var ready = !!program?.agentId && !program.loadingSession && program.tabLightReady?.() !== false;
+    if (cache.value && (cache.value.working || cache.value.wait || cache.value.needs || cache.value.compact)) pane.markInteracted(id);
     if (!ready && cache.value) return cache.value;
     var error = program?.errorLabel?.() || "";
     var reconnect = program?.reconnectLabel?.() || "";
     var wait = program?.waitingLabel?.() || "";
     var working = !wait && !!program?.working?.(), needs = !!program?.needsYou?.();
     var compact = !!program?.compacting?.();
+    if (ready && (working || wait || needs || compact)) pane.markInteracted(id);
     var previous = cache.value;
     if (previous && (previous.error || "") === error && !!previous.compact === compact && (previous.reconnect || "") === reconnect && previous.wait === wait && previous.working === working && previous.needs === needs) return previous;
     var current = {wait, working, needs, reconnect, compact, error};
@@ -589,17 +662,22 @@
     var light = tabLight(pane);
     return !!(light?.wait || light?.working || light?.needs);
   }
-  function statusDot(light, unread, idle) {
+  function statusDot(light, unread, idle, fresh) {
     var state = light.error || light.reconnect ? ["tab-reconnect-dot", light.error || light.reconnect]
       : light.compact ? ["tab-compact-dot", "压缩上下文"] : light.working ? ["tab-working-dot", "运行中"]
-      : (light.wait || light.needs) ? ["tab-schedule-dot", light.wait || "等待输入"] : unread ? ["", "有未读消息"] : idle ? ["tab-idle-dot", "空闲"] : null;
+      : (light.wait || light.needs) ? ["tab-schedule-dot", light.wait || "等待输入"] : unread ? ["", "有未读消息"] : fresh ? ["tab-fresh-dot", "已打开"] : idle ? ["tab-idle-dot", "空闲"] : null;
     if (!state) return "";
     return '<b class="tab-finished-dot ' + state[0] + '" aria-label="' + esc(state[1]) + '"></b>';
   }
-  function paneDot(pane) {
+  function paneIndicator(pane) {
     const light = tabLight(pane);
-    return light ? statusDot(light, pane.finishedAgent && pane.finishedAgent === pane.program?.agentId, true) : pane.program?.tmuxLight?.() || "";
+    if (!light) return {dot:pane.program?.tmuxLight?.() || ""};
+    const unread = !!pane.finishedAgent && pane.finishedAgent === pane.program?.agentId;
+    const fresh = !pane.interactedAgent || pane.interactedAgent !== (pane.program?.agentId || pane.lostSpec?.agent);
+    const showTime = fresh && !unread && !(light.error || light.reconnect || light.compact || light.working || light.wait || light.needs);
+    return {dot:statusDot(light, unread, true, fresh), showTime};
   }
+  function paneDot(pane) { return paneIndicator(pane).dot; }
   function fav(tabEl, P, panes) {
     var span = tabEl.querySelector("span");
     if (!span) return;
@@ -612,7 +690,7 @@
         }
         return true;
       });
-      var conversation = false, workingPane = null, compact = false, reconnect = "", waits = [], nyou = false;
+      var conversation = false, interacted = false, workingPane = null, compact = false, reconnect = "", waits = [], nyou = false;
       (panes || [P]).forEach(function (pane) {
         var light = tabLight(pane);
         if (!light) return;
@@ -620,6 +698,7 @@
         compact ||= light.compact;
         nyou ||= light.needs;
         conversation = true;
+        interacted ||= !!pane.interactedAgent && pane.interactedAgent === (pane.program?.agentId || pane.lostSpec?.agent);
         var wait = light.wait;
         if (light.working) {
           workingPane ??= pane;
@@ -629,8 +708,13 @@
       });
       if (P.tabPinned && unread) span.insertAdjacentHTML("afterend", '<b class="st-pin-unread" aria-label="已完成，有未读消息"></b>');
       if (P.program?.tmuxLight) span.insertAdjacentHTML("afterend", P.program.tmuxLight());
-      const dot = statusDot({reconnect, compact, working:workingPane, needs:nyou, wait:waits.join("\n")}, unread,
-        conversation || (P.program?.page && !["file", "explorer"].includes(P.program.page)));
+      const notes = P.program?.page === "changelog";
+      if (notes && !tabEl.classList.contains("on")) P.program.updateNotice = false;
+      const pageDot = window.STUDIO?.pages?.[P.program?.page]?.tabDot?.();
+      const dot = pageDot || (notes && P.program.updateNotice && !conversation
+        ? '<b class="tab-finished-dot tab-notes-dot" aria-hidden="true"></b>'
+        : statusDot({reconnect, compact, working:workingPane, needs:nyou, wait:waits.join("\n")}, unread,
+        conversation || (P.program?.page && !["file", "explorer", "history", "changelog", "web"].includes(P.program.page)), conversation && !interacted));
       if (dot) {
         span.insertAdjacentHTML("afterend", dot);
         if (animateWorkingLights && !reconnect && (compact || workingPane)) pulseWorkingDot(span.nextElementSibling);
@@ -675,9 +759,9 @@
       if (k === "claude" && Lg.claudePath) return { svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 101"><path fill="#d97757" d="' + Lg.claudePath + '"/></svg>', svgColor: true };
       var cd = k === "codex" && Lg.codex ? /d="([^"]+)"/.exec(Lg.codex) : null;
       if (cd) return { svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#000" d="' + cd[1] + '"/></svg>' };
-      return { symbol: k === "web" ? "globe" : k === "shell" ? "terminal" : k === "paimon" ? "sparkles" : "clock" };
+      return { symbol: k === "file" ? "doc" : k === "web" ? "globe" : k === "shell" ? "terminal" : k === "paimon" ? "sparkles" : "clock" };
     };
-    var hItem = function (h) { var t = h.title || h.url; return it(t.length > 60 ? t.slice(0, 60) + "…" : t, function () { go(h.url, null); }, null, null, hIco(h.url)); };
+    var hItem = function (h) { var t = h.path ? tilde(h.path) : h.title || h.url; return it(!h.path && t.length > 60 ? t.slice(0, 60) + "…" : t, function () { go(h.url, null); }, null, null, hIco(h.url)); };
     var hOk = function (h) { return ccOn() || kindOfURL(h.url) !== "claude"; };
     var dayKey = function (t) { return new Date(t).toDateString(); }, todayK = dayKey(Date.now());
     var histItems = recent(60).filter(function (h) { return hOk(h) && dayKey(h.t) === todayK; }).slice(0, 15).map(hItem);
@@ -742,18 +826,26 @@
       // 全局的「Agent 活动」（按 agent 分组）；Claude App 里是右边「后台任务」那张卡片（当前会话的）。每个 agent 自己的在它标签页底下
       S && S.panelView ? it(document.documentElement.classList.contains("st-os-claude") ? "后台任务" : "Agent 活动", function () { if (tw) S.panelView(tw, "activity"); }) : null,
     ]);
+    function recentMenu(title, filter) {
+      const entries = recent(15, filter);
+      return entries.length ? {title, items:entries.map(hItem)} : it(title, null, null, null, {enabled:false});
+    }
     var spec = [
       { title: "", place: "app", items: clean([it("设置…", function () { if (S) S.settings(tw); }, ","), S ? { title: "应用风格", items: osItems() } : null, S ? { title: "Agent 显示风格", items: uiItems() } : null]) },
       { title: "文件", place: "file", items: clean([
         it(isCa() || ccOn() || (window.TSU_CONNECTORS && TSU_CONNECTORS.on("codex")) ? "新建会话" : "新建标签页", function () { if (caNew()) return; if (tw) (tw.ws.newTabUser || tw.ws.newTab)(); }, "t"),
         isCa() || !(window.TSU_CONNECTORS && TSU_CONNECTORS.on("paimon")) ? null : it("新建 Paimon Code Agent", function () { if (tw) { var ag = A.create({}); tw.side.open(ag.id, "tab"); } }),
         ccOn() ? it("新建 Claude Code 会话", function () { if (tw) tw.side.newCC(); }) : null,
+        recentMenu("打开最近的文件", h => h.kind === "file"),
+        recentMenu("打开最近的Agent", h => isAgentVisit(h) && hOk(h)),
         it("打开位置…", function () { if (tw && tw.browser) tw.browser.focus(); }, "l"),
         sep,
         it("关闭标签页", function () { T().action("closePane"); }, "w"),
       ]) },
       { title: "显示", items: view },
       { title: "历史记录", items: [
+        it(tw?.ws.active?.program?.page === "history" ? "隐藏历史记录" : "显示所有历史记录", function () { toggleHistory(tw); }, "y", null, { symbol: "clock" }),
+        sep,
         it("返回", function () { if (isWeb) TSU_WEB.nav(pgh, "back"); }, null, null, { enabled: isWeb }),
         it("前进", function () { if (isWeb) TSU_WEB.nav(pgh, "forward"); }, null, null, { enabled: isWeb }),
         sep,
@@ -762,7 +854,6 @@
         (window.TSU_TERM && TSU_TERM.lastTabs && TSU_TERM.lastTabs().length) ? it("恢复上次的 " + TSU_TERM.lastTabs().length + " 个标签页", function () { TSU_TERM.reopenLast(); }) : null,
         sep,
       ].filter(Boolean).concat(histItems.length ? histItems.concat([sep]) : [], earlier.length ? earlier.concat([sep]) : [], [
-        it("显示全部历史记录", function () { openPage("history", tw && tw.ws.active, {}); }, "y"),
         it("清除历史记录…", clearHistory),
       ]) },
       { title: "帮助", place: "help", items: [
@@ -849,13 +940,17 @@
     var hit = function (f) { e.preventDefault(); e.stopPropagation(); f(); };
     if (!e.shiftKey && !e.altKey && e.code === "KeyL") return hit(function () { setup(tw).focus(); });
     if (e.shiftKey && !e.altKey && e.code === "Backslash") return hit(function () { overview(tw); });
-    if (!e.shiftKey && !e.altKey && e.code === "KeyY") return hit(function () { openPage("history", tw.ws.active, {}); });
+    if (!e.shiftKey && !e.altKey && e.code === "KeyY") return hit(function () { toggleHistory(tw); });
   }, true);
 
   window.TSU_BROWSER = {
     page: function (P, kind, arg) { if (kind === "dash") kind = "history"; return window.STUDIO && STUDIO.pages[kind] && kind !== "dash" ? STUDIO.page(P, kind, arg) : new PageView(P, kind); }, // 仪表盘没有了：以前存着的仪表盘标签页打开是空白页（历史记录）
     suggest: suggest, recent: recent,
-    sync: sync, fav: fav, paneDot: paneDot, tabLight: tabLight, tabActive: tabActive, go: go, address: addressOf, history: function () { return hist.slice(); }, overview: overview,
+    sessionIcon: function (id) {
+      const kind = { cc: "claude", cx: "codex", ty: "teyvat", pi: "pi", agy: "agy", dsh: "dsh" }[id.split(":")[0]] || "paimon";
+      return icon({kind, agentId:id});
+    },
+    recordFile, sync: sync, fav: fav, paneDot: paneDot, paneIndicator, tabLight: tabLight, tabActive: tabActive, go: go, address: addressOf, history: function () { return hist.slice(); }, overview: overview,
     wantsCC: function () { var tt = T(); return ccOn() && !!tt && tt.panes().some(function (p) { return p.program && p.program.page === "claude"; }) || !!document.querySelector(".ts-addr.editing"); },
   };
 })();

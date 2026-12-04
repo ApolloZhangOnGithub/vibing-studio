@@ -106,28 +106,37 @@ function setupLocalUI() {
 const UPD = { state: "none", version: "", url: "", kind: WINDOWS ? "installer" : process.env.APPIMAGE ? "appimage" : "deb", err: "", busy: false, at: 0 };
 const versionOrder = new Intl.Collator("en", { numeric: true });
 function updEmit() { for (const w of wins.values()) { try { w.bridge.emit("app.update", Object.assign({}, UPD)); } catch (e) { /* 窗口关了 */ } } }
-async function checkUpdate() {
-  if (UPD.busy || HEADLESS) return;
+let updateCheck;
+function checkUpdate() {
+  if (HEADLESS) return Promise.resolve();
+  if (!updateCheck) updateCheck = fetchUpdate().finally(() => { updateCheck = null; });
+  return updateCheck;
+}
+async function fetchUpdate() {
   UPD.busy = true; UPD.at = Date.now();
   try {
+    UPD.err = "";
     const manifest = WINDOWS ? "windows.json" : "linux.json";
     const r = await net.fetch(SERVICE + "/downloads/" + manifest, { cache: "no-store", credentials: "include" });
     if (!r.ok) throw new Error(manifest + ": HTTP " + r.status); // 没登录（下载要登录）、还没发过
     const m = await r.json(), arch = process.arch === "arm64" ? "arm64" : "x64";
-    if (!/^\d+(?:\.\d+){2,4}$/.test(m.version) || versionOrder.compare(m.version, VS_VER) <= 0) { UPD.state = "none"; UPD.err = ""; return; }
+    const target = m.version + (m.devBuild ? " Dev " + m.devBuild : "");
+    const order = versionOrder.compare(m.version, VS_VER);
+    const newer = order > 0 || (order === 0 && (m.devBuild || Infinity) > (PKG.vsDevBuild || Infinity));
+    if (!/^\d+(?:\.\d+){2,4}$/.test(m.version) || !newer) { UPD.state = "none"; UPD.err = ""; return; }
     if (WINDOWS) {
       const entry = m[arch], value = entry && (entry.url || entry);
       if (typeof value !== "string" || !value) throw new Error("No Windows installer for " + arch);
       const url = new URL(value, SERVICE + "/");
       if (url.origin !== new URL(SERVICE).origin) throw new Error("Unexpected installer origin");
-      UPD.state = "available"; UPD.version = m.version; UPD.url = url.href;
+      UPD.state = "available"; UPD.version = target; UPD.url = url.href;
     } else if (UPD.kind === "appimage") {
-      if (UPD.state === "ready" && UPD.version === m.version) return;
+      if (UPD.state === "ready" && UPD.version === target) return;
       // 网站上一个文件最多 25 MB：AppImage 切成几段放（tools/release-linux.sh），这里一段段下、接起来、核对 sha256 再换
       const rel = m[arch], parts = rel && Array.isArray(rel.parts) ? rel.parts : rel ? [String(rel)] : [];
       if (!parts.length) throw new Error("no " + arch + " AppImage");
       const dst = process.env.APPIMAGE, tmp = dst + ".download";
-      UPD.state = "downloading"; UPD.version = m.version; updEmit();
+      UPD.state = "downloading"; UPD.version = target; updEmit();
       const fd = fs.openSync(tmp, "w", 0o755), hash = crypto.createHash("sha256");
       try {
         for (const p of parts) {
@@ -142,7 +151,7 @@ async function checkUpdate() {
       fs.renameSync(tmp, dst); // 原子地换掉：正在跑的这个照旧
       UPD.state = "ready";
     } else {
-      UPD.state = "available"; UPD.version = m.version; UPD.url = /^https?:/.test(String(m.deb || "")) ? String(m.deb) : SERVICE; // deb：打开项目下载页，选择对应架构的安装包
+      UPD.state = "available"; UPD.version = target; UPD.url = /^https?:/.test(String(m.deb || "")) ? String(m.deb) : SERVICE; // deb：打开项目下载页，选择对应架构的安装包
     }
     UPD.err = "";
   } catch (e) { UPD.err = String((e && e.message) || e); if (UPD.state === "downloading") UPD.state = "none"; }
@@ -153,7 +162,7 @@ const updater = {
     if (!WINDOWS || UPD.state !== "available" || !UPD.url) throw new Error("No Windows update available");
     win.webContents.downloadURL(UPD.url);
   },
-  state: (check) => { if (check || Date.now() - UPD.at > 3600e3) checkUpdate(); return Object.assign({}, UPD); },
+  state: async (check) => { if (check || Date.now() - UPD.at > 3600e3) await checkUpdate(); return Object.assign({}, UPD); },
   // 换好的那一份重开：AppImage 用它自己那个文件（正在跑的是挂载出来的旧的那份）
   relaunch: () => { if (UPD.state !== "ready") return; app.relaunch(process.env.APPIMAGE ? { execPath: process.env.APPIMAGE, args: process.argv.slice(1) } : undefined); app.quit(); },
 };
@@ -305,7 +314,7 @@ function browserLogin(win, url) {
 function attach(win) {
   const st = loadState();
   const bridge = new Bridge(win, {
-    version: VS_VER, build: process.env.VS_BUILD || "", binDir: app.isPackaged ? path.join(process.resourcesPath, "app.asar.unpacked", "bin") : path.join(__dirname, "bin"),
+    version: VS_VER, devBuild: PKG.vsDevBuild, build: process.env.VS_BUILD || "", binDir: app.isPackaged ? path.join(process.resourcesPath, "app.asar.unpacked", "bin") : path.join(__dirname, "bin"),
     openPending: () => { const l = pendingOpen; pendingOpen = []; return l; },
     newWindow: (o) => createWindow(o).webContents.id,
     openRemote: (mac, mname) => openRemote(mac, mname),

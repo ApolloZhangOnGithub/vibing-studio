@@ -4,7 +4,7 @@
 // 大块 JSON Worker 不解析（免费版每个请求只有 10ms CPU）：写入原样交给 SQLite 的 json_each，读出由 SQLite 拼好直接转给浏览器
 // agent = 索引（id、名字、住在哪个卷、哪个文件夹……）；dir = 文件夹（卷|路径，空文件夹也在）。sess / turn 是以前连对话一起同步时的记录：
 // 现在对话只在 agent 住的卷里（不同步），这两种不再新写，留着给还没搬进卷的 agent 读
-const NS = "('agent', 'sess', 'turn', 'dir', 'tabtime', 'clip')"; // tabtime：每台设备上每个会话的标签页时间（ui/studio/tabtime.js）；clip：摘录本里的摘录、标记（ui/studio/clips.js）
+const NS = "('agent', 'sess', 'turn', 'dir', 'tabtime', 'clip', 'pref')"; // tabtime：每台设备上每个会话的标签页时间（ui/studio/tabtime.js）；clip：摘录本里的摘录、标记（ui/studio/clips.js）
 const PAGE = 1500000; // 一次拉取大约多少字节（按 data 的长度估），多了翻页
 const WEEK = 7 * 864e5;
 const HEAD = "(SELECT rev FROM store_head WHERE github_id = ?1)";
@@ -60,10 +60,10 @@ async function pull(env, uid, url) {
         FROM notices WHERE github_id = ?1 AND rev > ?2 AND (?2 > 0 OR created_at > ?3)`).bind(uid, paged ? Number.MAX_SAFE_INTEGER : since, now - WEEK),
     env.DB.prepare("SELECT COALESCE(json_group_array(json_object('name', name, 'dev', dev, 'until', until)), '[]') AS j FROM leases WHERE github_id = ?1 AND until > ?2").bind(uid, now),
     env.DB.prepare("SELECT COALESCE(json_group_array(json_object('id', id, 'name', name, 'kind', kind, 'model', model, 'os', os, 'app', app, 'hw', hw, 'relay', relay, 'access', access, 'created_at', created_at, 'last_seen', last_seen)), '[]') AS j FROM devices WHERE github_id = ?1").bind(uid),
-    env.DB.prepare("SELECT rev FROM store_head WHERE github_id = ?1").bind(uid),
+    env.DB.prepare("SELECT rev, (SELECT data FROM store WHERE github_id = ?1 AND ns = 'pref' AND id = 'defaultDensity' AND part = 0) AS density FROM store_head WHERE github_id = ?1").bind(uid),
   ]);
   const page = r[0].results[0], h = r[4].results[0];
-  return raw(`{"rows":${page.rows},"rest":${page.rest},"after":${JSON.stringify(page.after || "")},"notices":${r[1].results[0].j},"leases":${r[2].results[0].j},"devices":${r[3].results[0].j},"head":${h ? h.rev : 0},"now":${now}}`);
+  return raw(`{"rows":${page.rows},"rest":${page.rest},"after":${JSON.stringify(page.after || "")},"notices":${r[1].results[0].j},"leases":${r[2].results[0].j},"devices":${r[3].results[0].j},"defaultDensity":${JSON.stringify(h?.density ?? null)},"head":${h ? h.rev : 0},"now":${now}}`);
 }
 
 // ---- 推：[{ ns, id, part, parts, v, data, at }]（data 为 null = 删了）。整批一个 rev；json_each 在 SQLite 里拆，Worker 不解析 ----

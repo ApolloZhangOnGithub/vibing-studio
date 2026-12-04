@@ -25,7 +25,7 @@ class BridgeError extends Error {
 }
 
 const COMMANDS = ["local.info", "pty.open", "pty.attach", "pty.list", "pty.gc", "pty.write", "pty.resize", "pty.pause", "pty.resume", "pty.close", "pty.cwd",
-  "exec.start", "exec.kill", "proc.start", "proc.write", "proc.close", "proc.kill", "fs.read", "fs.write", "fs.stat", "fs.glob", "fs.list", "fs.trash", "fs.reveal", ...(WINDOWS ? ["fs.create", "fs.mkdir", "fs.rename", "connectors.detect"] : []), "cc.sessions", "cc.find", "cc.search"];
+  "exec.start", "exec.kill", "proc.start", "proc.write", "proc.close", "proc.kill", "fs.read", "fs.write", "fs.stat", "fs.glob", "fs.list", "fs.trash", "fs.reveal", "fs.openWith", "fs.chooseHandler", ...(WINDOWS ? ["fs.create", "fs.mkdir", "fs.rename", "connectors.detect"] : []), "cc.sessions", "cc.find", "cc.search"];
 
 const LINUX = process.platform === "linux";
 const real = (p) => { const s = path.resolve(p); try { return fs.realpathSync(s); } catch (e) { const d = path.dirname(s); return d === s ? s : path.join(real(d), path.basename(s)); } };
@@ -289,6 +289,33 @@ class Local {
         return {ok:true};
       }
       case "fs.mkdir": await fs.promises.mkdir(this.pathArg(a), {recursive:true}); return {ok:true};
+      case "fs.chooseHandler": {
+        const { dialog } = require("electron");
+        const target = a.url ? new URL(a.url) : null;
+        if (target && !["https:", "http:"].includes(target.protocol)) throw BridgeError.args("Expected a web URL");
+        const value = target ? target.href : this.pathArg(a);
+        const mac = process.platform === "darwin";
+        const result = await dialog.showOpenDialog({properties:["openFile"],
+          defaultPath:mac ? "/Applications" : WINDOWS ? process.env.ProgramFiles : "/usr/share/applications",
+          filters:[{name:"Applications", extensions:[mac ? "app" : WINDOWS ? "exe" : "desktop"]}]});
+        if (result.canceled || !result.filePaths.length) return;
+        const app = result.filePaths[0];
+        const cmd = mac ? "open" : WINDOWS ? app : "gio";
+        const args = mac ? ["-a", app, value] : WINDOWS ? [value] : ["launch", app, value];
+        await new Promise((resolve,reject) => {
+          const child = cp.spawn(cmd,args,{detached:true,stdio:"ignore"});
+          child.once("error",reject);
+          child.once("spawn",() => {child.unref();resolve();});
+        });
+        return {};
+      }
+      case "fs.openWith": {
+        const file = this.pathArg(a);
+        if (!fs.existsSync(file)) throw BridgeError.failed("No such file: " + a.path);
+        const error = await require("electron").shell.openPath(file);
+        if (error) throw BridgeError.failed(error);
+        return {};
+      }
       case "fs.reveal": {
         const file = this.pathArg(a);
         if (!fs.existsSync(file)) throw BridgeError.failed("No such file: " + a.path);

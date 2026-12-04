@@ -42,11 +42,40 @@
   // 用户消息里 Codex 自己塞进来的（环境、说明、提醒……）：都是 <标签> 开头
   var synthetic = function (t) { return /^\s*<[a-z_][\w-]*[\s>]/i.test(t || "") || /^\s*# AGENTS\.md instructions(?: for |\s*\n+<INSTRUCTIONS>)/.test(t || ""); }; // 还有它塞进来的 AGENTS.md 说明
   var textOf = function (content) { return (Array.isArray(content) ? content : []).filter(function (b) { return b && (b.type === "input_text" || b.type === "output_text" || b.type === "text"); }).map(function (b) { return b.text || ""; }).join("\n"); };
-  function assistantDisplayText(text) {
-    if (typeof text !== "string" || !text.trimStart().startsWith("::browser-complete{")) return text;
-    var marker = /^::browser-complete\{title=("(?:[^"\\]|\\.)*")\}$/.exec(text.trim());
-    if (!marker) return text;
-    try { return JSON.parse(marker[1]); } catch (_) { return text; }
+  function questionPart(id, questions, at, aid) {
+    if (!id || !Array.isArray(questions)) return null;
+    const fields = questions.filter(q => typeof q.title === "string" && q.title.trim());
+    if (!fields.length) return null;
+    window.TSU_TERM?.registerQuestion?.(aid, id, fields, at);
+    return {kind:"text", phase:"final", whole:true, messageId:id, at, questions:fields,
+      text:fields.map(q => [q.title,...(q.options || []).map(label => "- " + label)].join("\n")).join("\n\n")};
+  }
+  function answerDisplayText(text) {
+    const match = /(?:^|\n## My request for Codex:\s*)<send_user_message_question_reply>([\s\S]*?)<\/send_user_message_question_reply>\s*$/.exec(text);
+    if (!match) return text;
+    try {
+      const values = [].concat(JSON.parse(match[1]));
+      if (values.length && values.every(v => typeof v?.question === "string" && typeof v.answer === "string"))
+        return values.map(v => v.question + "\n" + v.answer).join("\n\n");
+    } catch (_) {}
+    return text;
+  }
+  const completionPrefix = "::browser-complete{";
+  function computerCompletion(text) {
+    if (typeof text !== "string" || !text.trimStart().startsWith(completionPrefix)) return null;
+    const match = /^::browser-complete\{title=("(?:[^"\\]|\\.)*")\}$/.exec(text.trim());
+    if (!match) return null;
+    try { return JSON.parse(match[1]); } catch (_) { return null; }
+  }
+  function recordComputerCompletion(row, title, at, id) {
+    let tool = row.parts.at(-1);
+    // A journal page can start with the receipt, with its call outside this page.
+    if (tool?.kind !== "tool" || !/^mcp__cua_repl__js(?:_reset)?$/.test(tool.name)) {
+      tool = {kind:"tool", name:"mcp__cua_repl__js", input:{}, id, t0:at, status:"done", turn:row};
+      row.parts.push(tool);
+    }
+    tool.summary = title;
+    row.last = at;
   }
   // 你说的一句：带图的，Codex 把图包成 <image name=[Image #1] path="…"> 图 </image> 放在话前面——包装去掉（不然整句当成它塞进来的、不显示），图单独取出来（同 claude.js 的 { media_type, data }）
   var userOf = function (content) {
@@ -111,23 +140,33 @@
     if (!reply || reply.error) throw new Error("无法确认当前请求状态，请重新读取。");
     return reply;
   }
-  async function showReview(pane, thread) {
+  async function showReview(pane, thread, done) {
     const host = pane.el;
     if (host.querySelector(".cx-review")) return;
     const panel = document.createElement("form");
+    panel.setAttribute("aria-label","Codex 授权请求");
     panel.className = "cx-review";
     const program = pane.program;
-    host.append(panel);
+    const composer = pane.program.gui ? host.querySelector(".gv-bottom") : pane.foot;
+    if (!composer?.parentElement) return;
+    composer.before(panel);
+    panel.dataset.thread = thread;
+    const canFocus = () => !pane.off && pane.win.ws.active === pane &&
+      (host.contains(document.activeElement) || document.activeElement === document.body);
     const add = (tag, text, parent = panel) => {
       const el = document.createElement(tag);
       el.textContent = text;
       parent.append(el);
       return el;
     };
-    const close = () => { panel.remove(); pane.focus?.(); };
+    const close = () => {
+      const focused = panel.contains(document.activeElement);
+      panel.remove();
+      if (focused && !pane.off) pane.focus?.();
+    };
     panel.onsubmit = e => e.preventDefault();
     panel.tabIndex = -1;
-    panel.focus();
+    if (canFocus()) panel.focus({preventScroll:true});
     const status = add("div", "正在读取请求…");
     const rows = [];
     let cancel;
@@ -172,6 +211,7 @@
           try {
             const reply = await reviewRequest({thread,key,result:result()});
             if (!reply.submitted) throw new Error("请求状态已变化，请重新读取。");
+            done?.();
             close();
           } catch (err) { status.textContent = err.message; }
           finally { busy = false; }
@@ -236,9 +276,15 @@
         }
       } else add("div","无法处理此类型的请求 · " + method);
       panel.append(actions,footer);
-      footer.textContent = "Enter  提交  ·  Esc  " + (cancel ? "取消" : "收起");
-      (panel.querySelector("input,select") || rows[0])?.focus();
-    } catch (err) { status.textContent = err.message; }
+      footer.textContent = (rows.length > 1 ? "↑↓  选择  ·  1–" + Math.min(rows.length,9) + "  定位  ·  " : "") + "Enter  提交  ·  Esc  " + (cancel ? "取消" : "收起");
+      if (canFocus()) (panel.querySelector("input,select") || rows[0])?.focus({preventScroll:true});
+    } catch (err) {
+      if (!panel.isConnected) return;
+      status.textContent = err.message;
+      const retry = add("button","重新读取");
+      retry.type = "button";
+      retry.onclick = () => { close(); showReview(pane,thread,done); };
+    }
   }
   // The three independent catalog reads share initialization. Forward raw JSON
   // pages for WebKit to decode; notifications have no response ID.
@@ -466,7 +512,7 @@
         if (ls[i].indexOf('"assistant"') < 0 && ls[i].indexOf("task_complete") < 0) continue;
         try { var j = JSON.parse(ls[i]), p = j.payload || {}; if (j.type === "response_item" && p.type === "message" && p.role === "assistant") last = textOf(p.content); else if (j.type === "event_msg" && p.type === "task_complete") last = p.last_agent_message || ""; } catch (e) { /* 半行 */ }
       }
-      return clip(assistantDisplayText(last), 160);
+      return clip(computerCompletion(last) ?? last, 160);
     }, function () { return ""; });
   }
   // Look up rollout files only to open a task or show its last reply. A new
@@ -723,7 +769,15 @@
       if (iname === "write_stdin") { var sm = /session_id\s*:\s*(\d+)/.exec(code); return sm ? { name: "TaskOutput", input: { task_id: sm[1], chars: q("chars") } } : scriptCall(code); }
       if (iname === "web__run") return q("q") ? { name: "web_search", input: { query: q("q") } } : { name: "WebFetch", input: { url: q("ref_id") || q("url") } };
       if (iname === "apply_patch") return patchPart(jsArg(code, "apply_patch"), cwd, true);
-      if (iname === "view_image") return { name: "Read", input: { file_path: q("path") } };
+      if (iname === "view_image") {
+        const field = /^\s*\{\s*(?:path|"path"|'path')\s*:\s*([\s\S]+?)\s*\}\s*\)/.exec(code.slice(inner.index + inner[0].length));
+        if (!field) return scriptCall(code);
+        const expr = field[1].trim();
+        const literal = /^(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`[^`$]*`)$/.test(expr);
+        if (literal) return {name:"Read", input:{file_path:jsString(expr, code)}};
+        const suffix = /\+\s*(["'])[^"']*\/([^/'"]+)\1$/.exec(expr);
+        return suffix ? {name:"Read", input:{imageLabel:suffix[2]}} : scriptCall(code);
+      }
       return scriptCall(code);
     }
     if (name === "sleep" && Number.isFinite(args.duration_ms) && args.duration_ms > 0) {
@@ -757,8 +811,8 @@
     });
     return { text: String(s || ""), code: code, sess: code === null ? sess : null };
   }
-  function result(p, o) {
-    p.secs = Math.max(0, Math.round(((p.turn && p.turn.last) || p.t0) - p.t0) / 1000);
+  function result(p, o, endedAt) {
+    if (Number.isFinite(endedAt) && Number.isFinite(p.t0)) p.secs = Math.max(0, (endedAt - p.t0) / 1000);
     if (p.agentCheck) return agentCheckResult(p, o);
     if (p.name === "wait") {
       const raw = (Array.isArray(o) ? o : [o]).map(b => typeof b === "string" ? b : b?.text || "").join("\n");
@@ -832,7 +886,17 @@
       p.summary = "Updated " + (fp.length > 1 ? fp.length + " files" : String(fp[0] || "files").split("/").pop()) + " with " + add + " addition" + (add === 1 ? "" : "s") + " and " + del + " removal" + (del === 1 ? "" : "s");
       return;
     }
-    if (p.name === "Read") { p.summary = "Viewed image"; return; }
+    if (p.name === "Read") {
+      const image = Array.isArray(o) && o.find(b => typeof b?.image_url === "string" && b.image_url.startsWith("data:image/"));
+      if (image) {
+        const comma = image.image_url.indexOf(",");
+        if (comma > 0 && image.image_url.slice(0,comma).endsWith(";base64")) {
+          p.img = {media_type:image.image_url.slice(5,comma - 7), data:image.image_url.slice(comma + 1)};
+        }
+      }
+      p.summary = "Viewed image";
+      return;
+    }
     if (p.name === "web_search") { p.summary = "Did 1 search"; p.detail = lines.slice(0, 60); return; }
     if (p.name === "WebFetch") { p.summary = lines[0] ? lines[0].slice(0, 160) : "Done"; p.detail = lines.slice(0, 200); return; }
     if (p.name === "TodoWrite") { p.summary = "Updated plan"; return; }
@@ -841,7 +905,11 @@
   }
 
   // Map app-server history into the same transcript rows as the live event stream.
-  function historyTurn(turn) {
+  function queueTime(id) {
+    return /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab]/i.test(id) ?
+      parseInt(id.slice(0,13).replace("-", ""),16) : 0;
+  }
+  function historyTurn(turn, aid) {
     var start = (turn.startedAt || turn.completedAt || 0) * 1000, rows = [], row;
     function append(ask, images, at) {
       row = {ask: ask, images: images, parts: [], at: at, cont: !ask && !images.length};
@@ -852,14 +920,21 @@
       if (item.type === "userMessage") {
         var user = userOf(item.content.map(b => b.type === "image" ? {type:"input_image", image_url:b.url} : b));
         user.images.push(...item.content.filter(b => b.type === "localImage").map(b => ({path:b.path})));
-        if (!synthetic(user.text) && (user.text.trim() || user.images.length)) append(user.text, user.images, at);
+        user.text = answerDisplayText(user.text);
+        if (!synthetic(user.text) && (user.text.trim() || user.images.length)) {
+          append(user.text, user.images, at);
+          if (item.clientId) row.clientMessageId = item.clientId;
+          if (item.clientId && window.TSU_CLIPS?.peerMessage(user.text)) row.peerClientId = item.clientId;
+        }
         continue;
       }
       if (item.type === "hookPrompt") continue;
       if (item.type === "contextCompaction") { rows.push({at:at, compact:{}}); row = null; continue; }
       if (!row) append("", [], at);
       if (item.type === "agentMessage" || item.type === "plan") {
-        row.parts.push({kind:"text", text:item.type === "agentMessage" ? assistantDisplayText(item.text) : item.text, whole:true, at:at, phase:item.phase === "final_answer" ? "final" : item.phase === "commentary" ? "progress" : ""});
+        const title = item.type === "agentMessage" ? computerCompletion(item.text) : null;
+        if (title !== null) recordComputerCompletion(row, title, at, item.id);
+        else row.parts.push(questionPart(item.id,item.questions,at,aid) || {kind:"text", text:item.text, whole:true, at:at, phase:item.phase === "final_answer" ? "final" : item.phase === "commentary" ? "progress" : ""});
       } else if (item.type === "reasoning") {
         var summary = (item.summary || []).join("\n\n");
         if (summary) row.thinking = [row.thinking, summary].filter(Boolean).join("\n\n");
@@ -893,23 +968,26 @@
         var part = {kind:"tool", name:name, input:input, id:item.id, t0:at, turn:row, status:"done"};
         const agentCheck = agentCheckKind(name);
         if (agentCheck && (!item.namespace || item.namespace === "collaboration")) part.agentCheck = agentCheck;
-        if (output != null) result(part, part.agentCheck || name === "wait" ? output : typeof output === "string" ? output : JSON.stringify(output));
+        if (output != null) result(part, part.agentCheck || name === "wait" ? output : typeof output === "string" ? output : JSON.stringify(output), item.completedAtMs);
+        if (item.durationMs != null) part.secs = item.durationMs / 1000;
         if (item.status === "interrupted" || (item.status === "inProgress" && turn.status === "interrupted" && item.exitCode == null)) {
           part.status = "interrupted";
           const ended = item.completedAtMs ?? (turn.completedAt && turn.completedAt * 1000);
-          if (item.durationMs != null) part.secs = item.durationMs / 1000;
-          else if (ended && item.startedAtMs != null) part.secs = Math.max(0, (ended - item.startedAtMs) / 1000);
-        } else if (item.status === "failed" || item.exitCode) {
+          if (item.durationMs == null && ended && item.startedAtMs != null) part.secs = Math.max(0, (ended - item.startedAtMs) / 1000);
+        } else if (item.status === "failed" || item.exitCode || item.result?.isError === true || item.success === false || (item.type === "mcpToolCall" && item.error)) {
           part.status = "error";
           if (part.agentCheck && !part.error) part.error = item.error?.message || (typeof item.error === "string" ? item.error : "Failed");
         }
-        else if ((part.agentCheck || input.collaboration) && item.status === "inProgress") part.status = "running";
+        else if (item.status === "inProgress") part.status = "running";
         row.parts.push(part);
       }
       row.last = item.completedAtMs || at;
     }
     if (row && turn.status === "interrupted") {
       row.error = "Interrupted · Codex";
+      if (turn.completedAt) row.last = turn.completedAt * 1000;
+    } else if (row && turn.status === "failed") {
+      row.error = turn.error?.message || "Codex turn failed";
       if (turn.completedAt) row.last = turn.completedAt * 1000;
     } else if (row && turn.completedAt) {
       row.last = turn.completedAt * 1000;
@@ -921,18 +999,37 @@
   // starts at the child session_meta's ordinal. Count on the file host (also over SSH).
   const childBoundaryPython = String.raw`import io, json, os, sys
 
-def metadata(path, sid, boundary):
+from contextlib import contextmanager
+
+@contextmanager
+def open_journal(path):
     if not os.path.isfile(path) and os.path.isfile(path + ".zst"):
         path += ".zst"
     if path.endswith(".zst"):
         try:
             from compression import zstd
         except ImportError:
-            import zstandard as zstd
-        stream = io.BufferedReader(zstd.open(path, "rb"))
+            try:
+                import zstandard as zstd
+            except ImportError:
+                import subprocess
+                proc = subprocess.Popen(["zstd", "-dc", "--", path], stdout=subprocess.PIPE)
+                try:
+                    yield proc.stdout
+                finally:
+                    proc.stdout.close()
+                    if proc.poll() is None:
+                        proc.terminate()
+                    proc.wait()
+                return
+        with zstd.open(path, "rb") as stream, io.BufferedReader(stream) as reader:
+            yield reader
     else:
-        stream = open(path, "rb")
-    with stream as f:
+        with open(path, "rb") as reader:
+            yield reader
+
+def metadata(path, sid, boundary):
+    with open_journal(path) as f:
         header = f.readline()
         if not header.endswith(b"\n"):
             return {"start": -1}
@@ -963,28 +1060,28 @@ def metadata(path, sid, boundary):
         data["forked"] = bool(parent or copied)
         if not boundary or not copied:
             return data
+        pos = len(header) + len(second)
         ordinal = meta.get("subagent_history_start_ordinal")
         if isinstance(ordinal, int) and ordinal >= 2:
             remaining = ordinal - 2
             while remaining:
-                start = f.tell()
                 block = f.read(256 * 1024)
                 if not block:
                     return dict(data, start=-1)
                 count = block.count(b"\n")
                 if count < remaining:
                     remaining -= count
+                    pos += len(block)
                     continue
                 i = -1
                 for _ in range(remaining):
                     i = block.index(b"\n", i + 1)
-                return dict(data, start=start + i + 1)
-            return dict(data, start=f.tell())
+                return dict(data, start=pos + i + 1)
+            return dict(data, start=pos)
         # Older copied rollouts may lack an ordinal. A native event addressed to
         # this child establishes the first owned turn; otherwise wait for more.
         turn = None
         while True:
-            pos = f.tell()
             line = f.readline()
             if not line.endswith(b"\n"):
                 return dict(data, start=-1)
@@ -994,8 +1091,149 @@ def metadata(path, sid, boundary):
                 turn = pos
             if payload.get("thread_id") == sid:
                 return dict(data, start=pos if turn is None or payload.get("type") == "thread_settings_applied" else turn)
+            pos += len(line)
 
-if sys.argv[1] == "bound":
+def unread_candidates(path, start, end):
+    questions = {}
+    with open_journal(path) as source:
+        if source.seekable():
+            # A previous snapshot can end in the middle of an append.
+            while start:
+                pos = max(0, start - 65536)
+                source.seek(pos)
+                newline = source.read(start - pos).rfind(b"\n")
+                start = pos if newline < 0 else pos + newline + 1
+                if newline >= 0:
+                    break
+            source.seek(start)
+        else:
+            remaining = start
+            while remaining:
+                chunk = source.read(min(remaining, 256 * 1024))
+                if not chunk:
+                    return []
+                remaining -= len(chunk)
+        for line in source:
+            start += len(line)
+            if end >= 0 and start > end:
+                break
+            if b'"response_item"' not in line[:256] and b'"event_msg"' not in line[:256]:
+                continue
+            if b'"questions"' not in line and b'"request_user_input_async"' not in line:
+                continue
+            try:
+                event = json.loads(line)
+                p = event["payload"]
+                if event["type"] == "response_item" and p.get("type") == "function_call" and p.get("name") == "request_user_input_async":
+                    key, fields = p.get("call_id"), json.loads(p["arguments"]).get("questions")
+                elif event["type"] == "event_msg" and p.get("type") in ("item_completed", "agent_message"):
+                    item = p.get("item", p)
+                    key, fields = item.get("id") or item.get("item_id"), item.get("questions")
+                else:
+                    continue
+                if key and isinstance(fields, list):
+                    fields = [q for q in fields if isinstance(q, dict) and isinstance(q.get("title"), str) and q["title"].strip()]
+                    if fields:
+                        questions.setdefault(key, [key, fields, event.get("timestamp")])
+            except (AttributeError, KeyError, TypeError, ValueError):
+                continue
+    return list(questions.values())
+
+def logical_ranges(path, sid, end):
+    from pathlib import Path
+    path = Path(path)
+    root = next((p.parent for p in path.parents if p.name in ("sessions", "archived_sessions")), None)
+    seen = set()
+    def visit(path, end):
+        if path in seen:
+            raise ValueError("Cycle in Codex history")
+        seen.add(path)
+        with open_journal(str(path)) as f:
+            meta = json.loads(f.readline())["payload"]
+        owner = meta.get("id") or meta["session_id"]
+        if len(seen) == 1 and sid not in (owner, meta.get("session_id")):
+            raise ValueError("Unexpected Codex session header")
+        base = meta.get("history_base")
+        if base and root:
+            parent = base["thread_id"]
+            for directory in ("sessions", "archived_sessions"):
+                match = next((f for f in (root / directory).rglob("*" + parent + ".jsonl*")
+                              if f.name.endswith((".jsonl", ".jsonl.zst"))), None)
+                if match:
+                    yield from visit(match, base["end_byte_offset"])
+                    break
+            else:
+                raise FileNotFoundError(parent)
+        floor = metadata(str(path), owner, True)["start"]
+        if floor < 0:
+            raise ValueError("Incomplete session boundary")
+        yield str(path), floor, end
+    yield from visit(path, end)
+
+def transcript_frames(ranges):
+    import base64, gzip
+    # Compact on the host. Keep all fields used by the transcript, including image
+    # attachments and compaction details, without transferring copied model inputs.
+    frame = bytearray()
+    def flush():
+        if frame:
+            print(base64.b64encode(gzip.compress(frame, compresslevel=1)).decode(), flush=True)
+            frame.clear()
+    for path, start, end in ranges:
+        with open_journal(path) as f:
+            if f.seekable():
+                f.seek(start)
+            else:
+                left = start
+                while left:
+                    data = f.read(min(left, 262144))
+                    if not data: raise EOFError(path)
+                    left -= len(data)
+            pos = start
+            while end < 0 or pos < end:
+                line = f.readline()
+                if not line:
+                    if end >= 0 and pos < end: raise EOFError(path)
+                    break
+                pos += len(line)
+                if not line.endswith(b"\n") or (end >= 0 and pos > end): break
+                event = json.loads(line)
+                kind, source = event["type"], event["payload"]
+                if kind == "compacted":
+                    history = source.get("replacement_history")
+                    data = {k:source[k] for k in ("message","retained_context") if k in source}
+                    if isinstance(history, list):
+                        messages = [v for v in history if v.get("type") == "message"]
+                        data["retainedMessages"] = len(messages)
+                        if not any(m.get("text","").strip() for role in ("user_messages","assistant_messages")
+                                   for m in (source.get("retained_context") or {}).get(role, [])):
+                            data["replacement_history"] = [{"type":"message","role":v.get("role"),
+                                "content":[{"text":b["text"]} for b in v.get("content",[]) if isinstance(b.get("text"),str)]}
+                                for v in messages]
+                    event["payload"] = data
+                elif kind == "session_meta":
+                    event["payload"] = {"cwd":source.get("cwd")}
+                elif kind == "response_item" and source.get("type") == "reasoning":
+                    event["payload"] = {"type":"reasoning","summary":source.get("summary")}
+                elif kind not in ("response_item","event_msg","turn_context"):
+                    continue
+                else:
+                    frame.extend(line)
+                    if len(frame) >= 524288: flush()
+                    continue
+                frame.extend(json.dumps(event, ensure_ascii=False, separators=(",",":")).encode() + b"\n")
+                if len(frame) >= 524288: flush()
+    flush()
+
+if sys.argv[1] in ("questions", "frames"):
+    path, sid = sys.argv[2:4]
+    start, end = map(int, sys.argv[4:])
+    ranges = logical_ranges(path, sid, end) if start < 0 else [(path,start,end)]
+    if sys.argv[1] == "frames":
+        transcript_frames(ranges)
+    else:
+        print(json.dumps([q for segment,lo,hi in ranges for q in unread_candidates(segment,lo,hi)]))
+elif sys.argv[1] == "bound":
     print(json.dumps(metadata(sys.argv[2], sys.argv[3], True)))
 else:
     result = {}
@@ -1012,6 +1250,40 @@ else:
     return {child:true, forked:"forkedFromId" in t ? !!t.forkedFromId : undefined,
       parent:t.forkedFromId || t.parentThreadId || spawn?.parent_thread_id,
       at:t.createdAt ? t.createdAt * 1000 : undefined, label:spawn?.agent_path};
+  }
+  let filterWarmQueue = Promise.resolve();
+  async function readFilterFrames(path, sid, cut, current, accept) {
+    const st = await LOC.stat(path);
+    if (!st) throw new Error("找不到会话记录");
+    const scope = LOC.hostKey("cx-filter-prefix-v1:" + path);
+    let [meta, ...frames] = await LOC.cachedHistory(scope).catch(() => []);
+    let start = -1;
+    if (meta && cut === meta.cut && st.size === meta.size && st.mtime === meta.mtime) {
+      frames.forEach(accept);
+      return;
+    }
+    if (meta?.cut > 0 && meta.cut <= cut && st.size >= meta.size && (st.size > meta.size || st.mtime === meta.mtime)) {
+      const tail = new Uint8Array(await LOC.read(path, {offset:meta.cut-meta.tail.length, max:meta.tail.length}));
+      if (tail.length === meta.tail.length && tail.every((b,i) => b === meta.tail[i])) start = meta.cut;
+    }
+    if (!current()) return;
+    if (start < 0) frames = [];
+    else frames.forEach(accept);
+    if (start < 0 || start !== cut) await new Promise((resolve,reject) => {
+      let partial = "", errors = "";
+      const proc = LOC.proc({argv:["python3","-c",childBoundaryPython,"frames",path,sid,String(start),String(cut)]}, (chunk, stderr) => {
+        if (!current()) { proc.kill(); return; }
+        if (stderr) { errors = (errors + chunk).slice(-2000); return; }
+        const lines = (partial + chunk).split("\n");
+        partial = lines.pop();
+        for (const line of lines) if (line) { frames.push(line); accept(line); }
+      }, (code, reason) => code || partial.trim() ? reject(new Error(reason || errors || "会话记录读取不完整")) : resolve());
+      proc.started.catch(reject);
+    });
+    if (!current()) return [];
+    const n = Math.min(192, Math.max(0,cut));
+    const tail = n ? [...new Uint8Array(await LOC.read(path,{offset:cut-n,max:n}))] : [];
+    await LOC.cacheHistory(scope,{cut,size:st.size,mtime:st.mtime,tail},frames,0).catch(() => {});
   }
   function Runtime(aid, info, historyOnly) {
     var rt = this, sid = aid.slice(3), subs = [], turns = [], sess = { id: sid, title: info.title || sid.slice(0, 8), turns: turns, todo: { items: [] }, ctx: 0, window: 0, updated: info.mtime || 0 };
@@ -1030,7 +1302,35 @@ else:
         at:typeof meta.at === "number" ? meta.at : Date.parse(meta.at) || 0
       } : null;
     }
-    var emit = function (t, d) { subs.slice().forEach(function (f) { try { f(t, d); } catch (e) { console.error(e); } }); };
+    let errorRefresh = 0;
+    function scheduleTabErrors() {
+      if (historyOnly || errorRefresh) return;
+      errorRefresh = requestAnimationFrame(() => {
+        errorRefresh = 0;
+        const indexed = prefix && prefix.errors != null;
+        const start = indexed && prefix.packed ? turns.length :
+          indexed && prefix.anchor ? turns.indexOf(prefix.anchor) : 0;
+        const errors = indexed && start >= 0 ? prefix.errors.slice() : [];
+        for (let i = Math.max(0,start); i < turns.length; i++) if (TSU_TERM.turnHasError(turns[i])) errors.push(TSU_TERM.errorKey(turns[i]));
+        let unconfirmed = 0;
+        for (const entry of sentWait) {
+          if (entry.unconfirmed) unconfirmed++;
+          else if (entry.err) errors.push(TSU_TERM.errorKey(entry));
+        }
+        const ignored = TSU_TERM.ignoredErrors(agent.id), count = errors.length;
+        const unread = errors.reduce((n,key) => n + Number(!ignored.has(key)),0);
+        if (unread === rt.tabErrors && count === rt.errorCount && unconfirmed === rt.unconfirmedCount) return;
+        rt.errorCount = count;
+        rt.unconfirmedCount = unconfirmed;
+        rt.tabErrors = unread;
+        TSU_TERM.refreshErrorBadges(agent.id,count,unconfirmed,unread);
+      });
+    }
+    rt.refreshErrors = scheduleTabErrors;
+    var emit = function (t, d) {
+      if (t === "reset" || t === "prepend" || t === "append" || t === "turn" || t === "status") scheduleTabErrors();
+      subs.slice().forEach(function (f) { try { f(t, d); } catch (e) { console.error(e); } });
+    };
     rt.on = function (fn) { subs.push(fn); if (subs.length === 1) start(); return function () { subs = subs.filter(function (f) { return f !== fn; }); if (!subs.length) stop(); }; };
     rt.fire = emit;
     var reconnectingWrites = new Set();
@@ -1180,7 +1480,9 @@ else:
         var next = items.map(function (item) {
           var imageNumber = 0;
           var text = item.input.map(function (part) { return part.type === "text" ? part.text : "[Image #" + (++imageNumber) + "]"; }).join(" ");
-          return { id: item.id, at: known.get(item.id) || observed, key: item.clientUserMessageId || item.id, paths: item.input.filter(p => p.type === "localImage").map(p => p.path), caption: item.input.filter(part => part.type === "text").map(part => part.text).join(" "), text: text, ours: true, sending: false };
+          // The queue protocol returns a UUIDv7 even when it omits created_at_ms.
+          const created = queueTime(item.id) || known.get(item.id) || observed;
+          return { id: item.id, at: created, key: item.clientUserMessageId || item.id, paths: item.input.filter(p => p.type === "localImage").map(p => p.path), caption: item.input.filter(part => part.type === "text").map(part => part.text).join(" "), text: text, ours: true, sending: false };
         });
         for (var key of deliveredQueueKeys) {
           if (!next.some(item => item.key === key)) deliveredQueueKeys.delete(key);
@@ -1204,7 +1506,7 @@ else:
         return entry.previewImages;
       }
       var pending = local.map(x => ({key:x.key, text:x.text, at:x.at, first:x.at, ours:true, delivery:x.q ? "queue" : x.waitingDispatch ? "local" : x.steerTurn ? "steer" : "current",
-        sending:!x.q && !x.err, images:images(x), err:x.err === "Codex 服务正在重启，请重试" ? "Codex 在重启期间未接收此消息" : x.err, local:!!x.err, li:sentWait.indexOf(x)}));
+        sending:!x.q && !x.err, unconfirmed:!!x.unconfirmed, images:images(x), err:x.err === "Codex 服务正在重启，请重试" ? "Codex 在重启期间未接收此消息" : x.err, local:!!x.err, li:sentWait.indexOf(x)}));
       var matched = new Set(), external = [];
       for (var q of serverQueue) {
         var i = local.findIndex(x => x.key === q.key);
@@ -1298,7 +1600,7 @@ else:
       throw new Error("无法定位 Codex 会话的历史分界");
     }
     rt.earlier = async function () {
-      if (!rt.more() || loadingNow || readingHistory) return false;
+      if (!rt.more() || loadingNow || readingHistory || installing) return false;
       var generation = gen, rows;
       readingHistory = true;
       rt.historyProgress = -1; emit("historyProgress");
@@ -1329,7 +1631,7 @@ else:
           }
           var older = await listTurns(parentCursor, 4, "full");
           if (gen !== generation) return false;
-          rows = older.data.reverse().flatMap(historyTurn);
+          rows = older.data.reverse().flatMap(turn => historyTurn(turn, agent.id));
           parentCursor = older.nextCursor; inherited = !!parentCursor;
         }
         // A separately loaded page can end exactly where a goal continuation begins.
@@ -1384,7 +1686,7 @@ else:
     // 发出去、Codex 还没写进记录的那几句：先画成「排着」（灰底的「❯ 原话」），记录里出现了就划掉——不然要等它答了这句话才冒出来，像被吞了
     var pendingKey = "tsu-cx-awaiting-log:" + sid, sentWait = [];
     try {
-      var savedPending = JSON.parse(sessionStorage.getItem(pendingKey) || "[]");
+      var savedPending = historyOnly ? [] : JSON.parse(sessionStorage.getItem(pendingKey) || "[]");
       if (Array.isArray(savedPending)) sentWait = savedPending.filter(x => x && typeof x.text === "string" && Number.isFinite(x.at)).map(x => x.paths?.length && x.text === "(image)" ? {...x, text:""} : x);
     } catch (e) {}
     sentWait.forEach(entry => { if (!entry.key) entry.key = crypto.randomUUID(); });
@@ -1392,12 +1694,16 @@ else:
     function failedEntries() {
       try { return JSON.parse(localStorage.getItem(failureKey())) || {}; } catch (_) { return {}; }
     }
-    for (var saved of Object.values(failedEntries())) {
+    for (var saved of historyOnly ? [] : Object.values(failedEntries())) {
       if (saved.err && !sentWait.some(entry => entry.key === saved.key)) sentWait.push(saved);
     }
-    function storeFailure(entry, error) {
+    for (const entry of sentWait) {
+      if (entry.err && /追加消息未获投递确认|追加消息尚未写入会话记录/.test(entry.err)) entry.unconfirmed = true;
+    }
+    function storeFailure(entry, error, unconfirmed = false) {
       if (!sentWait.includes(entry)) return;
       entry.err = error;
+      entry.unconfirmed = unconfirmed;
       var entries = failedEntries();
       if (error) entries[entry.key] = entry;
       else delete entries[entry.key];
@@ -1411,20 +1717,24 @@ else:
     for (const entry of sentWait) {
       if (entry.waitingDispatch && !entry.err) storeFailure(entry, "本地发送在投递前中断，请重试");
     }
-    rt.editUnsent = function (li, at) {
-      var entry = sentWait[li];
+    function removeFailure(li, at) {
+      const entry = sentWait[li];
       if (!entry?.err || entry.at !== at) return null;
-      var draft = {text:entry.text, images:(entry.paths || []).map(path => ({
-        path, media_type:"image/" + path.split(".").pop().toLowerCase().replace(/^jpg$/, "jpeg")
-      }))};
       storeFailure(entry, "");
       sentWait.splice(li, 1);
       savePending(); emit("status");
-      return draft;
+      return entry;
+    }
+    rt.cancelUnsent = (li, at) => !!removeFailure(li, at);
+    rt.editUnsent = function (li, at) {
+      const entry = removeFailure(li, at);
+      return entry && {text:entry.text, images:(entry.paths || []).map(path => ({
+        path, media_type:"image/" + path.split(".").pop().toLowerCase().replace(/^jpg$/, "jpeg")
+      }))};
     };
     rt.retryOne = function (li, at) {
       var entry = sentWait[li];
-      if (!entry?.err || entry.at !== at) return;
+      if (!entry?.err || entry.unconfirmed || entry.at !== at) return;
       var message = (entry.paths || []).map(path => '[Image: "' + path + '"]').concat(entry.text).join(" ").trim();
       if (rt.send(message, null, {queue: entry.q})) {
         storeFailure(entry, "");
@@ -1458,8 +1768,43 @@ else:
       before.leadingPrompts.sort((a,b) => a.submittedAt - b.submittedAt);
       if (!loadingNow) emit("turn", before);
     }
+    // Codex records the user prompt again at delivery, followed by a receipt
+    // containing the same client ID as the queue. Keep the prompt at submission.
+    function placePeerPrompt(turn) {
+      const key = turn.peerClientId;
+      const queued = serverQueue.find(q => q.key === key);
+      const at = queued?.at || queueTime(key);
+      deliveredQueueKeys.add(key);
+      if (queued) serverQueue = serverQueue.filter(q => q !== queued);
+      if (!at || at > turn.at) return;
+      turn.submittedAt = at;
+      const awaitingHistory = rt.more() && at < turns[0]?.at;
+      const before = !awaitingHistory && turns.find(t => t !== turn && !t.promptMoved && (t.ask || t.images?.length) && t.at > at && t.at <= turn.at);
+      const wasMoved = !!turn.promptMoved;
+      const old = wasMoved && turns.find(t => t.leadingPrompts?.includes(turn));
+      if (old && old !== before) {
+        old.leadingPrompts = old.leadingPrompts.filter(t => t !== turn);
+        if (!loadingNow && !historyOnly) emit("turn", old);
+      }
+      turn.promptMoved = awaitingHistory || !!before;
+      if (before && before !== old) {
+        (before.leadingPrompts ||= []).push(turn);
+        before.leadingPrompts.sort((a,b) => a.submittedAt - b.submittedAt);
+        if (!loadingNow && !historyOnly) emit("turn", before);
+      }
+      if (!loadingNow && !historyOnly && wasMoved !== turn.promptMoved) emit("turn", turn);
+      if (!historyOnly && !awaitingHistory) window.TSU_CLIPS?.delivered(agent.id, {key}, before || turn,
+        before ? "prompt-" + before.leadingPrompts.indexOf(turn) : "ask");
+    }
+    function confirmDelivery(id) {
+      if (!id) return;
+      const index = sentWait.findIndex(entry => entry.unconfirmed && entry.key === id);
+      if (index >= 0) removeFailure(index, sentWait[index].at);
+    }
     function restorePromptOrder() {
-      if (Object.keys(promptOrder).length) turns.forEach(t => placePrompt(t));
+      const saved = Object.keys(promptOrder).length > 0;
+      if (sentWait.some(entry => entry.unconfirmed)) for (const t of turns) confirmDelivery(t.clientMessageId);
+      turns.forEach(t => { if (t.peerClientId) placePeerPrompt(t); else if (saved) placePrompt(t); });
     }
     var wnorm = function (t) { return String(t || "").replace(/\r\n/g, "\n").trim(); };
     function newTurn(text, at, imgs) {
@@ -1470,14 +1815,17 @@ else:
       var entry = sentWait.length ? dropSent(text, at, cur.images.length) : null;
       if (entry) cur.submittedAt = entry.at;
       placePrompt(cur, entry);
+      if (entry) {
+        const owner = cur.promptMoved ? turns.find(t => t.leadingPrompts?.includes(cur)) : cur;
+        if (owner) window.TSU_CLIPS?.delivered(agent.id,entry,owner,owner === cur ? "ask" : "prompt-" + owner.leadingPrompts.indexOf(cur));
+      }
       return cur;
     }
     function dropSent(text, at, imageCount) {
       var hit = sentWait.findIndex(function (x) {
-        return !x.waitingDispatch && (!x.err || x.unconfirmed) && (!at || at >= x.at) && (imageCount == null || (x.paths || []).length === imageCount) && wnorm(x.text) === wnorm(text);
+        return !x.waitingDispatch && !x.err && (!at || at >= x.at) && (imageCount == null || (x.paths || []).length === imageCount) && wnorm(x.text) === wnorm(text);
       });
       if (hit >= 0) {
-        if (sentWait[hit].unconfirmed) storeFailure(sentWait[hit], "");
         var [entry] = sentWait.splice(hit, 1);
         if (entry.q) {
           var item = serverQueue.find(q => q.key === entry.key) || serverQueue.find(q =>
@@ -1525,10 +1873,17 @@ else:
       }
     }
     function assistantText(text, phase, at, source, id) {
-      text = assistantDisplayText(text);
       if (!text || !text.trim()) return null;
       var t = ensureTurn(at), last = t.parts[t.parts.length - 1];
       if (t.codexLiveText && (t.codexLiveText.item === id || text.endsWith(t.codexLiveText.text))) delete t.codexLiveText;
+      const title = computerCompletion(text);
+      if (title !== null) {
+        messageStreaming = false;
+        lastTextChange = 0;
+        lastOut = Math.max(lastOut, at);
+        recordComputerCompletion(t, title, at, id);
+        return t;
+      }
       if (last && last.kind === "text" && ((id && last.messageId === id) ||
           (last.text === text && last.source !== source))) return null;
       messageStreaming = false;
@@ -1571,7 +1926,7 @@ else:
           settle(cur);
           if (!loadingNow) emit("turn", cur);
         }
-        cur = null; var c = { compact: { summary: String(p.message || "").trim() }, at: at }; if (Array.isArray(p.replacement_history)) c.compact.retainedMessages = p.replacement_history.filter(item => item?.type === "message").length;
+        cur = null; var c = { compact: { summary: String(p.message || "").trim() }, at: at }; if (Number.isInteger(p.retainedMessages)) c.compact.retainedMessages = p.retainedMessages; else if (Array.isArray(p.replacement_history)) c.compact.retainedMessages = p.replacement_history.filter(item => item?.type === "message").length;
         var retained = p.retained_context || {};
         var entries = [];
         for (var role of ["user", "assistant"]) {
@@ -1590,6 +1945,27 @@ else:
         turns.push(c); return c; }
       if (j.type === "event_msg") {
         if (p.type === "task_started") { pendingModelCalls.clear(); messageStreaming = false; lastTextChange = 0; }
+        if ((p.type === "item_completed" && p.item?.questions?.length) || (p.type === "agent_message" && p.questions?.length)) {
+          const item = p.item || p, part = questionPart(item.id || item.item_id, item.questions, at, agent.id);
+          if (part) {
+            const turn = ensureTurn(at);
+            const old = turn.parts.find(x => x.messageId === part.messageId);
+            if (old) Object.assign(old,part); else turn.parts.push(part);
+            turn.last = at;
+            messageStreaming = false;
+            return turn;
+          }
+        }
+        if (p.type === "item_completed" && p.item?.type === "UserMessage" && p.item.client_id) {
+          confirmDelivery(p.item.client_id);
+          if (cur) cur.clientMessageId = p.item.client_id;
+        }
+        if (p.type === "item_completed" && p.item?.type === "UserMessage" && p.item.client_id &&
+            cur && window.TSU_CLIPS?.peerMessage(cur.ask) && userOf(p.item.content || []).text === cur.ask) {
+          cur.peerClientId = p.item.client_id;
+          placePeerPrompt(cur);
+          return cur;
+        }
         if (p.type === "item_started" && p.item?.type === "AgentMessage") {
           messageStreaming = true; lastOut = Math.max(lastOut, at);
         }
@@ -1645,7 +2021,7 @@ else:
             match.parsedCommand = item.parsed_cmd;
             match.input.command = command;
             match.input.workdir = item.cwd;
-            result(match, { output: JSON.stringify({output: item.aggregated_output || "", exit_code: item.exit_code}) });
+            result(match, { output: JSON.stringify({output: item.aggregated_output || "", exit_code: item.exit_code}) }, at);
             return cur;
           }
         }
@@ -1663,8 +2039,7 @@ else:
         }
         if (p.type === "task_complete") { if (running && running !== "?" && p.turn_id && p.turn_id !== running) return null; for (const entry of sentWait) {
           if (entry.steerTurn && entry.steerTurn === (p.turn_id || running) && !entry.err && entry.at <= at) {
-            entry.unconfirmed = true;
-            storeFailure(entry, "此轮已结束，追加消息未获投递确认。请重试。");
+            storeFailure(entry, "此轮已结束，追加消息未获投递确认。", true);
           }
         } turnEndedAt = Math.max(turnEndedAt, at); assistantText(p.last_agent_message, "final_answer", at, "completion"); if (at >= sentAt) sentAt = 0; running = null; if (cur) { settle(cur); var dsec = p.duration_ms ? p.duration_ms / 1000 : p.completed_at && p.started_at ? p.completed_at - p.started_at : ((cur.last || at) - cur.at) / 1000; cur.stats = { secs: Math.max(1, Math.round(dsec)), verb: "Worked", at: at }; cur.last = at; } return cur; }
         if (p.type === "turn_aborted") { if (running && running !== "?" && p.turn_id && p.turn_id !== running) return null; if (at >= sentAt) sentAt = 0;
@@ -1672,7 +2047,7 @@ else:
           var abortedId = p.turn_id || running;
           var stranded = sentWait.filter(x => x.steerTurn && x.steerTurn === abortedId);
           if (stranded.length) {
-            stranded.filter(x => !x.err).forEach(x => storeFailure(x, "追加消息尚未写入会话记录，请确认后重试"));
+            stranded.filter(x => !x.err).forEach(x => storeFailure(x, "追加消息尚未写入会话记录", true));
           }
           running = null;
           if (!cur) return null;
@@ -1718,6 +2093,8 @@ else:
             ensureTurn(runAt || at).goalContinuation = true;
             return previous;
           }
+          const answered = answerDisplayText(u.text);
+          if (answered !== u.text) { const t = newTurn(u.text,at,u.images); t.ask = answered; return t; }
           if ((!u.text.trim() && !u.images.length) || synthetic(u.text)) return null;
           lastIn = Math.max(lastIn, at);
           return newTurn(u.text, at, u.images);
@@ -1740,6 +2117,12 @@ else:
         var po = pollOf(p), tg = po && sessOf[po.sess];
         if (po && !po.chars && (p.call_id || p.id)) pendingPolls.set(p.call_id || p.id, at);
         if (tg && (p.call_id || p.id)) { byCall[p.call_id || p.id] = { poll: tg, chars: po.chars }; return null; }
+        if (p.type === "function_call" && p.name === "request_user_input_async") {
+          try {
+            const part = questionPart(p.call_id, JSON.parse(p.arguments).questions, at, agent.id);
+            if (part) { const t = ensureTurn(at); t.parts.push(part); t.last = at; return t; }
+          } catch (_) {}
+        }
         var tp = toolPart(p, info.cwd), t3 = ensureTurn(at);
         var part = { kind: "tool", name: tp.name, input: tp.input || {}, status: p.type === "web_search_call" ? "done" : "running", id: p.call_id || p.id, t0: at, turn: t3 };
         if (tp.agentCheck) part.agentCheck = tp.agentCheck;
@@ -1783,7 +2166,7 @@ else:
           }
         }
         if (pp.poll) { delete byCall[p.call_id]; return more(pp.poll, p.output, at, pp.chars); }
-        if (!pp.nativeCommand) result(pp, p.output);
+        if (!pp.nativeCommand) result(pp, p.output, at);
         if (pp.name === "Agent" && pp.status === "done" && pp.input.childThreadId && !children.has(pp.input.childThreadId)) {
           childTask(pp.input.childThreadId, pp.input.target, pp.t0);
         }
@@ -1801,7 +2184,8 @@ else:
       if (q !== activeQuestion) throw new Error("问题已变化");
       const result = {answers:Object.fromEntries(q.questions.map((x,i) =>
         [x.id,{answers:answers[i].labels.concat(answers[i].text ? [answers[i].text] : [])}]))};
-      await reviewRequest({thread:sid,key:q.id,result});
+      const receipt = await reviewRequest({thread:sid,key:q.id,result});
+      if (!receipt.submitted) throw new Error("问题已变化");
       updateInput("",Date.now());
     };
     function updateInput(label, at) {
@@ -1818,14 +2202,35 @@ else:
         }).catch(() => {}).finally(() => { readingQuestion = false; });
       }
       if (inputLabel === label) return;
+      approvalEpoch++;
       inputLabel = label;
       emit("status"); emit("state");
     }
     rt.inputWait = () => activeQuestion ? "" : inputLabel;
     rt.inputActionLabel = () => window.TSU_I18N?.lang?.() === "en" ? "Review request" : "处理请求";
+    let approvalEpoch = 0;
+    rt.syncApproval = function (pane) {
+      if (!pane.program || pane.program.agentId !== agent.id || pane.off || pane.side) return;
+      const open = pane.el.querySelector(".cx-review");
+      if (inputLabel !== "Waiting for approval" && !(inputLabel === "Waiting for your answer" && !activeQuestion && !readingQuestion)) {
+        if (open?.dataset.automatic) {
+          const focused = open.contains(document.activeElement);
+          open.remove();
+          if (focused && pane.win.ws.active === pane) pane.focus();
+        }
+        pane.reviewEpoch = null;
+        return;
+      }
+      if (pane.reviewEpoch === approvalEpoch || open) return;
+      pane.reviewEpoch = approvalEpoch;
+      rt.openInput(pane);
+      const form = pane.el.querySelector(".cx-review");
+      if (form) form.dataset.automatic = "true";
+      else pane.reviewEpoch = null;
+    };
     rt.openInput = function (pane) {
       const thread = childThreadId(sid);
-      if (thread && inputLabel) showReview(pane, thread);
+      if (thread && inputLabel) showReview(pane, thread, () => updateInput("",Date.now()));
     };
     function refreshInput() {
       if (!(busy || inputLabel) || document.hidden || inputChecking || !childThreadId(sid) || Date.now() - inputSampleAt < 5000) return;
@@ -1939,14 +2344,109 @@ else:
       }
       return page;
     }
+    // Prepare the logical thread's question index independently of transcript pagination.
+    let questionLoad;
+    async function preloadQuestions(path, generation) {
+      const st = await LOC.stat(path);
+      if (!st || generation !== gen) return;
+      const cacheKey = LOC.hostKey("cx-journal-questions-v2:" + agent.id);
+      const previous = JSON.parse(localStorage.getItem(cacheKey) || "null");
+      if (previous?.path === path && previous.size === st.size && previous.mtime === st.mtime) {
+        window.TSU_TERM.setQuestionIndex(agent.id, previous.ids);
+        return;
+      }
+      const packed = path.endsWith(".zst");
+      const append = !packed && previous?.path === path && st.size > previous.size;
+      const reply = await LOC.exec({cmd: "python3 -c " + shq(childBoundaryPython) + " questions " +
+        shq(path) + " " + shq(sid) + " " + (append ? previous.size : -1) + " " + (packed ? -1 : st.size)});
+      if (generation !== gen) return;
+      if (reply.code) throw new Error(reply.err || "Cannot read Codex questions");
+      const ids = new Set(append ? previous.ids : []);
+      for (const [id, fields, time] of JSON.parse(reply.out)) {
+        ids.add(id);
+        window.TSU_TERM.registerQuestion(agent.id,id,fields,typeof time === "number" ? time : ts(time));
+      }
+      // A live append may have arrived while the host was reading its snapshot.
+      for (const turn of turns) for (const part of turn.parts || []) if (part.questions) ids.add(part.messageId);
+      const snapshot = {path,size:st.size,mtime:st.mtime,ids:[...ids]};
+      localStorage.setItem(cacheKey, JSON.stringify(snapshot));
+      window.TSU_TERM.setQuestionIndex(agent.id, snapshot.ids);
+    }
+    let prefix, prepared, installing = false;
+    function seedFilterHistory(g) {
+      if (!rt.more()) { prefix = null; return; }
+      const path = info.path, packed = path.endsWith(".zst");
+      prefix = {g, path, cut:packed ? -1 : historyStart, anchor:turns[0], packed};
+      const warm = () => g === gen && subs.length ? prepareFilterPrefix() : null;
+      filterWarmQueue = filterWarmQueue.then(warm).catch(e => console.warn("Codex filter preload:",e.message));
+    }
+    function prepareFilterPrefix() {
+      if (!prefix) return Promise.resolve(null);
+      if (prepared) return prepared;
+      const snapshot = prefix, current = () => snapshot.g === gen;
+      prepared = (async () => {
+        const history = new Runtime(aid,{...info},true);
+        let decoding = Promise.resolve(), decodeError;
+        async function decode(frame) {
+          if (!current() || decodeError) return;
+          const bytes = Uint8Array.fromBase64 ? Uint8Array.fromBase64(frame) : Uint8Array.from(atob(frame), ch => ch.charCodeAt(0));
+          const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+          await history.readHistory((await new Response(stream).text()).split("\n"),current,false);
+        }
+        // Decode in journal order while the host is still reading later frames.
+        await readFilterFrames(snapshot.path,sid,snapshot.cut,current,frame => {
+          decoding = decoding.then(() => decode(frame)).catch(error => { decodeError = error; });
+        });
+        await decoding;
+        if (decodeError) throw decodeError;
+        if (!current()) return null;
+        await history.readHistory([],current,true);
+        const rows = history.session().turns;
+        snapshot.errors = rows.filter(TSU_TERM.turnHasError).map(TSU_TERM.errorKey);
+        scheduleTabErrors();
+        return {...snapshot, rows};
+      })().catch(e => { if (current()) prepared = null; throw e; });
+      return prepared;
+    }
+    rt.filterReady = async function () {
+      await rt.historyReady();
+      if (retryHistoryAt) throw new Error("无法读取完整会话记录");
+      return prepareFilterPrefix();
+    };
+    rt.filterTurns = snapshot => snapshot && prefix && snapshot.g === gen ?
+      snapshot.rows.concat(snapshot.packed ? [] : turns.slice(snapshot.anchor ? turns.indexOf(snapshot.anchor) : 0)) : turns;
+    rt.useFilterHistory = async function (snapshot) {
+      if (snapshot === undefined) snapshot = await rt.filterReady();
+      if (!snapshot || !prefix || snapshot.g !== gen) return;
+      installing = true;
+      try {
+        while (readingHistory) await new Promise(resolve => setTimeout(resolve, 12));
+        if (!prefix || snapshot.g !== gen) return;
+        const remove = snapshot.packed ? turns.length : snapshot.anchor ? turns.indexOf(snapshot.anchor) : 0;
+        if (remove < 0) throw new Error("会话历史已变更，请重新打开筛选");
+        const suffix = turns.slice(remove);
+        turns.length = 0;
+        for (const turn of snapshot.rows) turns.push(turn);
+        for (const turn of suffix) turns.push(turn);
+        historyStart = historyFloor; inherited = false; parentCursor = null;
+        prefix = prepared = null;
+        restorePromptOrder();
+        emit("reset");
+        return true;
+      } finally { installing = false; }
+    };
     let retryHistoryAt = 0;
-    rt.historyReady = () => loading || load();
+    rt.questionsReady = () => { if (!loading) load(); return questionLoad; };
+    rt.historyReady = async () => { await (loading || load()); await questionLoad; };
     function load() {
       var g = ++gen;
+      prefix = prepared = null;
       retryHistoryAt = 0;
       loadingNow = true;
       rt.historyProgress = -1; emit("historyProgress");
-      loading = withPath().then(async function (pth) {
+      const pathReady = withPath();
+      questionLoad = pathReady.then(pth => pth && preloadQuestions(pth,g)).catch(console.warn);
+      loading = pathReady.then(async function (pth) {
         if (g !== gen) return;
         if (!pth) { rt.tabLightReady = !!(info.fresh || info.live); emit("reset"); emit("status"); return; }
         if (pth.endsWith(".zst")) {
@@ -1962,13 +2462,14 @@ else:
             if (item.type === "subAgentActivity") childActivity(item, at);
             if (item.type === "collabAgentToolCall") legacyChildActivity(item, at);
           }
-          var rows = recent.flatMap(historyTurn);
+          var rows = recent.flatMap(turn => historyTurn(turn, agent.id));
           readChildIndex(g).catch(() => {});
           turns.length = 0;
           turns.push(...rows);
           restorePromptOrder();
           historyStart = 0; parentCursor = latest.nextCursor; inherited = !!parentCursor;
           offset = 0; cur = previousNativeTurn = reportedEnd = null; running = null; liveBusy(); rt.tabLightReady = true;
+          seedFilterHistory(g);
           emit("reset"); emit("status");
           return;
         }
@@ -2007,6 +2508,7 @@ else:
           sess.updated = st.mtime;
           turns.forEach(function (t) { if (t !== cur || !running) settle(t); });
           liveBusy(); rt.tabLightReady = true;
+          seedFilterHistory(g);
           emit("reset"); emit("status");
         });
       }).catch(function (e) {
@@ -2028,8 +2530,9 @@ else:
       cxRpc("thread/goal/get", { threadId: id }).then(function (reply) {
         if (id !== sid || !reply.result || !("goal" in reply.result)) return;
         var g = reply.result.goal;
-        var next = g && g.status === "active" ? { text: g.objective, at: g.createdAt * 1000, checking: false, iterations: 0 } : null;
-        if (JSON.stringify(next) === JSON.stringify(agent.goal)) return;
+        var next = g && g.status === "active" ? { text: g.objective, usedSeconds: Number.isFinite(g.timeUsedSeconds) ? g.timeUsedSeconds : null, checking: false, iterations: 0 } : null;
+        if (next && agent.goal?.text === next.text && "usedSeconds" in agent.goal) { agent.goal.usedSeconds = next.usedSeconds; return; }
+        if (!next && !agent.goal) return;
         agent.goal = next;
         emit("config");
         emit("status");
@@ -2116,6 +2619,7 @@ else:
           emit("status"); emit("state");
         }
         if (view.version !== liveVersion && view.item && view.text &&
+            !completionPrefix.startsWith(view.text.trimStart()) && !view.text.trimStart().startsWith(completionPrefix) &&
             !row.parts.some(p => p.messageId === view.item || p.text === view.text)) {
           if (row.codexLiveText?.text !== view.text || row.codexLiveText?.item !== view.item) {
             lastTextChange = Date.now(); messageStreaming = true;
@@ -2308,9 +2812,9 @@ else:
         : cxSeq([["thread/resume", {threadId: sid, excludeTurns: true}], ["thread/queue/add", {threadId: sid, clientUserMessageId: clientId, input: input}]]);
       return sessionWrite(request).then(function (reply) {
         if (steerTurn && reply && reply.error && /no active turn|turn (?:has |already )?(?:ended|completed)|expected.*turn.*(?:mismatch|got)|no turn in progress/i.test(reply.error.message || "")) {
-          return startTurn(text);
+          return startTurn(text, entry);
         }
-        if (steerTurn && /thread not found|no active worker/i.test(String(reply?.error?.message || ""))) return startTurn(text);
+        if (steerTurn && /thread not found|no active worker/i.test(String(reply?.error?.message || ""))) return startTurn(text, entry);
         if (!reply || reply.result == null) throw new Error(String(reply && reply.error && (reply.error.message || reply.error) || "无响应"));
         setTimeout(poll, 600);
       });
@@ -2319,20 +2823,20 @@ else:
       if (fallbackTurn && fallbackTurn !== "?") return queueIn(text, fallbackTurn, entry);
       var statusReply = await cxRpc("thread/read", {threadId: sid, includeTurns: false});
       var state = statusReply?.result?.thread?.status?.type;
-      if (state === "idle" || state === "notLoaded") return startTurn(text);
+      if (state === "idle" || state === "notLoaded") return startTurn(text, entry);
       var reply = await cxRpc("thread/turns/list", { threadId: sid, limit: 1, sortDirection: "desc" });
       var turns = reply && reply.result && reply.result.data;
       if (!Array.isArray(turns)) {
-        return startTurn(text);
+        return startTurn(text, entry);
       }
       var latest = turns[0];
       if (latest && latest.status === "inProgress") return queueIn(text, latest.id, entry);
-      return startTurn(text);
+      return startTurn(text, entry);
     }
-    async function startTurn(text, fresh) {
+    async function startTurn(text, entry, fresh) {
         var sh = takeShots(text), input = sh.args.map(arg => ({type: "localImage", path: arg.slice(8)}));
         if (sh.text) input.push({type: "text", text: sh.text});
-        var params = {threadId: sid, input: input, model: modelSel || undefined, effort: rt.currentEffort() || undefined};
+        var params = {threadId: sid, clientUserMessageId: entry.key, input: input, model: modelSel || undefined, effort: rt.currentEffort() || undefined};
         var started = await sessionWrite(() => fresh ? cxRpc("turn/start", params) : cxSeq([["thread/resume", {threadId: sid, excludeTurns: true}], ["turn/start", params]]));
         if (started.result?.turn?.id) { effortSel = ""; running = started.result.turn.id; sentAt = runAt = Date.now(); setBusy(true); }
         if (!started.result?.turn?.id) throw new Error(String(started.error?.message || started.error || "Codex 未确认发送"));
@@ -2369,7 +2873,7 @@ else:
           var created = await sessionWrite(() => cxRpc("thread/start", {cwd: info.cwd || home(), model: modelSel || undefined}));
           if (!created.result?.thread?.id) throw new Error(created.error?.message || created.error || "Codex 未创建会话");
           rekey(created.result.thread.id);
-          await startTurn(text, true);
+          await startTurn(text, entry, true);
         } else if (options?.queue) {
           await queueIn(text, null, entry);
         } else {
@@ -2377,7 +2881,7 @@ else:
         }
       }).catch(function (err) {
         sentAt = 0;
-        storeFailure(entry, /server is draining/i.test(err.message) ? "Codex 在重启期间未接收此消息" : err.message);
+        storeFailure(entry, /server is draining/i.test(err.message) ? "Codex 在重启期间未接收此消息" : err.message, /^(?:timeout|noreply|无响应|Codex 未确认发送)$/i.test(err.message));
       }).finally(function () { sendingCount--; liveBusy(); });
       return true;
     };
@@ -2435,7 +2939,7 @@ else:
           if (!needThread()) return true;
           if (!arg) { say(agent.goal ? "Goal: " + agent.goal.text : "No goal set · /goal <objective> to set one, /goal clear to clear"); return true; }
           if (/^(clear|off|stop|cancel|none)$/i.test(arg)) { cxRpc("thread/goal/clear", { threadId: sid }).then(function (j) { if (!j || j.result === undefined) return fail(j); agent.goal = null; emit("config"); say("Goal cleared"); }); return true; }
-          cxRpc("thread/goal/set", { threadId: sid, objective: arg, status: "active" }).then(function (j) { if (!j || j.result === undefined) return fail(j); agent.goal = { text: arg, at: Date.now(), checking: false, iterations: 0 }; emit("config"); say("Goal set: " + arg); });
+          cxRpc("thread/goal/set", { threadId: sid, objective: arg, status: "active" }).then(function (j) { if (!j || j.result === undefined) return fail(j); agent.goal = { text: arg, usedSeconds: j.result?.goal?.timeUsedSeconds ?? 0, checking: false, iterations: 0 }; emit("config"); say("Goal set: " + arg); });
           return true;
         case "review":
           if (!needThread()) return true;
@@ -2523,7 +3027,7 @@ else:
       });
       return Promise.resolve({ groups: [{ title: "Needs input", items: needs }, { title: "Working", items: working }, { title: "Completed", items: done }].filter(function (g) { return g.items.length; }), running: working.length - (busy ? 1 : 0) });
     };
-    if (historyOnly) rt.readHistory = async function (lines, current) {
+    if (historyOnly) rt.readHistory = async function (lines, current, finish = true) {
       let deadline = performance.now() + 4;
       for (const line of lines) {
         feedLine(line);
@@ -2533,7 +3037,7 @@ else:
           deadline = performance.now() + 4;
         }
       }
-      turns.forEach(settle);
+      if (finish) turns.forEach(t => settle(t));
     };
   }
 

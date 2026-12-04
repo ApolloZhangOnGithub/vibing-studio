@@ -6,12 +6,25 @@ final class DesktopWindow: NSWindow {
   var dragRegions: [NSRect] = []
 
   var imageWheelZoom = false
+  var imageTrackpadPan = false
+  var onImagePan: ((NSEvent, NSPoint) -> Void)?
   var diagramZoomRect: NSRect?
   var onDiagramMagnify: ((CGFloat, NSPoint) -> Void)?
 
   override func sendEvent(_ event: NSEvent) {
     let wheelZoom = event.type == .scrollWheel && imageWheelZoom &&
       !event.hasPreciseScrollingDeltas && event.scrollingDeltaY != 0
+    if event.type == .scrollWheel, imageTrackpadPan, event.hasPreciseScrollingDeltas,
+       !event.phase.isEmpty || !event.momentumPhase.isEmpty,
+       event.modifierFlags.intersection([.control, .command]).isEmpty,
+       let rect = diagramZoomRect, let cv = contentView, let onImagePan {
+      let local = cv.convert(event.locationInWindow, from: nil)
+      let point = NSPoint(x: local.x, y: cv.isFlipped ? local.y : cv.bounds.height - local.y)
+      if rect.contains(point) {
+        onImagePan(event, point)
+        return
+      }
+    }
     if event.type == .magnify || wheelZoom, let rect = diagramZoomRect, let cv = contentView {
       let local = cv.convert(event.locationInWindow, from: nil)
       let top = NSPoint(x: local.x, y: cv.isFlipped ? local.y : cv.bounds.height - local.y)

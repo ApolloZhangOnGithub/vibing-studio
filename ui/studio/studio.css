@@ -63,7 +63,7 @@ html.termapp .termwin .tlab.off + * { }
 .st-act button { width: 38px; height: 38px; border: 0; padding: 0; background: none; color: inherit; cursor: pointer; border-radius: 6px; display: flex; align-items: center; justify-content: center; }
 .st-act button[hidden] { display: none; }
 .st-act button svg { width: 24px; height: 24px; }
-.st-act button:hover { color: var(--st-hi); }
+.st-act button:hover { background: var(--st-hover); color: color-mix(in srgb, var(--st-dim) 50%, var(--st-hi)); }
 .st-act button.on { color: var(--st-hi); background: var(--st-hover2); } /* 点着的那个：一块圆角底色（同 VS Code）*/
 .st-act .st-grow { flex: 1; }
 html:not(.termapp) .st-act { display: none; }
@@ -92,6 +92,12 @@ html.termapp:not(.st-tb-newTab) .st-lay > [data-l="newtab"], html.termapp:not(.s
 html.termapp .termwin .tabs { height: 30px; background: var(--st-bg2); border-bottom: 1px solid var(--st-line); color: var(--st-dim); font: var(--st-fs) var(--st-font); overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
 html.termapp .termwin .tabs::-webkit-scrollbar { display: none; }
 html.termapp .termwin .tab { flex: 0 1 auto; min-width: 90px; max-width: 220px; gap: 1ch; padding: 0 5px 0 1.2ch; border-right: 1px solid var(--st-line); position: relative; background: none; } /* 左边、图标和字之间各一个字宽（同 VS Code）*/
+html.termapp.st-os-vscode .gtabs > .tab:not(.on):has(+ .tab:not(.on)),
+html.termapp.st-os-vscode .gtabs > .tab:not(:has(~ .tab)) { border-right-color: transparent; }
+html.termapp.st-os-vscode .gtabs > .tab:not(.on):has(+ .tab:not(.on))::after {
+  content: ""; position: absolute; right: 0; top: 25%; height: 50%; width: 1px; background: var(--st-line); pointer-events: none;
+}
+.drag-ghost > .st-ico { vertical-align: middle; margin-right: 6px; }
 html.termapp .termwin .tab span { text-align: left; }
 html.termapp .termwin .tab.on { background: var(--st-bg); color: var(--st-fg); }
 html.termapp .termwin .gtabs > .tab.on { background-color: var(--st-tab-selected, var(--st-bg)); }
@@ -106,6 +112,9 @@ html.termapp .termwin .tab.on > i:not(.st-ico) { visibility: visible; }
 html.termapp .termwin .tab > i:not(.st-ico):hover { background: var(--st-hover2); color: var(--st-hi); }
 html.termapp .termwin .tab .st-ico { order: 0; visibility: visible; width: auto; border-radius: 0; background: none !important; } /* 图标不是关闭按钮：不吃 .tab i 的悬停底色 */
 html.termapp .termwin .tab > span { order: 1; }
+.tab-error-count { order: 1; flex: none; font: inherit; }
+.tab-error-count > b { color: var(--st-red); font-weight: inherit; }
+html.termapp.st-os-terminal .termwin .pt-tabs .tab-error-count { order: 2; }
 .st-ico { flex: none; font-weight: 700; font-size: inherit; font-style: normal; text-align: left; }
 .st-ico.st-i-pm > img.pm-av { width: 1.15em; height: 1.15em; vertical-align: -0.22em; } /* Paimon 的 agent：派蒙的头像 */
 .st-ico.st-i-ty { display: inline-flex; align-items: center; } /* Teyvat 的 agent：提瓦特那颗星球（同侧栏里它的图标） */
@@ -120,7 +129,9 @@ html.termapp .termwin .tab > span { order: 1; }
 /* ---- 面包屑：标签条下面一行 ---- */
 .st-crumbs { flex: none; display: block; height: 22px; line-height: 22px; padding: 0 12px; background: var(--st-bg); color: var(--st-dim); font: var(--st-fs) var(--st-font); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: left; }
 .st-crumbs .st-ico { display: inline-block; min-width: 0; margin-right: 4px; }
-.st-file-trail { display: flex; align-items: center; height: 100%; font-size: 12px; font-weight: 400; }
+:root { --st-path-font: var(--st-font); --st-path-size: 12px; }
+html.st-os-claude { --st-path-font: -apple-system, BlinkMacSystemFont, "PingFang SC", system-ui, sans-serif; }
+.st-file-trail { display: flex; align-items: center; height: 100%; font: 400 var(--st-path-size) var(--st-path-font); color: var(--st-dim); }
 .st-file-trail .st-file-dirs, .st-file-trail b { overflow: hidden; text-overflow: ellipsis; }
 .st-file-dirs button { appearance: none; background: transparent; border: 0; padding: 0; color: inherit; font: inherit; cursor: pointer; }
 .st-file-dirs button:hover { color: var(--st-fg); text-decoration: underline; }
@@ -137,7 +148,9 @@ html:not(.termapp) .st-crumbs { display: none; }
 .tpane.st-mapclear .st-map { background: transparent; border-left: 0; }
 .tpane.st-mapclear .st-map .st-view { background: transparent; }
 .tpane.st-mapclear .st-map:hover .st-view { background: rgba(127, 127, 127, 0.2); }
-.tpane.st-hasmini > .screen, .tpane.st-hasmini > .xt, .tpane.st-hasmini .st-fbody { margin-right: 71px; } /* 输入栏不让：缩略图只到它上面 */
+.tpane.st-hasmini { --st-map-space: 71px; }
+.tpane.st-hasmini > .screen, .tpane.st-hasmini > .xt, .tpane.st-hasmini .st-fbody { margin-right: var(--st-map-space); } /* 输入栏不让：缩略图只到它上面 */
+.tpane.st-hasmini > .jump { margin-left: calc(var(--st-map-space) / -2); }
 /* 仅滚动时显示：浮在内容上（不占地方），平时看不见；手动滚动时浮现，停下一会儿淡出；指着、拖着时不消失（同 macOS 的浮动滚动条） */
 .tpane.st-mapfloat > .st-map { opacity: 0; pointer-events: none; transition: opacity 0.25s; box-shadow: -6px 0 16px rgba(0, 0, 0, 0.12); }
 .tpane.st-mapfloat > .st-map.show { opacity: 1; pointer-events: auto; }
@@ -268,11 +281,12 @@ html:not(.termapp) .st-crumbs { display: none; }
 .st-doc-refs { display:inline-flex; flex-wrap:wrap; max-width:100%; column-gap:4ch; vertical-align:top; }
 .st-doc-refs a { color:inherit; overflow-wrap:anywhere; white-space:normal; }
 .st-doc { margin: 0; padding: 10px 16px 40px; background: transparent !important; -webkit-user-select: text; user-select: text; }
-.st-img { position: absolute; inset: 0; display: flex; overflow: auto; overscroll-behavior: contain; }
+.st-img { position: absolute; inset: 0; display: flex; overflow: auto; overscroll-behavior: none; }
 .st-img::-webkit-scrollbar { display: block; width: 10px; height: 10px; }
 .st-img::-webkit-scrollbar-thumb { background: color-mix(in srgb, currentColor 46%, transparent); border: 2px solid transparent; background-clip: padding-box; border-radius: 6px; }
 .st-img::-webkit-scrollbar-track, .st-img::-webkit-scrollbar-corner { background: transparent; }
 .st-img img { display: block; flex: none; margin: auto; max-width: 100%; max-height: 100%; width: auto; height: auto; object-fit: contain; background: repeating-conic-gradient(rgba(127, 127, 127, 0.15) 0% 25%, transparent 0% 50%) 50% / 16px 16px; }
+.st-img-canvas { position: relative; display: flex; flex: none; width: 100%; height: 100%; }
 .st-img-surface { position: relative; flex: none; margin: auto; overflow: clip; contain: layout paint; }
 .st-img-surface img { position: absolute; inset: 0 auto auto 0; margin: 0; max-width: none; max-height: none; transform-origin: top left; will-change: transform; }
 .st-html-frame { display: block; width: 100%; height: 100%; border: 0; }
@@ -342,6 +356,7 @@ html.light .st-savedlg .sd-yes:hover { background: #1a85ff; }
 .st-xname { font-weight: 700; color: var(--st-hi); }
 .st-xdesc { line-height: 1.5; }
 .st-sbox { margin: 8px 10px; }
+.st-hit-prefix { display: inline-block; max-width: 30%; overflow: hidden; text-overflow: ellipsis; direction: rtl; vertical-align: bottom; }
 .st-sres { flex: 1; min-height: 0; overflow-y: auto; padding: 0 0 20px; }
 .st-spad { padding: 2px 12px 6px; }
 .st-sgh { display: flex; gap: 4px; padding: 2px 12px; cursor: pointer; white-space: nowrap; overflow: hidden; }
@@ -371,6 +386,7 @@ html.termapp.st-nosel :is(input, textarea) { -webkit-user-select: text !importan
 .st-menu { position: fixed; z-index: 95; min-width: 220px; max-width: 440px; padding: 4px; background: var(--st-canvas); color: var(--st-fg); border: 1px solid var(--st-line); box-shadow: var(--st-shadow); font: var(--st-fs) var(--st-font); outline: 0; -webkit-user-select: none; user-select: none; }
 .st-mrow { display: flex; align-items: baseline; gap: 4px; padding: 1px 8px 1px 4px; line-height: 1.75; border-radius: 3px; white-space: nowrap; cursor: pointer; }
 .st-mrow.on { background: var(--st-active); color: var(--st-hi); }
+.st-mrow.dim:not(.on) { color: var(--st-dim); }
 .st-mrow.off { color: var(--st-faint); cursor: default; }
 .st-mchk { flex: none; width: 2ch; text-align: center; color: var(--st-hi); }
 .st-mlab { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -436,6 +452,7 @@ html.termapp .ts-addr .ts-afav { display: none; }
 html.termapp .termwin .ts-list .ts-row.ts-rhead:hover { background: none; }
 /* 标题行右边的小图标：筛选（漏斗：空心 = 全部，实心 = 只看在跑的）、全部折叠 */
 .ts-ic { display: inline-block; width: var(--ttu-cell, 1ch); height: 1em; vertical-align: -0.14em; background: currentColor; }
+.st-hbtn[data-h="running"] .ts-ic { width: 16px; height: 16px; }
 .ts-ic.filter { -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M2.5 3.5h11L9.2 8.6v3.9l-2.4 1.2V8.6z' fill='none' stroke='black' stroke-width='1.2' stroke-linejoin='round'/%3E%3C/svg%3E") center / 12px 12px no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M2.5 3.5h11L9.2 8.6v3.9l-2.4 1.2V8.6z' fill='none' stroke='black' stroke-width='1.2' stroke-linejoin='round'/%3E%3C/svg%3E") center / 12px 12px no-repeat; }
 .ts-ic.filter.on { -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M2.5 3.5h11L9.2 8.6v3.9l-2.4 1.2V8.6z' fill='black' stroke='black' stroke-width='1.2' stroke-linejoin='round'/%3E%3C/svg%3E") center / 12px 12px no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M2.5 3.5h11L9.2 8.6v3.9l-2.4 1.2V8.6z' fill='black' stroke='black' stroke-width='1.2' stroke-linejoin='round'/%3E%3C/svg%3E") center / 12px 12px no-repeat; background: var(--st-hi); }
 .ts-ic.collapse { -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect x='2.8' y='2.8' width='10.4' height='10.4' rx='1.6' fill='none' stroke='black' stroke-width='1.5'/%3E%3Cpath d='M5.6 8h4.8' stroke='black' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E") center / 12px 12px no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect x='2.8' y='2.8' width='10.4' height='10.4' rx='1.6' fill='none' stroke='black' stroke-width='1.5'/%3E%3Cpath d='M5.6 8h4.8' stroke='black' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E") center / 12px 12px no-repeat; }
@@ -452,14 +469,15 @@ html.termapp .ts-addr:not(.editing):hover input { color: var(--st-fg); }
 html.termapp .tgroup { display: flex; flex-direction: column; flex: 1 1 0; min-width: 0; min-height: 0; background: var(--st-bg); }
 html.termapp .tgbody { flex: 1 1 auto; min-height: 0; display: flex; position: relative; }
 html.termapp .tgbody > .tpane { flex: 1 1 auto; position: absolute; inset: 0; } /* 这一组开着的几个叠在一起（都留在页面上，见 live.js bodyPanes） */
+.parked-tab-grid { position: absolute; inset: 0; display: flex; visibility: hidden; pointer-events: none; }
 html.termapp .tgbody { isolation: isolate; } /* 叠着的几个的 z-index 只在这一组里比 */
 /* 藏着的：挪到屏幕外（transform，只动合成层，不重排、不重算样式）、垫在当前那个下面。排好的样子、滚动位置都还在，切过去只是换个 class。
    不用 content-visibility:hidden（露出来要把整棵子树的样式重算一遍，大会话十来毫秒）、visibility / pointer-events（会往下继承，一改整棵子树重算）、inert（WebKit 里要好几秒） */
 html.termapp .tgbody > .tpane.tpoff { transform: translateX(-400vw); opacity: 0; z-index: -1; }
-/* Stacking opaque conversation panes avoids relaying out long transcripts in WebKit.
-   Keep the normal offscreen behavior when a different editor is in front. */
+/* Keep inactive transcripts laid out for fast tab switches. Their tpoff opacity
+   also keeps them out of the composited image at fractional split boundaries. */
 html.termapp .tgbody.chat-front > .tpane.chat-layer:where(:not(.tov-live-hover)) {
-  transform: none; opacity: 1; isolation: isolate; background-color: var(--st-bg);
+  transform: none; isolation: isolate; background-color: var(--st-bg);
 }
 html.termapp .panes .divider { background: var(--st-line); }
 /* 当前组里当前的标签：上沿一条亮线；别的组里当前的标签字暗一点（同 VS Code）*/
@@ -510,6 +528,11 @@ html.termapp .st-shdr { font-size: var(--st-fs); }
 html.termapp .termwin .ts-list:focus, .st-sres:focus { outline: none; }
 html.termapp .termwin .ts-list:focus .kfocus, .st-sres:focus .kfocus { background: var(--st-active); box-shadow: inset 0 0 0 1px var(--st-hover2); }
 /* 输入框的字、光标、占位字都明确跟配色方案（不继承，免得在别的底色上看不见）*/
+/* Search fields share the connector search typography, including the native caret metrics. */
+html.termapp .termwin :is(input[type="search"], .xv-q, .ts-q, .ss-q, .tov-q, .st-search input, .st-pin input, .fp-filter input, .fp-find input, .cm-search input[type="text"]) {
+  font: 13px/normal var(--st-ui-font, -apple-system, BlinkMacSystemFont, "PingFang SC", system-ui, sans-serif);
+}
+.st-sbox input { padding: 0; margin: 0; align-self: stretch; }
 html.termapp :is(.st-search, .st-pin, .ts-addr.editing) input { color: var(--st-fg); caret-color: var(--st-fg); }
 html.termapp :is(.st-search, .st-pin, .ts-addr) input::placeholder { color: var(--st-dim); opacity: 1; }
 .st-item.st-update { color: var(--st-onacc); background: var(--st-hi); border-radius: 3px; font-weight: 700; }
@@ -590,11 +613,8 @@ html.termapp .ts-addr.editing input { text-align: left; }
 html.termapp .tpane .topgap, html.termapp .tpane .topgap.on { display: none !important; }
 /* 搜索框右边三个开关（同 VS Code）：Aa 区分大小写、ab 全字匹配、.* 正则；开着的是实的一块 */
 .st-sopts { flex: none; display: flex; gap: 2px; }
-/* 搜索的范围：打开的 Agent / 全部 Agent（分段的两个按钮，选中的那个有底色） */
-.st-sscope { display: flex; gap: 2px; margin: 2px 12px 6px; padding: 2px; border-radius: 6px; background: var(--st-hover2, rgba(127, 127, 127, .12)); }
-.st-sscope button { flex: 1 1 auto; min-width: 0; height: 22px; padding: 0 6px; border: 0; border-radius: 4px; background: none; color: var(--st-dim); font: 12px var(--st-font-ui, var(--st-font)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; } /* 三段按字的宽度分（「打开的 Agent」最长），不折行 */
-.st-sscope button:hover { color: var(--st-hi); }
-.st-sscope button.on { background: var(--st-bg); color: var(--st-hi); box-shadow: 0 0 0 .5px rgba(0, 0, 0, .12), 0 1px 2px rgba(0, 0, 0, .08); }
+.st-shdr .st-sscope { flex: 0 1 auto; min-width: 0; max-width: 10em; field-sizing: content; margin: 0 4px 0 auto; height: 22px; padding-inline: 4px; border: 0; border-radius: 4px; font: inherit; font-size: 11px; background-color: var(--st-bg); color: var(--st-fg); }
+
 .st-sopts button { min-width: 22px; height: 20px; padding: 0 3px; border: 1px solid transparent; border-radius: 3px; background: none; color: var(--st-dim); font: 11px var(--st-font); cursor: pointer; }
 .st-sopts button:hover { background: var(--st-hover2); color: var(--st-hi); }
 .st-sopts button.on { background: var(--st-active); border-color: var(--st-hover2); color: var(--st-hi); }
@@ -644,14 +664,20 @@ html .st-mkey, html .st-marr { font-size: 12px; }
 html .st-msep { margin: 5px 8px; }
 /* macOS 风格里自己画的菜单（原生菜单关掉时、浏览器里）：同 macOS 的菜单——半透明磨砂、选中的一行是强调色；深色 / 浅色跟着外观走
    （VS Code、Pure Terminal 用配色方案的颜色，本来就跟着主题；Claude App 的在 claudeapp.css） */
-html.st-macos .st-menu { padding: 5px; border: 0.5px solid rgba(255, 255, 255, 0.14); border-radius: 10px; background: rgba(38, 38, 42, 0.86); -webkit-backdrop-filter: blur(24px) saturate(1.6); backdrop-filter: blur(24px) saturate(1.6); color: #ececef; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35); font: 13px/1 -apple-system, BlinkMacSystemFont, "PingFang SC", system-ui, sans-serif; }
-html.st-macos.light .st-menu { border-color: rgba(0, 0, 0, 0.12); background: rgba(246, 246, 248, 0.86); color: #1d1d1f; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.16); }
+:is(html.st-macos .st-menu, .st-menu.st-menu-compact) { padding: 5px; border: 0.5px solid rgba(255, 255, 255, 0.14); border-radius: 10px; background: rgba(38, 38, 42, 0.86); -webkit-backdrop-filter: blur(24px) saturate(1.6); backdrop-filter: blur(24px) saturate(1.6); color: #ececef; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35); font: 13px/1 -apple-system, BlinkMacSystemFont, "PingFang SC", system-ui, sans-serif; }
+:is(html.st-macos.light .st-menu, html.light .st-menu-compact) { border-color: rgba(0, 0, 0, 0.12); background: rgba(246, 246, 248, 0.86); color: #1d1d1f; box-shadow: 0 10px 30px rgba(0, 0, 0, 0.16); }
 html.st-macos .st-mrow { line-height: 22px; padding: 0 10px 0 4px; border-radius: 5px; }
-html.st-macos .st-mrow.on { background: var(--mac-accent, #0a84ff); color: #fff; }
-html.st-macos .st-mrow.on :is(.st-mkey, .st-mval, .st-marr, .st-mico, .st-mchk) { color: rgba(255, 255, 255, 0.88); }
-html.st-macos .st-mrow.off { color: rgba(128, 128, 134, 0.8); }
+html.st-macos .st-mrow.on, .st-menu-compact .st-mrow.on { background: var(--mac-accent, #0a84ff); color: #fff; }
+html.st-macos .st-mrow.on :is(.st-mkey, .st-mval, .st-marr, .st-mico, .st-mchk), .st-menu-compact .st-mrow.on :is(.st-mkey, .st-mval, .st-marr, .st-mico, .st-mchk) { color: rgba(255, 255, 255, 0.88); }
+html.st-macos .st-mrow.off, .st-menu-compact .st-mrow.off { color: rgba(128, 128, 134, 0.8); }
 html.st-macos :is(.st-mkey, .st-mval, .st-marr) { color: rgba(128, 128, 134, 0.95); }
-html.st-macos .st-msep { margin: 4px 8px; background: rgba(128, 128, 134, 0.3); }
+html.st-macos .st-msep, .st-menu-compact .st-msep { margin: 4px 8px; background: rgba(128, 128, 134, 0.3); }
+.st-menu.st-menu-compact { min-width: 0; width: max-content; max-width: calc(100vw - 8px); }
+.st-menu-compact .st-mkey:empty { display: none; }
+.st-menu-compact .st-mico { width: 14px; height: 14px; margin-right: 3px; color: inherit; }
+.st-menu-compact .nested .st-mico { margin-left: 12px; }
+.st-menu-compact .st-mico svg { width: 14px; height: 14px; }
+.st-menu-compact .st-mrow { height: 23px; box-sizing: border-box; cursor: default; }
 /* ---- 自定义布局（同 VS Code 的 Customize Layout）：顶上居中的一块；每行图标、名字（勾着的 ✓）、快捷键、组名 ---- */
 .st-lpick { width: min(560px, calc(100% - 40px)); outline: 0; padding-bottom: 6px; }
 .st-lph { display: flex; align-items: center; gap: 2px; padding: 8px 8px 6px 14px; }
@@ -966,7 +992,7 @@ html.termapp .termwin .tlab.st-sright > .ts-grip::after { left: -1px; }
 .ss-avbtn:hover .ss-avshuf, .ss-avbtn:focus-visible .ss-avshuf { opacity: 1; }
 .st-glob.st-globbar { position: relative; z-index: 2; flex: none; flex-direction: row; gap: 2px; margin: 0 8px 0 4px; align-self: center; }
 .st-glob.st-globbar button { width: 26px; height: 22px; border: 0; padding: 0; border-radius: 5px; background: none; color: var(--st-dim); display: flex; align-items: center; justify-content: center; cursor: pointer; position: relative; }
-.st-glob.st-globbar button:hover { color: var(--st-hi); background: var(--st-hover2); }
+.st-glob.st-globbar button:hover { background: var(--st-hover); }
 .st-glob.st-globbar button svg { width: 16px; height: 16px; }
 .st-glob.st-globbar .st-avatar { width: 17px; height: 17px; font-size: 8px; }
 .st-glob.st-globbar button.st-badge::after { right: 3px; bottom: 1px; width: 6px; height: 6px; }
@@ -1436,7 +1462,8 @@ html.light .am-chart.am-boxed { background: rgba(0, 0, 0, .03); }
 .tr-host .am-th { min-height: 26px; background: var(--am-bg, var(--st-bg2)); border-bottom: 1px solid var(--st-line); }
 .tr-host .am-th .am-c { font-size: 11.5px; font-weight: 400; color: var(--st-dim); }
 .tr-host .am-th .am-c.on, .tr-host .am-th .am-c:hover { color: var(--st-hi); }
-.tr-host .am-th .am-c.am-name, .tr-host .am-total .am-c.am-name { padding-left: 34px; } /* 展开的尖 10 + 4 + 标志 14 + 6 */
+.tr-host .am-th .am-c.am-name { padding-inline-start: 0; }
+.tr-host .am-total .am-c.am-name { padding-left: 34px; } /* 展开的尖 10 + 4 + 标志 14 + 6 */
 .tr-host .am-tr.am-total { background: var(--am-bg, var(--st-bg2)); border-bottom: 0; border-top: 1px solid var(--st-line); font-weight: 400; }
 .tr-host .am-tr.am-total:hover { background: var(--am-bg, var(--st-bg2)); }
 .tr-host .am-total .am-c { color: var(--st-hi); }
@@ -1563,6 +1590,7 @@ html.st-focus .tpane, html.st-focus .tpane:focus, html.st-focus .tpane.active { 
 /* 浏览器里（不是 Mac 上的 App）：没有窗口，左上角不画红黄绿三个假按钮——网页就是整页的 App */
 html:not(.native-app) #win .bar > i[data-act] { display: none !important; }
 /* 代码文件不显示行号（设置 › 外观 › 行号；标签栏 ··· 菜单）：行号那一栏不要，字往右挪一点不贴边 */
+.tpane.active .st-cm { --st-editor-thumb: var(--st-dim); }
 html.st-noln { --st-cm-gut: none; --st-cm-pl: 14px; } /* 编辑器在影子 DOM 里（studio.js CM_SHADOW_CSS）：经继承的变量告诉它 */
 /* 同名的 Claude Code 会话：名字后面淡淡的短 id（会话 id 前 8 位；标签页、窗口标题、Claude App 的边栏、Agent Finder） */
 .ttag { font-size: .88em; font-weight: 400; opacity: .55; letter-spacing: 0; font-variant-numeric: tabular-nums; }
@@ -1598,7 +1626,10 @@ html.termapp .termwin .gtabs > .tab.st-pinned-tab {
   flex: 0 0 32px; min-width: 32px; max-width: 32px; box-sizing: border-box;
   padding-inline: 0; justify-content: center; gap: 0;
 }
-html.termapp .termwin .gtabs > .tab.st-pinned-tab > :not(.st-ico):not(.st-pin-unread) { display: none; }
+html.termapp .termwin .gtabs > .tab.st-pinned-tab > :not(.st-ico):not(.st-pin-unread):not(.tab-error-count) { display: none; }
+html.termapp .termwin .gtabs > .tab.st-pinned-tab:has(.tab-error-count) {
+  flex-basis: auto; max-width: none; padding-inline: 5px; gap: 4px;
+}
 html.termapp .termwin .gtabs > .tab.st-pinned-tab > .st-ico { margin-inline: 0; }
 
 html.termapp .termwin .gtabs > .tab.st-pinned-tab { position: relative; }
@@ -1626,7 +1657,7 @@ html.windows-app.termapp #win .bar :is(button, input, a, [role="button"], .st-la
 .st-win-update .st-win-update-close { font-size:18px; color:var(--st-dim); background:transparent; }
 
 html.windows-app .vs-path-hint { font-family:var(--st-mono); font-size:var(--st-fs); }
-.cx-review { position:absolute; inset:auto 0 0; z-index:15; max-height:75%; overflow:auto; padding:1em 1.3em .7em; box-sizing:border-box; background:var(--st-bg2); color:var(--st-fg); font:var(--st-fs) / 1.4 var(--st-mono); }
+.cx-review { position:relative; flex:0 1 auto; min-height:0; z-index:15; max-height:75%; overflow:auto; padding:1em 1.3em .7em; box-sizing:border-box; background:var(--st-bg2); color:var(--st-fg); font:var(--st-fs) / 1.4 var(--st-mono); }
 .cx-review pre { white-space:pre-wrap; overflow-wrap:anywhere; font:inherit; }
 .cx-review small,.cx-review label { display:block; font:inherit; }
 .cx-review > small { color:var(--st-dim); }
@@ -1644,3 +1675,44 @@ html.termapp.st-os-vscode .tlab.st-grid > .st-aside { margin-inline-end: 3px; }
 html.termapp.st-os-vscode .tlab.st-grid.st-sright > .st-aside { margin-inline-end: 0; margin-inline-start: 3px; }
 
 html.termapp.st-os-vscode .termwin .tlab.st-grid.st-aside-on { padding-bottom: 6px; }
+
+/* The VS Code workspace cards use the editor frame's corner geometry. */
+html.termapp.st-os-vscode .termwin .tlab.st-grid {
+  --st-workspace-radius: 8px;
+}
+html.termapp.st-os-vscode:not(.st-phone) .termwin .tlab.st-grid > :is(.tside, .st-aside, .st-panel),
+html.termapp.st-os-vscode:not(.st-phone) .termwin .tlab.st-grid .st-mid > .st-ecol {
+  border-radius: var(--st-workspace-radius);
+  overflow: hidden;
+}
+
+html.termapp.st-os-vscode:not(.st-phone) .termwin .tlab.st-grid > :is(.tside, .st-aside, .st-panel),
+html.termapp.st-os-vscode:not(.st-phone) .termwin .tlab.st-grid .st-mid > .st-ecol {
+  border: 1px solid var(--st-line) !important;
+  clip-path: inset(0 round var(--st-workspace-radius));
+  background-clip: padding-box !important;
+}
+
+/* The rail and its open view share one outline and a single internal divider. */
+.tlab.st-grid:has(> .st-act) { --rail-width: 48px; --rail-gap: 6px; }
+html.st-act-compact .tlab.st-grid:has(> .st-act) { --rail-width: 36px; }
+html.st-compact .tlab.st-grid:has(> .st-act) { --rail-gap: 3px; }
+html.termapp .termwin .tlab.st-grid > .st-act {
+  grid-area: 1 / 1; justify-self: start; box-sizing: border-box; width: var(--rail-width);
+  border: 1px solid var(--st-line); border-radius: var(--st-workspace-radius);
+  margin-left: var(--rail-gap); background: var(--st-bg2);
+}
+html.termapp:is(.st-pa-center,.st-pa-right) .tlab.st-grid > .st-act { grid-row: 1 / 3; }
+html.termapp .termwin .tlab.st-grid:not(.off):not(.st-sright) > .st-act { border-radius: var(--st-workspace-radius) 0 0 var(--st-workspace-radius); }
+html.termapp.st-os-vscode:not(.st-phone) .termwin .tlab.st-grid:has(> .st-act):not(.st-sright) > .tside {
+  margin-left: calc(var(--rail-gap) + var(--rail-width)); border-left: 0 !important;
+  border-radius: 0 var(--st-workspace-radius) var(--st-workspace-radius) 0; clip-path: none;
+}
+html.termapp .termwin .tlab.st-grid.st-sright > .st-act { margin-left: 0; margin-right: var(--rail-gap); }
+html.termapp .termwin .tlab.st-grid.st-sright:not(.off) > .st-act { border-radius: 0 var(--st-workspace-radius) var(--st-workspace-radius) 0; }
+html.termapp.st-os-vscode:not(.st-phone) .termwin .tlab.st-grid.st-sright:has(> .st-act) > .tside {
+  margin-right: calc(var(--rail-gap) + var(--rail-width)); border-right: 0 !important;
+  border-radius: var(--st-workspace-radius) 0 0 var(--st-workspace-radius); clip-path: none;
+}
+html.termapp .termwin .tlab.st-grid.off:not(.st-sright) > .st-act { margin-right: var(--rail-gap); }
+html.termapp .termwin .tlab.st-grid.off.st-sright > .st-act { margin-left: var(--rail-gap); }

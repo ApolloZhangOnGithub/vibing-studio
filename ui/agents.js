@@ -74,7 +74,7 @@
   var CFG_DEFAULT = { thinking: "collapsed", tips: true, autoscroll: true, copyOnSelect: true, time: "12h", webSearch: true, webFetch: true, sandbox: true, wrap: "wrap", recap: true, taskList: true, bgList: true, subList: true, infoList: false, footInfo: true, connectorFooter: {}, translateTasks: "off", translateReplies: "off", translateShow: "swap",
     statusline: ["balance", "context"], footer: ["duration"], instructions: "", defaultModel: "",
     toolRead: "call", toolBash: "preview", toolEdit: "preview", toolWeb: "call", toolAgent: "call", toolTodo: "full", toolOther: "preview", mergeReads: true, errorsFull: true, sysErrors: "full", workLine: "full", progress: "full", toolModes: {}, agentPrompt: false, agentSteps: true, agentResult: true, timestamps: "hide",
-    bashOut: "preview", recaps: true, notices: true, images: true, imageShow: "hover", doneLine: true, prompts: true, answers: true, // 回顾（※ recap）：同 Claude Code 自己，默认显示
+    bashOut: "preview", recaps: true, notices: true, images: "agent", imageShow: "hover", doneLine: true, prompts: true, answers: true, // 回顾（※ recap）：同 Claude Code 自己，默认显示
     // agent 之间的消息：全部一个档位，收到的 / 发出的 / 子 Agent 报告各自能单独设（inherit = 跟「全部」）。
     // 对话里各种内容的出厂值 = 「Claude Code 原样」那一套（live.js 的 CC_VALS：和 Claude Code 自己画的一样）
     agentMsgs: "line", agentIn: "inherit", agentOut: "inherit", agentReports: "inherit" };
@@ -136,7 +136,7 @@
     bashOut: { one: ["expanded", "preview", "hidden"], about: "output of your own ! commands: all of it, the first lines (default) or hidden" },
     recaps: { bool: true, about: "show ※ recap lines" },
     notices: { bool: true, about: "show background-task notices" },
-    images: { bool: true, about: "show image thumbnails in the conversation" },
+    images: { one: ["agent", "links", false, true], about: "Agent reply images: follow Markdown, show links, or hide. Legacy true follows Markdown." },
     imageShow: { one: ["hover", "inline"], about: "how attached images appear: hover = one [Image #N] line each (hover to preview, click to enlarge; like Claude Code), inline = the thumbnails right in the conversation" },
     doneLine: { bool: true, about: "show the ✻ line after each answer" },
     prompts: { bool: true, about: "show your messages and /commands in the conversation" },
@@ -611,6 +611,49 @@
   // ======== 存储：agent 与对话跟着账号走（同 iCloud：服务器上那份为准，sync.js），这台设备上的 IndexedDB 只是缓存——
   // 按账号分开（tsu-agents-u<账号 id>），换个账号登录不会串；写入攒 300ms 一次。拉到了哪儿（meta.rev）、每条上次同步时的指纹（synced）也在缓存里 ========
   var SY = window.TSU_SYNC || null;
+  const densityKey = "vs-default-density:" + (SY?.uid || "local");
+  const pendingDensity = densityKey + ":pending";
+  const validDensity = value => ["1", "2", "3"].includes(value);
+  const defaultDensity = () => localStorage.getItem(densityKey) || "3";
+  let densityLoaded = !SY || validDensity(localStorage.getItem(densityKey));
+  const defaultDensityPending = () => !densityLoaded;
+  function densityReady() {
+    if (densityLoaded) return;
+    densityLoaded = true;
+    document.dispatchEvent(new Event("st-default-density-ready"));
+  }
+  let sendingDensity = false, densityRevision = 0;
+  async function syncDensity() {
+    const value = localStorage.getItem(pendingDensity);
+    if (!SY || !validDensity(value) || sendingDensity) return;
+    sendingDensity = true;
+    try {
+      const revision = await SY.push([{ns:"pref", id:"defaultDensity", data:value}]);
+      densityRevision = Math.max(densityRevision, revision);
+      if (localStorage.getItem(pendingDensity) === value) localStorage.removeItem(pendingDensity);
+    } catch (_) { /* Retry on the next successful account pull. */ }
+    finally { sendingDensity = false; }
+    if (localStorage.getItem(pendingDensity) && localStorage.getItem(pendingDensity) !== value) syncDensity();
+  }
+  function setDefaultDensity(value) {
+    value = String(value);
+    if (!validDensity(value)) return;
+    localStorage.setItem(densityKey,value);
+    densityReady();
+    if (SY) { localStorage.setItem(pendingDensity,value); syncDensity(); }
+    document.dispatchEvent(new Event("st-settings-changed"));
+  }
+  function receiveDensity(value, revision) {
+    if (localStorage.getItem(pendingDensity)) { syncDensity(); return; }
+    if (revision < densityRevision) return;
+    if (!validDensity(value)) { densityReady(); return; }
+    densityRevision = revision;
+    if (value !== defaultDensity()) {
+      localStorage.setItem(densityKey,value);
+      document.dispatchEvent(new Event("st-settings-changed"));
+    }
+    densityReady();
+  }
   var DBNAME = SY ? "tsu-agents-u" + SY.uid : "tsu-agents";
   var db = null, agents = {}, sessions = {}, loading = null;
   function openDB() {
@@ -743,6 +786,7 @@
   // 原地换（同一个对象）：界面上按对象找的那一轮照样找得到
   function replaceObj(o, n) { Object.keys(o).forEach(function (k) { if (!(k in n)) delete o[k]; }); return Object.assign(o, n); }
   function applyRemote(res, quiet) {
+    receiveDensity(res.defaultDensity, res.head || 0);
     var ui = {}, touched = false;
     var mark = function (aid, sid, ev, turn) { if (!aid) return; var u = ui[aid] || (ui[aid] = { sids: {}, ev: [] }); u.sids[sid] = 1; if (ev) u.ev.push([sid, ev, turn]); };
     res.recs.forEach(function (r) {
@@ -2887,7 +2931,7 @@
     volLoad: function (id) { var a = agents[id]; return a ? volLoad(a) : Promise.resolve(false); },
     volFlush: function () { return volFlush(); },
     sync: function () { return srvFlush(); }, // 马上把这台改了的推进账号
-    cfg: cfg, setCfg: setCfg, setCfgMany: setCfgMany, STATUS_FIELDS: STATUS_FIELDS, FOOTER_FIELDS: FOOTER_FIELDS, EFFORTS: EFFORTS, ACCESS: ACCESS,
+    defaultDensity, defaultDensityPending, setDefaultDensity, cfg: cfg, setCfg: setCfg, setCfgMany: setCfgMany, STATUS_FIELDS: STATUS_FIELDS, FOOTER_FIELDS: FOOTER_FIELDS, EFFORTS: EFFORTS, ACCESS: ACCESS,
     toolCat: toolCat, TOOL_KEYS: TOOL_KEYS, TOOL_MODES: TOOL_MODES,
     // 这一次工具调用按设置显示成哪一档（出错的：设置了「出错的结果总是完整显示」就是 full）；over：别的地方临时换的档位（预览、右侧栏）
     // 按工具单独设的（toolModes）盖过类别；over 同样可以带 toolModes

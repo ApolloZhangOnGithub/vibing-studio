@@ -1,5 +1,6 @@
 // cm6.js 的源（esbuild 打包：npm i @codemirror/{state,view,commands,language,search,autocomplete,lang-*,legacy-modes} @lezer/highlight esbuild；
 //   esbuild entry.js --bundle --minify --format=iife --target=safari15 --legal-comments=none --outfile=cm6.js）。改了这里要重新打包再拷过来
+// 打包前使用 @codemirror/view 6.43.13，并在构建目录执行 patch -p0 < cm6-view.patch。
 // Vibing Studio 的代码编辑器：CodeMirror 6 打成一个文件（window.CM6）。只画看得见的行、语法树在后台分片算——大文件打开、滚动、打字都不卡；
 // 输入法（中文组字）、撤销、查找（⌘F）、括号匹配、缩进都是它自己的。颜色全走页面的 CSS 变量（--st-* / --hl-*），深浅主题跟着变。
 import { EditorState, Compartment, EditorSelection, Transaction, StateField, RangeSetBuilder } from "@codemirror/state";
@@ -96,7 +97,7 @@ const theme = EditorView.theme({
   ".cm-tooltip": { background: "var(--st-bg2)", color: "var(--st-fg)", border: "1px solid var(--st-line)" },
 });
 
-// 只读（预览）时：没有光标、没有「在编辑哪一行」的概念——不高亮当前行和它的行号；选中了几行就把那几行的行号点亮（知道选的是哪几行）
+// 只读模式还标出所选范围的行号；两种模式的当前行号由光标位置决定。
 class SelMark extends GutterMarker { constructor() { super(); this.elementClass = "cm-selLineGutter"; } }
 const selMark = new SelMark();
 function selLines(st) {
@@ -110,7 +111,7 @@ function selLines(st) {
   return b.finish();
 }
 const selGutter = StateField.define({ create: selLines, update: (v, tr) => (tr.docChanged || tr.selection ? selLines(tr.state) : v), provide: (f) => gutterLineClass.from(f) });
-const actOf = (readOnly) => (readOnly ? [selGutter] : [highlightActiveLine(), highlightActiveLineGutter()]);
+const actOf = (readOnly) => (readOnly ? selGutter : highlightActiveLine());
 
 // create(父元素, { text, name（文件名，定语言）, readOnly, plain（大文件：不高亮）, indent（"\t" / "  " / "    "）, crlf, onChange(), onSave(), line })
 function create(parent, o) {
@@ -118,7 +119,7 @@ function create(parent, o) {
   const ro = new Compartment(), lang = new Compartment(), act = new Compartment();
   const L = o.plain ? null : langFor(o.name);
   const exts = [
-    lineNumbers(), act.of(actOf(!!o.readOnly)), highlightSpecialChars(), history(), drawSelection(), dropCursor(),
+    lineNumbers(), highlightActiveLineGutter(), act.of(actOf(!!o.readOnly)), highlightSpecialChars(), history(), drawSelection(), dropCursor(),
     EditorState.allowMultipleSelections.of(true), indentOnInput(), bracketMatching(), closeBrackets(), rectangularSelection(),
     highlightSelectionMatches(), search({ top: true }), syntaxHighlighting(hl, { fallback: true }), theme,
     indentUnit.of(o.indent || "    "), EditorState.tabSize.of(4),
@@ -127,6 +128,7 @@ function create(parent, o) {
     lang.of(L || []),
     EditorView.updateListener.of((u) => { if (u.docChanged && o.onChange) o.onChange(u); }),
   ];
+  if (!o.wrap && CSS.supports("block-size", "1lh")) exts.push(EditorView.editorAttributes.of({class:"st-fixed-lines"}));
   if (o.crlf) exts.push(EditorState.lineSeparator.of("\r\n"));
   const view = new EditorView({ state: EditorState.create({ doc: o.text || "", extensions: exts }), parent });
   const api = {
@@ -134,56 +136,59 @@ function create(parent, o) {
     text: () => view.state.doc.toString(),
     lines: () => view.state.doc.lines,
     setReadOnly: (b) => view.dispatch({ effects: [ro.reconfigure([EditorState.readOnly.of(!!b), EditorView.editable.of(!b)]), act.reconfigure(actOf(!!b))] }),
-    // 整篇的语法树在后台一片一片算完（每片 25ms，空闲时）：往下滚、跳到哪里颜色都已经在了，不是滚到了才上色
-    parseAll: () => {
-      if (o.plain) return;
-      const idle = window.requestIdleCallback || ((f) => setTimeout(f, 30));
-      const step = () => {
-        if (!view.dom.isConnected) return;
-        const len = view.state.doc.length;
-        if (syntaxTree(view.state).length >= len) return;
-        forceParsing(view, len, 25);
-        idle(step);
-      };
-      idle(step);
-    },
-    parsedTo: () => syntaxTree(view.state).length, // 语法树算到哪（缩略图看它变没变）
-    // 缩略图用：每一行一串 [列, 格数, 颜色]（照编辑器里的语法颜色；没着色的字用正文颜色）。行太多只给前 maxLines 行
-    lineRuns: (maxLines) => {
-      const st = view.state, doc = st.doc, n = Math.min(doc.lines, maxLines || 20000), end = doc.line(n).to, cache = {}, spans = new Map();
-      const probe = document.createElement("span"); probe.style.cssText = "position:absolute;visibility:hidden"; view.contentDOM.appendChild(probe);
-      const colorOf = (cls) => { if (!(cls in cache)) { probe.className = cls; cache[cls] = getComputedStyle(probe).color; } return cache[cls]; };
-      const base = colorOf(""), tree = syntaxTree(st);
-      if (!o.plain && tree.length) highlightTree(tree, hl, (from, to, cls) => {
-        if (from > end) return;
-        const col = colorOf(cls);
-        for (let ln = doc.lineAt(from); ; ln = doc.line(ln.number + 1)) {
-          if (ln.number > n || ln.from > to) break;
-          const a = Math.max(from, ln.from) - ln.from, z = Math.min(to, ln.to) - ln.from;
-          if (z > a) { let l = spans.get(ln.number); if (!l) spans.set(ln.number, (l = [])); l.push([a, z, col]); }
-          if (ln.number >= doc.lines) break;
-        }
-      }, 0, end);
-      const rows = [];
-      for (let i = 1; i <= n; i++) {
-        const txt = doc.line(i).text, sp = (spans.get(i) || []).sort((x, y) => x[0] - y[0]), runs = [], re = /\S+/g;
-        let m;
-        while ((m = re.exec(txt))) {
-          const ws = m.index, we = ws + m[0].length;
-          let cur = ws;
-          for (const [a, z, col] of sp) {
-            const os = Math.max(ws, a), oe = Math.min(we, z);
-            if (oe <= os || oe <= cur) continue;
-            if (os > cur) runs.push([cur, os - cur, base]);
-            runs.push([Math.max(os, cur), oe - Math.max(os, cur), col]);
-            cur = oe;
+    parsedTo: () => syntaxTree(view.state).length,
+    // Keep minimap work proportional to the part of the document painted on its canvas.
+    lineRuns: () => {
+      const state = view.state, doc = state.doc, tree = syntaxTree(state);
+      const chunks = new Map(), colors = new Map(), chunkSize = 64;
+      function readChunk(first) {
+        const last = Math.min(first + chunkSize, doc.lines);
+        const from = doc.line(first + 1).from, to = doc.line(last).to;
+        const probe = document.createElement("span");
+        probe.style.cssText = "position:absolute;visibility:hidden";
+        view.dom.appendChild(probe);
+        const colorOf = cls => {
+          if (!colors.has(cls)) {
+            probe.className = cls;
+            colors.set(cls, getComputedStyle(probe).color);
           }
-          if (cur < we) runs.push([cur, we - cur, base]);
+          return colors.get(cls);
+        };
+        const spans = [], base = colorOf("");
+        try {
+          if (!o.plain && from < tree.length && from < to) {
+            highlightTree(tree, hl, (a, b, cls) => spans.push([a, b, colorOf(cls)]), from, to);
+          }
+        } finally { probe.remove(); }
+        const rows = [];
+        let span = 0;
+        for (let i = first; i < last; i++) {
+          const line = doc.line(i + 1), runs = [];
+          for (const match of line.text.matchAll(/\S+/g)) {
+            let pos = line.from + match.index;
+            const end = pos + match[0].length;
+            while (pos < end) {
+              while (span < spans.length && spans[span][1] <= pos) span++;
+              const token = spans[span], colored = token && token[0] <= pos;
+              const next = Math.min(end, token ? token[colored ? 1 : 0] : end);
+              runs.push([pos - line.from, next - pos, colored ? token[2] : base]);
+              pos = next;
+            }
+          }
+          rows.push({bg:null, runs});
         }
-        rows.push({ bg: null, runs: runs });
+        return rows;
       }
-      probe.remove();
-      return rows;
+      return { length:doc.lines, get(index) {
+        const first = index - index % chunkSize;
+        let rows = chunks.get(first);
+        if (!rows) {
+          rows = readChunk(first);
+          if (chunks.size >= 32) chunks.delete(chunks.keys().next().value);
+          chunks.set(first, rows);
+        }
+        return rows[index - first];
+      }};
     },
     // 外面换了内容（文件在别处改了、不保存丢掉改动）：换掉整篇，光标、滚动尽量留在原地；不记进撤销
     setText: (s) => {
@@ -202,7 +207,30 @@ function create(parent, o) {
     destroy: () => view.destroy(),
   };
   if (o.line) setTimeout(() => api.gotoLine(o.line), 0);
-  api.parseAll();
+  // CodeMirror prioritizes the visible range. Finish the syntax tree only with idle time.
+  if (!o.plain && L) {
+    let idle, timer, lastScroll = -Infinity;
+    const scrolled = () => { lastScroll = performance.now(); };
+    const schedule = () => {
+      if (window.requestIdleCallback) idle = requestIdleCallback(step);
+      else timer = setTimeout(step, 40);
+    };
+    const step = deadline => {
+      if (!view.dom.isConnected || syntaxTree(view.state).length >= view.state.doc.length) return;
+      if (performance.now() - lastScroll < 150) { timer = setTimeout(schedule, 150); return; }
+      const budget = deadline ? Math.min(4, Math.floor(deadline.timeRemaining())) : 4;
+      if (budget > 0) forceParsing(view, view.state.doc.length, budget);
+      schedule();
+    };
+    view.scrollDOM.addEventListener("scroll", scrolled, {passive:true});
+    api.destroy = () => {
+      view.scrollDOM.removeEventListener("scroll", scrolled);
+      if (idle != null) cancelIdleCallback(idle);
+      clearTimeout(timer);
+      view.destroy();
+    };
+    schedule();
+  }
   return api;
 }
 window.CM6 = { create, langFor, version: "6" };

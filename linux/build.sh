@@ -16,11 +16,15 @@ rsync -a --delete --exclude downloads --exclude __pycache__ --exclude '*.py[co]'
 # electron-builder 使用 x.y.z-release[.alpha]，显示和文件名保留完整版本号。
 UIV=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$ROOT/ui/version.json" 2>/dev/null || echo 0.2.1.0)
 export VS_VERSION="$UIV"
-python3 - "$APP/package.json" "$UIV" <<'PY'
+python3 - "$APP/package.json" "$UIV" "$APP/ui/version.json" <<'PY'
 import json, sys, re
 p, v = sys.argv[1], sys.argv[2]
 j = json.load(open(p)); m = re.match(r"^(\d+\.\d+\.\d+)\.(\d+(?:\.\d+)?)$", v)
 j["version"] = m.group(1) + "-" + m.group(2) if m else v
+dev = json.load(open(sys.argv[3])).get("devBuild")
+if dev:
+    j["version"] = f"{v}-dev.{dev}"
+    j["vsDevBuild"] = dev
 j["vsVersion"] = v
 open(p, "w").write(json.dumps(j, indent=2, ensure_ascii=False) + "\n")
 PY
@@ -29,7 +33,7 @@ cd "$APP"
 case "$cmd" in
   sync) echo "synced → $APP" ;;
   dev)
-    [ -d node_modules/electron ] || npm install --no-audit --no-fund
+    npm ls --depth=0 --silent >/dev/null 2>&1 || npm install --no-audit --no-fund
     exec npx electron . "$@"
     ;;
   dist)

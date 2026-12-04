@@ -2,7 +2,7 @@
 //   记下那条消息原样的一份（不改）和它从哪来——哪个连接器、哪段会话（id、名字、目录）、哪一问（记录里的 uuid、第几问、那句话的时间）、谁说的、哪台设备、什么时候收的——
 //   跟着账号同步到每台设备（同 agent 的记录，ns = "clip"）。「收藏」App：左边按种类、连接器分，中间一张张卡片（回答按 Markdown 排好），右边是选中那条的全文和出处；
 //   「跳到原处」打开那段会话、滚到那一问、亮一下；复制为引用（带出处，贴到哪儿都知道原来在哪）；插进正在用的输入框（喂回给 agent：它压缩过、你自己也忘了的那些中间结论）。
-//   标记：那一问左边一道橙色的线（对话里），收藏里同样列着、能跳过去。以前「摘录本」里收的一段段字照旧在（type = "clip"）
+//   标记：消息四周的橙色边框（对话里），收藏里同样列着、能跳过去。以前「摘录本」里收的一段段字照旧在（type = "clip"）
 (function () {
   "use strict";
   if (window.TSU_CLIPS) return;
@@ -43,19 +43,146 @@
     return put({ id: rid(), type: ty, text: String(text || "").replace(/\s+$/, ""), md: !!md, note: note || "", src: src || {}, created: Date.now(), dev: window.nadosNative?.remote ? (window.TSU_REMOTE?.name?.() || window.TSU_LOCAL?.info?.()?.host || "") : (devName() || window.TSU_LOCAL?.info?.()?.host || "") });
   }
   function list() { return Object.keys(all).map(function (k) { return all[k]; }).sort(function (a, b) { return (b.created || 0) - (a.created || 0); }); }
-  var sameMsg = function (a, b) { return !!a && !!b && a.agent === b.agent && (a.uuid ? a.uuid === b.uuid : !!a.at && a.at === b.at) && (a.role || "") === (b.role || ""); };
-  // 这一条已经收藏了吗（右键菜单里写「取消收藏」）
-  function favOf(src) { return list().filter(function (r) { return r.type === "msg" && sameMsg(r.src, src); })[0] || null; }
-  // 这段会话里的标记：对话里那一问左边画一道线
-  function flagsFor(agentId) { return list().filter(function (r) { return r.type === "flag" && r.src && r.src.agent === agentId; }); }
+  function queueEntries(rt) {
+    return [...(rt.pending?.() || []), ...(rt.queued ? [rt.queued] : [])];
+  }
+  function queueKey(q, list) {
+    if (q.key || q.uuid || q.id) return "pending-" + encodeURIComponent(q.key || q.uuid || q.id);
+    const signature = item => [item.at || item.first || 0, item.text || ""].join(":");
+    const value = signature(q);
+    let hash = 2166136261;
+    for (let i = 0; i < value.length; i++) hash = Math.imul(hash ^ value.charCodeAt(i), 16777619);
+    const index = list.indexOf(q);
+    const ordinal = index > 0 ? list.slice(0,index).filter(item => signature(item) === value).length : 0;
+    return "pending-" + (q.at || 0) + "-" + (hash >>> 0) + "-" + ordinal;
+  }
+  function peerMessage(text) {
+    return /^来自 Studio 会话 (?:codex|agy):[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12} 的消息\r?\n\r?\n/i.test(text || "");
+  }
+  function pendingAttrs(q, list, aid) {
+    const key = queueKey(q,list), turn = turnKey({uuid:key});
+    return ' data-message="' + esc(key) + '"' + (savedView(aid,["flag"]).turns.has(turn) ? ' data-pending-flag' : '') +
+      (savedView(aid,["msg"]).turns.has(turn) ? ' data-favorite' : '') +
+      (q.from || peerMessage(q.text) ? ' data-peer-message' : '');
+  }
+  function messageAt(row, rt, agentId, title) {
+    const turn = row.closest(".out > .blk, .gv-turn")?._t;
+    if (row.dataset.message?.startsWith("pending-")) {
+      const entries = queueEntries(rt), key = row.dataset.message;
+      const q = entries.find(item => queueKey(item,entries) === key);
+      if (!q) return null;
+      const text = q.text || q.caption || "", images = q.images || [];
+      return {text, images, md:false, src:{kind:sourceKind(agentId), agent:agentId, session:rt.session().id || agentId,
+        title, cwd:String(rt.home?.() || ""), uuid:key, message:key, role:"user", at:q.at || 0, label:text.slice(0,160)}};
+    }
+    if (!turn) return null;
+    const key = row.dataset.message, session = rt.session();
+    const index = Number(key.split("-")[1]), reply = key.startsWith("reply-");
+    const prompt = key === "ask" ? turn : turn.leadingPrompts?.[index];
+    let text = reply ? turn.parts?.[index]?.text ?? (!turn.parts ? turn.answer : null) : prompt?.ask;
+    if (text == null && reply) text = turn.codexLiveText?.text ?? rt.plannerFrame?.answer;
+    if (!text?.trim() && !prompt?.images?.length) text = row.innerText.trim() || (prompt?.images || []).map((im, i) => "[Image #" + (im.no || i + 1) + "]").join(" ");
+    if (!text && !prompt?.images?.length) return null;
+    const src = {kind:sourceKind(agentId), agent:agentId, session:session.id || agentId.replace(/^[a-z]+:/, ""),
+      title:title || "", cwd:String(rt.home?.() || ""), uuid:turn.uuid || "", turn:session.turns.indexOf(turn), at:turn.at || 0,
+      message:key, role:reply ? "assistant" : "user", label:text.replace(/\s+/g, " ").trim().slice(0, 160)};
+    return {src, text:text || "", md:reply, images:reply ? [] : prompt?.images || []};
+  }
+  function turnKey(s) { return s.uuid ? "u:" + s.uuid : s.at ? "a:" + s.at : "i:" + s.turn; }
+  function sameTurn(a, b) { return a?.agent === b.agent && turnKey(a) === turnKey(b); }
+  function favOf(src, text) {
+    return list().find(r => r.type === "msg" && sameTurn(r.src, src) && r.src.role === src.role &&
+      (r.src.message ? r.src.message === src.message : r.text === text.trimEnd())) || null;
+  }
+  const savedViews = new Map();
+  function savedView(aid, modes) {
+    const key = aid + ":" + modes.join(",");
+    let cached = savedViews.get(key);
+    if (cached?.revision === revision) return cached;
+    const turns = new Map(), keys = new Set();
+    for (const rec of list()) {
+      if (rec.src?.agent !== aid || !modes.includes(rec.type)) continue;
+      const turn = turnKey(rec.src), message = rec.src.message || (rec.src.role === "assistant" ? "" : "ask");
+      const identity = JSON.stringify([turn,message || rec.text]);
+      if (keys.has(identity)) continue;
+      keys.add(identity);
+      if (!turns.has(turn)) turns.set(turn,[]);
+      turns.get(turn).push(rec);
+    }
+    function order(rec) {
+      const message = rec.src.message || "";
+      if (message.startsWith("prompt-")) return Number(message.slice(7));
+      return rec.src.role === "assistant" ? 2000000 + (Number(message.slice(6)) || 0) : 1000000;
+    }
+    for (const rows of turns.values()) rows.sort((a,b) => order(a) - order(b));
+    cached = {revision, turns, count:keys.size};
+    savedViews.set(key,cached);
+    return cached;
+  }
+  function savedRows(aid, modes, turn, index) {
+    return savedView(aid,modes).turns.get(turnKey({uuid:turn.uuid,at:turn.at,turn:index})) || [];
+  }
+  function delivered(aid, q, turn, message) {
+    const key = queueKey(q,[q]);
+    for (const record of list()) {
+      if (record.src?.agent !== aid || record.src.uuid !== key) continue;
+      record.src = {...record.src, uuid:turn.uuid || "", at:turn.at, message};
+      put(record);
+    }
+  }
+  function flagsFor(agentId) { return list().filter(r => r.type === "flag" && r.src?.agent === agentId); }
+  function flagOf(src) {
+    return flagsFor(src.agent).find(r => sameTurn(r.src, src) &&
+      (r.src.message === src.message || (!r.src.message && src.message === "ask")));
+  }
+  function flagIndex(agentId) {
+    return {flags:savedView(agentId,["flag"]).turns, favorites:savedView(agentId,["msg"]).turns};
+  }
+  function paintFlags(block, turn, index) {
+    const key = turnKey(turn), flags = index.flags.get(key), favorites = index.favorites.get(key);
+    const peer = peerMessage(turn.ask) || turn.leadingPrompts?.some(p => peerMessage(p.ask));
+    block.classList.toggle("vs-flag", !!flags?.some(r => !r.src.message));
+    const decorated = !!(flags || favorites || peer);
+    if (!decorated && !block.hasAttribute("data-decorated-messages")) return;
+    block.toggleAttribute("data-decorated-messages", decorated);
+    for (const row of block.querySelectorAll("[data-message]")) {
+      const id = row.dataset.message, prompt = id === "ask" ? turn :
+        id.startsWith("prompt-") ? turn.leadingPrompts?.[Number(id.slice(7))] : null;
+      row.toggleAttribute("data-peer-message", !!peer && peerMessage(prompt?.ask));
+      row.classList.toggle("message-flagged", !!flags?.some(r => r.src.message === id));
+      row.toggleAttribute("data-favorite", !!favorites?.some(r => r.src.message ? r.src.message === id :
+        r.src.role === "assistant" ? id.startsWith("reply-") && r.text === (turn.parts?.[Number(id.slice(6))]?.text ?? turn.answer)?.trimEnd() :
+        r.text === prompt?.ask?.trimEnd()));
+    }
+  }
   var catalog = window.TSU_CONNECTORS.list();
   var sourceKeys = { "claude-code": "cc", codex: "cx", teyvat: "ty", paimon: "pm" };
   var KIND = Object.fromEntries(catalog.map(function (c) { return [sourceKeys[c.id] || c.id, c.name]; }));
   var when = function (ms) { if (!ms) return ""; var d = new Date(ms); return t((d.getMonth() + 1) + "月" + d.getDate() + "日 ", d.toLocaleDateString("en-US", { month: "short", day: "numeric" }) + " ") + ("0" + d.getHours()).slice(-2) + ":" + ("0" + d.getMinutes()).slice(-2); };
   var srcLine = function (r) { var s = r.src || {}; return [KIND[s.kind] || "", s.title ? "「" + s.title + "」" : "", s.at ? when(s.at) : ""].filter(Boolean).join(" · "); };
   // 复制为引用：原文一行行 > 引起来，下面一行出处（连接器、会话、时间、会话 id）——贴到别的对话、笔记里也知道从哪来
+  function quoteBody(text) {
+    return String(text || "").replace(/\r\n?/g, "\n").split("\n").map(line => "> " + line).join("\n");
+  }
+  function quoteInto(pane, message) {
+    pane.focus();
+    const ta = pane.program?.gui ? pane.el.querySelector(".gv textarea") :
+      pane.compAway?.() ? document.activeElement : pane.ta;
+    if (!(ta instanceof HTMLTextAreaElement)) return;
+    const imageTag = i => t("〔图片 " + i + "〕", "[Image attachment " + i + "]");
+    const text = message.text.replace(/\[Image #(\d+)\]/g, (_, i) => imageTag(i)) ||
+      (message.images || []).map((im, i) => imageTag(im.no || i + 1)).join(" ");
+    const gap = !ta.value || ta.value.endsWith("\n\n") ? "" : ta.value.endsWith("\n") ? "\n" : "\n\n";
+    const quote = gap + quoteBody(text) + "\n\n";
+    ta.focus();
+    ta.setSelectionRange(ta.value.length, ta.value.length);
+    if (!document.execCommand("insertText", false, quote)) {
+      ta.setRangeText(quote, ta.value.length, ta.value.length, "end");
+      ta.dispatchEvent(new Event("input", {bubbles:true}));
+    }
+  }
   function reference(r) {
-    var s = r.src || {}, q = String(r.text || "").split("\n").map(function (l) { return "> " + l; }).join("\n");
+    var s = r.src || {}, q = quoteBody(r.text);
     return q + "\n> — " + [srcLine(r), s.session ? "session " + s.session : "", s.cwd || ""].filter(Boolean).join(" · ");
   }
   // 跳到原处：打开那段会话（开着就切过去）、找到那一问（Claude Code 的不在读进来的那段里：从它前面一点重新读）、滚过去、亮一下
@@ -73,11 +200,21 @@
     (function go() {
       var p = paneOf(), rt = null;
       try { rt = window.TSU_AGENTS ? TSU_AGENTS.runtime(aid) : null; } catch (e) { rt = null; }
+      if (s.message?.startsWith("pending-") && p) {
+        const row = p.el.querySelector('[data-message="' + CSS.escape(s.message) + '"]');
+        if (row) { row.scrollIntoView({block:"center"}); return; }
+      }
       var turns = rt && rt.session ? rt.session().turns || [] : [], tn = null;
       if (s.uuid) tn = turns.filter(function (x) { return x.uuid === s.uuid; })[0] || (rt && rt.turnOf ? rt.turnOf(s.uuid) : null);
       if (!tn && s.at) tn = turns.filter(function (x) { return x.at === s.at; })[0];
       if (!tn && s.turn != null && !s.uuid) tn = turns[s.turn];
-      if (p && tn && p.program && p.program.reveal && p.program.reveal(tn, r.type === "clip" ? needle : "", 1, r.type === "clip" ? String(r.text || "").slice(0, 200) : "")) return;
+      if (p && tn && p.program?.reveal?.(tn, r.type === "clip" ? needle : "", 1, r.type === "clip" ? String(r.text || "").slice(0, 200) : "")) {
+        if (s.message) {
+          const block = Array.from(p.el.querySelectorAll(".out > .blk, .gv-turn")).find(el => el._t === tn);
+          block?.querySelector('[data-message="' + CSS.escape(s.message) + '"]')?.scrollIntoView({block:"center"});
+        }
+        return;
+      }
       if (!tn && !loaded && rt && rt.reveal && s.uuid && n > 4) { loaded = true; rt.reveal(s.uuid, s.offset || 0); } // 不在读进来的那段里
       if (++n < 60) setTimeout(go, 150);
     })();
@@ -91,9 +228,9 @@
     return false;
   }
   window.TSU_CLIPS = {
-    sourceKind: sourceKind, list: list, get: function (id) { return all[id] || null; }, add: add, remove: remove, remote: remote, flagsFor: flagsFor, favOf: favOf,
+    peerMessage, savedView, savedRows, delivered, pendingAttrs, queueKey, messageAt, flagOf, flagIndex, paintFlags, sourceKind: sourceKind, list: list, get: function (id) { return all[id] || null; }, add: add, remove: remove, remote: remote, flagsFor: flagsFor, favOf: favOf,
     setNote: function (id, note) { var r = all[id]; if (!r) return; r.note = String(note || ""); r.edited = Date.now(); put(r); },
-    reference: reference, jump: jump, insert: insert, srcLine: srcLine, when: when,
+    quoteInto, reference: reference, jump: jump, insert: insert, srcLine: srcLine, when: when,
     watch: function (f) { subs.push(f); return function () { subs = subs.filter(function (g) { return g !== f; }); }; },
   };
 

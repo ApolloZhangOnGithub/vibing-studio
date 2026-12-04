@@ -11,54 +11,286 @@
   var esc = function (s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); };
   // 日期按真的发布日期写（tools/deploy.sh 每次部署把版本号和时间记进 builds.json）；同一天发的几版并成一段，版本号写那天最后一版
   var LOG = [
-    { date: "2026-12-02", ver: "0.2.8.13", items: { fixed: [
+    { date: "2026-12-04", ver: "0.2.9", items: { fixed: [
+      ["终端里的提问与选项使用和对话正文相同的字符格排版，长行按当前分栏宽度换行，保留编号与缩进。", "Questions and numbered options use the transcript’s terminal grid and wrap with hanging indents at the current pane width."]
+    ] }, includeDevelopment: true },
+    { date: "2026-12-04", ver: "0.2.9", devBuild: 59, items: { fixed: [
+      ["带图标的链接仅在文字下方显示下划线。", "Underlines on links with icons now start at the link text."]
+    ] } },
+    { date: "2026-12-04", ver: "0.2.9", devBuild: 58, items: { fixed: [
+      ["终端会话里，未读提问的红框与标记消息左右对齐，问号和选项上下各留一行。", "Unread question outlines in terminal conversations now align with flagged prompt rows, with a line of padding above and below the question."]
+    ] } },
+    { date: "2026-12-04", ver: "0.2.9", devBuild: 57, items: { improved: [
+      ["Agent 回复里的图片在附件编号旁显示标题。没有标题时显示图片说明，两者都为空时显示文件名。", "Images in agent replies show their title beside the attachment number, falling back to the image description or filename."]
+    ] } },
+    { date: "2026-12-04", ver: "0.2.9", devBuild: 56, items: { improved: [
+      ["Agent 回复里的图片与用户发送的图片共用附件样式。默认显示为 `[Image #1]`，悬停可预览，点击可查看原图。", "Images embedded in agent replies now use the same attachment style as images you send. By default they appear as `[Image #1]`. Hover to preview or click to open."]
+    ] } },
+    { date: "2026-12-04", ver: "0.2.9", devBuild: 55, items: { improved: [
+      ["会话里的长图按正文宽度预览顶部，点击「查看完整图片」可打开原图。终端视图中的图片与回复正文左对齐。", "Tall images in replies now preview the top portion at a readable width. Click View full image to open the original. Terminal previews align with the reply text."]
+    ] } },
+    { date: "2026-12-04", ver: "0.2.9", devBuild: 54, items: { improved: [
+      ["「图片」默认跟随Agent：回复中嵌入的图片直接显示，普通图片链接保留为链接。菜单也可选择仅显示链接或隐藏嵌入图片。", "Images now follow the agent by default. Embedded images appear in replies and ordinary image links stay clickable. The Images menu also lets you show links only or hide embedded images."],
+      ["在「错误」下可单独筛选「未读」。点击「忽略错误」会保留原记录并减少标签上的未读错误数。", "Filter unread errors under Errors. Ignoring an error keeps the original record and reduces the unread count on the tab."]
+    ], fixed: [
+      ["图片链接打开后，文件图标与文字一起变为已访问的紫色。", "Opening an image link turns both its file icon and label purple."],
+      ["Mac 启动时立即显示完整的菜单栏标题，页面载入后即可使用相应命令。", "On Mac, the menu bar shows all its headings at startup. Page commands become available when the interface finishes loading."]
+    ] } },
+    { date: "2026-12-04", ver: "0.2.9", devBuild: 53, items: { improved: [
+      ["会话中的图片链接使用蓝色文件图标。", "Image links in conversations use a blue file icon."]
+    ] } },
+    { date: "2026-12-04", ver: "0.2.9", devBuild: 52, items: { fixed: [
+      ["Codex 标签的红字只统计明确错误。尚未确认送达的消息可在「投递未确认」中查看，原文和附件可取回草稿，也可单独移除记录。", "Codex tab badges count confirmed errors. Messages awaiting delivery confirmation have their own filter. Restore the text and attachments to a draft or dismiss the local entry."],
+      ["会话链接和文件标签共用 Seti 的图片和 Markdown 图标。链接图标按方形显示，与文字和下划线留出间距。", "Chat links and file tabs share the Seti icons for images and Markdown. Link icons fit a square and sit clear of the label and its underline."]
+    ] } },
+    { date: "2026-12-04", ver: "0.2.9", devBuild: 51, items: { fixed: [
+      ["Codex 标签上的红色数字显示会话错误数。只看「错误」时，每条发送失败的消息都可见；取消发送后，正文、标签和已打开的筛选菜单同步更新。未读提问仍可在「未读消息」中查看。", "The red number on a Codex tab shows conversation errors. The Errors filter lists each failed send. Canceling one updates the transcript, tab, and open filter menu together. Unread questions remain available under Unread messages."],
+      ["聊天链接的文件图标与文字垂直对齐。", "File icons in chat links align vertically with the link text."]
+    ] } },
+    { date: "2026-12-04", ver: "0.2.9", devBuild: 50, items: { fixed: [
+      ["会话筛选菜单在点击漏斗时立即打开。历史计数可在菜单打开后补齐，加载期间也可以勾选或关闭。", "The conversation filter opens as soon as you click the funnel. You can select filters or close the menu while history counts load in place."]
+    ] } },
+    { date: "2026-12-04", ver: "0.2.9", devBuild: 49, items: { fixed: [
+      ["长 Codex 会话按完整历史筛选，向上滚动后计数保持一致。工具中断随所属调用显示，整轮停止也不会另计一条错误。", "Codex filters use the complete conversation history. Counts stay consistent while scrolling. Interrupted calls retain their status, and stopping a turn adds no separate error."]
+    ], improved: [
+      ["提问的问号对齐消息标记，题目换行后与首行正文对齐。「成功」「失败」筛选项省去装饰图标，工具结果的行数与耗时以空格分隔。", "Question marks align with message markers, and wrapped titles align with their first line. Success and Failure filters use plain labels. Tool output separates line counts and elapsed time with a space."]
+    ] } },
+    { date: "2026-12-04", ver: "0.2.9", devBuild: 48, items: { improved: [
+      ["聊天中的文件链接使用文件标签页的同款图标和配色，包括 Python、日志和图片。", "File links in chat use the same icons and colors as file tabs, including Python files, logs, and images."]
+    ] } },
+    { date: "2026-12-04", ver: "0.2.9", devBuild: 47, items: { improved: [
+      ["会话筛选器可在「工具调用」下分别查看成功和失败的调用。工具失败单独计数，「错误」只列出会话错误。", "Filter tool calls by success or failure. Failed calls have their own count, and Errors shows conversation errors."]
+    ] } },
+    { date: "2026-12-04", ver: "0.2.9", devBuild: 46, items: { improved: [
+      ["尚未点选确认的提问归在「未读消息」中。「提问」列出全部提问，「错误」单独筛选会话中的错误。", "Unacknowledged questions appear under Unread messages. Questions lists every question, and Errors filters conversation errors separately."]
+    ] } },
+    { date: "2026-12-04", ver: "0.2.9", devBuild: 45, items: { improved: [
+      ["提问筛选结果之间留出一行空白，每道题的选项从 1 开始编号。", "Question filter results are separated by a blank line. Each question’s options are numbered starting at 1."]
+    ] } },
+    { date: "2026-12-04", ver: "0.2.9", devBuild: 44, items: { improved: [
+      ["消息筛选在「回复」下方单列「提问」，包括已处理和未处理的提问。", "Questions now have their own message filter below Replies, covering both acknowledged and unacknowledged questions."],
+      ["打开会话时即准备提问列表，包含继承的早期历史。「未处理错误」直接显示完整结果，滚动时不会逐页补入旧提问。", "The question list is prepared when a conversation opens, including its inherited history. Unhandled errors appear together without paging through the transcript."]
+    ] } },
+    { date: "2026-12-04", ver: "0.2.9", devBuild: 43, items: { added: [
+      ["消息筛选新增「未处理错误」，可查看标签页红色数字对应的所有提问，包括较早的历史提问。点选确认后，提问会从筛选结果中移除。", "Use Unhandled errors in the message filter to see the questions counted in the tab badge, including older questions. Acknowledging one removes it from the results."]
+    ] } },
+    { date: "2026-12-04", ver: "0.2.9", devBuild: 42, items: { improved: [
+      ["会话标签标题旁显示未读提问数。同一会话的各个标签在点选提问后同步更新。", "Conversation tabs show their unread question count. Marking a question read or unread updates every tab for that conversation."]
+    ], fixed: [
+      ["终端视图中的提问按整行排版，翻页与恢复阅读位置后，正文仍对齐行网格。", "Questions occupy whole terminal rows, keeping the transcript aligned when paging or restoring a reading position."],
+      ["向前翻阅历史时，较早的回复、其他 Agent 的来信和发送失败的消息保留在各自的位置。", "Loading history keeps earlier replies, messages from other agents, and unsent messages in their original positions."],
+      ["消息筛选菜单中的「已收藏」和「已标记」补上书签和旗帜图标。", "The message filter menu now shows the bookmark and flag icons beside Favorited and Flagged."],
+      ["在另一个窗口打开同一会话时，草稿里的图片可随文字一起恢复。", "Opening the same conversation in another window restores draft images along with the text."]
+    ] } },
+    { date: "2026-12-04", ver: "0.2.9", devBuild: 41, items: { fixed: [
+      ["同一会话拆开多个标签后，在任一边编辑或清空草稿，其他标签会同步文字和图片。", "Edit or clear a draft in any tab for the same conversation. Its text and attachments stay in sync across splits."],
+      ["剪切或复制草稿中的图片和文字后，可以一起粘贴回来。", "Cut or copy draft text and images together and paste them back with their attachments."],
+      ["电脑操作的完成说明显示在对应 Computer 工具的结果里。", "Computer activity completion titles now appear in the corresponding tool result."]
+    ] } },
+    { date: "2026-12-04", ver: "0.2.9", devBuild: 40, items: { fixed: [
+      ["短对话在首次打开和恢复标签后都从上方开始。长对话保留阅读位置，手动跳转优先于自动跟随。", "Short conversations start at the top when opened or restored. Long chats preserve your reading position, and manual navigation takes precedence over auto-follow."]
+    ], improved: [
+      ["非阻塞提问沿用消息标记的红色四边框和原来的蓝色标题。点击可切换已读和未读。", "Non-blocking questions keep their blue titles and use the standard message outline in red. Click to toggle between read and unread."]
+    ] } },
+    { date: "2026-12-04", ver: "0.2.9", devBuild: 39, items: { improved: [
+      ["非阻塞提问用红底标出。点击即记为已读，重新打开会话也会记住。", "Non-blocking questions are highlighted in red. Click a question to mark it as read, including the next time you open the conversation."]
+    ] } },
+    { date: "2026-12-04", ver: "0.2.9", devBuild: 38, items: { fixed: [
+      ["在会话中复制图片和文字后，可一起粘贴到另一个会话。复制正在读取的草稿图片也会带上附件。", "Copy images together with their captions between conversations, including draft images that are still loading."],
+      ["拖动标签页时，预览保留原图标和文字位置；原位放下时，插入线显示在标签左侧。", "Dragged tabs retain their icons and title alignment. Dropping a tab in place shows the insertion line at its left edge."],
+      ["其他 Agent 发来的排队消息在送达后保留最初的位置。", "Queued messages from other agents keep their original transcript position after delivery."]
+    ], improved: [
+      ["消息右键菜单在指针右侧居中展开，靠近边缘时调整位置。链接的下划线只覆盖文字。", "Message context menus open centered beside the pointer and adjust at the screen edge. Link underlines cover only the label."]
+    ] } },
+    { date: "2026-12-04", ver: "0.2.9", devBuild: 37, items: { added: [
+      ["右键单条消息选择「引用」，可将原话附在当前草稿末尾，再接着写回复。", "Choose Quote on a message to append it to your current draft and write a reply below it."]
+    ], improved: [
+      ["图片放得下的方向会自动居中。用触控板斜向滑到边缘时，两个方向同时停下。", "Images center independently on each axis that fits. A diagonal trackpad pan stops in both directions when it reaches an edge."],
+      ["其他 Agent 发来的消息用蓝框标出，收藏用粉色框。重新打开会话时，排队消息保留原来的入队时间和位置。", "Messages from other agents have a blue outline, and favorites have a pink outline. Queued Codex messages retain their original time and position when you reopen a conversation."],
+      ["更新内容页按终端行高排版，缩短标题、版本和分隔线之间的留白。", "Release notes use terminal line spacing with smaller gaps around headings, versions and dividers."]
+    ] } },
+    { date: "2026-12-04", ver: "0.2.9", devBuild: 36, items: { improved: [
+      ["Mac 窗口逐格微调时保留触感，连续拖动时减少震动。", "On Mac, precise window resizing retains haptic feedback while continuous dragging stays quiet."],
+      ["图片以鼠标指向的位置为中心缩放。图片与长行代码支持斜向滚动。", "Zooming an image keeps the point under the pointer fixed. Pan images and long lines of code diagonally."],
+      ["Agents 侧栏中，未打开且空闲的会话显示灰点；目录图标与会话名称对齐。", "Closed, inactive conversations show a gray dot in the Agents sidebar. Folder icons align with conversation names."],
+      ["排队消息优先利用最近一条命令预览中的空行，减少已显示内容的移动。", "Queued messages use spare space below the latest command preview to keep the conversation steady."],
+      ["在访达中显示文件时，若同一目录已在标签中打开且可操作访达，会在该窗口新建标签并选中文件。", "Revealing a file opens a new tab in the matching Finder window when the folder is already open and Finder control is available."],
+      ["右键链接可在 Studio 或系统应用打开、选择打开方式或复制目标地址。文件链接也可定位到所在文件夹。", "Right-click a conversation link to open it in Studio or the system app, choose another app, or copy its address. File links also offer their containing folder."],
+      ["会话链接前显示目标类型图标，可区分图片、数据文件、代码和网页。换行与已访问颜色跟随链接。", "Conversation links show a type icon for images, data, code and web pages, with wrapping and visited colors preserved."]
+    ] } },
+    { date: "2026-12-04", ver: "0.2.9", devBuild: 35, items: { improved: [
+      ["从访达拖文件或文件夹到会话标签，可切换会话并在对话中松手，把路径加入输入框。访达内仅突出可接收拖放的文件夹。", "Drag a file or folder onto a conversation tab, then release anywhere in the conversation to insert its path. Finder highlights only eligible destination folders."],
+      ["重复搜索时复用未变化会话的匹配结果，包括零命中。", "Repeated searches reuse results from unchanged conversations, including those with no matches."]
+    ] } },
+    { date: "2026-12-04", ver: "0.2.9", devBuild: 34, items: { added: [
+      ["Agents 顶部的漏斗汇总运行中或已打开的会话。运行中的排在前面，同类按最近活动排序。", "Use the filter above the Agents list to see running or open sessions across connectors. Running sessions come first, with recent activity first within each group."],
+      ["会话筛选器可单独查看已收藏、已标记的消息，并可与消息类型组合筛选。排队消息也可逐条复制、标记或收藏。", "Filter conversations by favorites and flags in combination with message types. Each queued message has its own copy, flag and favorite actions."],
+      ["文件标签增加「打开」，用系统默认应用查看文件。Mac 调整窗口跨过整格时提供触控板对齐反馈。", "File tabs can open the file in its default application. Resizing the Mac window across grid boundaries provides trackpad alignment feedback."]
+    ], improved: [
+      ["标签右键保留「向右拆分」快捷入口，其他三个方向收进子菜单。活动栏使用 Apps 名称，显示菜单中的 Goal 补上靶心图标。", "Split Right remains directly in the tab menu, with the other three directions in a submenu. The activity bar now says Apps, and Goal has its target icon in the Display menu."],
+      ["「更新内容」支持连续滚动；打开的更新页复用排好的文字，切换回来更快。标记消息使用四边框。", "Release notes scroll continuously and use fewer elements when switching back to the tab. Flagged messages have an outline on all four sides."]
+    ], fixed: [
+      ["复制消息会带上原图，跨标签粘贴后附件仍可使用。「复制为纯文本」只复制文字。", "Copy preserves the original images when pasting between tabs. Copy as Plain Text copies the message without attachments."],
+      ["拖动标签保留原来的宽度和图标。插入指示线与松手后的标签位置使用相同的边界。", "Dragged tabs keep their width and icon. The insertion indicator and the final tab position use the same boundaries."],
+      ["Codex 的异步提问会随会话保留，可在原问题处回答。图形会话也在输入框上方显示待答问题。", "Codex asynchronous questions stay in the conversation and can be answered in place. Graphical conversations show pending questions above the composer."],
+      ["全部 Agent 搜索可读取压缩的 Codex 历史。记录读取失败时按会话去重，显示数量与原因。", "Search across all agents now reads compressed Codex histories and reports unreadable sessions by count and reason."]
+    ] } },
+    { date: "2026-12-04", ver: "0.2.9", devBuild: 33, items: { improved: [["标题栏暂时隐藏「新建标签页」入口。点击会话中的网页链接仍会在 Studio 中打开。", "The title bar temporarily hides New Tab. Web links in conversations still open in Studio."], ["开发版更新提示直接显示版本号，正式版仍显示「新版本」。", "Development update notices show just the version number. Public release notices keep the New Version label."]] } },
+    { date: "2026-12-04", ver: "0.2.9", devBuild: 32, items: { improved: [
+      ["网页地址框内保留刷新，后退和前进位于框左侧，外部打开位于右侧。到达浏览历史的起点或终点时，对应箭头变灰。", "Reload stays inside the address field, with Back and Forward on the left and Open Externally on the right. Navigation arrows dim at the ends of the page history."],
+      ["重开主侧栏时先显示已有会话列表，再刷新状态，缩短点击后的等待。", "Reopening the primary sidebar immediately shows its existing session list and then refreshes the status."],
+      ["标题栏右键菜单中的布局控件、新建标签页和标签页概览均显示对应按钮的图标。", "The title bar menu uses the toolbar icons for Layout Controls, New Tab and Tab Overview."]
+    ] } },
+    { date: "2026-12-04", ver: "0.2.9", devBuild: 31, items: { fixed: [["正文密度下，连续命令的预览在完成后保持高度，直到出现下一段消息。三行输出下方显示耗时，更多输出与耗时共用一行。", "In body density, the command preview keeps its height between calls until the next message appears. Three-line results show elapsed time below the output. Longer results share that line with the hidden line count."], ["网页标签省略状态点。同组相邻的未选中标签使用短分隔线，末尾不画右边线。", "Web tabs omit the status dot. Adjacent inactive tabs share a short divider, and the last tab has no trailing border."], ["网页的前进、后退、刷新和外部打开按钮跟随地址栏。关闭顶部地址栏后，可在网页内导航。", "Web navigation controls follow the address field. With the title-bar address field hidden, use the controls inside the web pane."]] } },
+    { date: "2026-12-04", ver: "0.2.9", devBuild: 30, items: { fixed: [
+      ["更新后恢复会话时，较短的消息记录贴近输入框。翻到历史的会话保留原阅读位置。", "Restored conversations with short histories sit above the composer. Conversations scrolled back retain their reading position."],
+      ["终端视图中的回复保留 Markdown 图片引用，悬停本地图片可预览，点击图注可打开原图。", "Markdown image references in terminal-view replies retain their links. Hover over a local image caption to preview it or click to open the original."]
+    ] } },
+    { date: "2026-12-04", ver: "0.2.9", devBuild: 29, items: { fixed: [
+      ["重开 Studio 时，后台会话和文件会提前加载。会话跟随最新消息，翻过历史的标签恢复阅读位置。", "Restored conversations and files load in the background. Conversations reopen at the latest message or at the saved reading position."],
+      ["更新前已交互的会话保留状态标记，仅打开查看的闲置会话仍显示浅白点。", "Session indicators retain interaction history across updates. Idle sessions opened only for viewing keep their soft white dot."],
+      ["再次展开搜索侧栏时，匹配文字直接出现在对应位置。", "Search matches stay in position when reopening the sidebar."]
+    ] } },
+    { date: "2026-12-04", ver: "0.2.9", devBuild: 28, items: { improved: [["右键点击用户消息或回复时，整条消息高亮，可直接收藏、标记或复制。", "Right-click a user message or reply to highlight it and choose Favorite, Flag or Copy."], ["仅打开查看的闲置会话使用浅白色状态点，Agents 列表同时显示上次活动时间。", "Idle sessions opened for viewing show a soft white dot and retain their last activity time in the Agents list."]] } },
+    { date: "2026-12-04", ver: "0.2.9", devBuild: 27, items: { fixed: [["恢复 macOS 菜单栏中缺失的文件、显示、历史记录和帮助菜单。", "Restored the missing File, View, History and Help menus on macOS."]] } },
+    { date: "2026-12-04", ver: "0.2.9", devBuild: 26, items: { improved: [["查看 HTML 源码时，预览按钮改用带标题和内容块的页面图标。", "When viewing HTML source, the preview button shows a page with a heading and a content block."]] } },
+    { date: "2026-12-04", ver: "0.2.9", devBuild: 25, items: { improved: [["侧栏连接器图标的插脚改为朝左上。", "The sidebar connector plug now points to the upper left."]] } },
+    { date: "2026-12-04", ver: "0.2.9", devBuild: 24, items: { improved: [
+      ["主活动栏试用新版代码、插头、搜索和四宫格图标。", "The main activity bar previews revised code, plug, search and app grid icons."]
+    ] } },
+    { date: "2026-12-04", ver: "0.2.9", devBuild: 23, items: { fixed: [
+      ["首次同步时，新打开的会话会跟随账户的默认密度。", "New conversations pick up your account’s default density on the first sync."],
+      ["授权选项显示键盘操作提示，切换会话会清理原会话的授权面板。", "Approval prompts show keyboard shortcuts and close when the pane switches to a different conversation."]
+    ] } },
+    { date: "2026-12-04", ver: "0.2.9", devBuild: 22, items: {
+      improved: [
+        ["「设置 › 对话」可选择新会话的默认密度，随账户同步。已单独选择密度的会话重新打开时沿用原选择。", "Choose the default density for new conversations in Settings › Conversation. It syncs with your account. Reopened conversations keep their own density."],
+        ["搜索全部 Agent 时先显示匹配的标题，正文搜索会复用设备上的索引。", "All Agents search shows matching titles immediately and reuses an on-device index for message text."],
+        ["Codex 授权请求自动出现在输入框上方。用方向键或数字选择，按 Enter 提交。", "Codex approval requests open above the composer. Choose an option with the arrow or number keys and submit with Enter."]
+      ], fixed: [
+        ["第二级密度按消息之间的工具调用分别计数。可以从 Codex 读图记录打开原图。", "Conversation density now counts tools between successive messages separately. Codex image-read results open the recorded image."],
+        ["修正分屏交界处的像素对齐，隐藏标签页的消息底色不再参与绘制。", "Split panes share a pixel-aligned divider. Message backgrounds in hidden tabs are excluded from painting."]
+      ]
+    } },
+    { date: "2026-12-04", ver: "0.2.9", devBuild: 21, items: { fixed: [
+      ["macOS 会话筛选器打开时，可以边勾选类别边滚动消息。蓝底跟随当前行，移出后消失；已选择的类别保留勾选标记。", "On macOS you can scroll the conversation while its filter is open. The highlight follows the current row and clears when the pointer leaves. Checkmarks keep track of the selected categories."]
+    ] } },
+    { date: "2026-12-04", ver: "0.2.9", devBuild: 20, items: {
+      fixed: [
+        ["筛选会话后，被筛掉的轮次不再占用空行。「思考」只统计有文字可显示的记录。macOS 的筛选菜单使用系统菜单，支持连续勾选。", "Filtering a conversation removes the space taken by hidden turns. Thinking counts entries with readable text. On macOS you can select multiple categories in the system menu."],
+        ["「全部 Agent」会搜索已启用连接器提供的会话记录，包括未打开的会话。搜索结果会随读取进度出现。", "All Agents searches the history available from enabled connectors, including closed conversations. Results appear as the search progresses."],
+        ["历史记录可从旧版 macOS 客户端的本地存储恢复访问记录。历史菜单首项可显示所有历史记录，也可在历史页内隐藏它。", "History can recover visits from older macOS installations. The first item in the History menu opens all history or hides the focused History tab."],
+        ["服务状态标签显示当前服务中最严重的状态。展开调用记录时，所选行保持高亮。", "The Service Status tab shows the worst current service condition. An expanded call stays highlighted."]
+      ],
+      improved: [
+        ["主侧栏的工具图标在悬停时适度提亮。置顶会话和普通会话对齐，搜索框统一字号并修正光标位置。Agents 列表自动刷新。", "The main sidebar gently brightens tools on hover. Pinned and regular conversations align, search fields share a font size and caret alignment, and the Agents list refreshes automatically."],
+        ["连接器的默认组可折叠。启用状态筛选将「全部」放在首项，菜单只保留选中标记。服务状态页面收紧顶部留白，会话输入区的更多按钮高度也已调小。", "The default connectors group can be collapsed. The enabled-state filter lists All first and uses a single selection mark. Service Status has less top padding, and the conversation composer has a shorter More button."],
+        ["各版本的更新日期统一显示构建时分，旧记录缺失的时分标为 `--:--`。", "Release dates include the recorded build time. Older entries with no recorded time show `--:--`."]
+      ]
+    } },
+    { date: "2026-12-04", ver: "0.2.9", devBuild: 19, items: {
+      improved: [
+        ["更新提示固定在窗口顶部。暂时搁置更新后，新到的可用版本会替换旧提示；点击时再次核对更新目标。", "Update notices stay at the top of the window. When a newer update becomes available, it replaces the pending offer. Studio checks the target again when you apply it."],
+        ["仅自动弹出的更新说明标签显示浅色圆点。在同组切换标签后圆点消失，切到其他分屏仍然保留。", "Only automatically opened Release Notes shows a soft dot. Switching tabs in its group clears it. Focusing another split keeps it."],
+        ["更新说明的标题、版本和正文左边缘对齐，日期在右侧独立列内左对齐。会话筛选使用紧凑的图标菜单，可连续勾选。历史记录中的会话地址省去了末尾的斜杠。", "Release Notes aligns its heading, version and body to one left edge. Dates align to the start of a separate right-side column. The compact message filter supports consecutive selections. History displays conversation addresses without a trailing slash."]
+      ]
+    } },
+    { date: "2026-12-03", ver: "0.2.9", devBuild: 18, items: {
+      improved: [
+        ["「更新内容」和「历史记录」共用大标题样式。历史记录标签省去绿色状态点。", "Release Notes and History share the same heading style. The History tab omits its status dot."],
+        ["查看或编辑文件时，点到哪一行，对应的行号就会亮起。", "Click a line while viewing or editing a file to highlight its line number."],
+        ["更新内容用带日期的分割线标出本次新增与此前记录的分界。历史版本之间保留细线，同日更新标明时分。跨过多个开发版更新时，此次新增的版本归在一起。", "A dated divider separates everything added by this update from earlier notes, including when you skip several development builds. A thin rule separates individual releases, and updates on the same date show their times."]
+      ]
+    } },
+    { date: "2026-12-03", ver: "0.2.9", devBuild: 17, items: {
+      new: [
+        ["应用列表中的「历史记录」汇集会话和文件。文件菜单可分别打开最近的文件或 Agent。已打开的链接使用紫色标记，重新载入后保留。", "History in the app launcher lists files and conversations together. The File menu has separate recent-file and recent-agent lists. Visited links turn purple and retain their color after reload."]
+      ], improved: [
+        ["开发版使用「版本号 Dev 开发序号」，例如 0.2.9 Dev 17。每个版本从 Dev 1 开始，开发版更新提示带有版本号；公开版使用三段版本号。更新后自动打开的标签标明版本号，使用浅灰色圆点；页内用分割线区分每个开发版。", "Development builds use labels such as 0.2.9 Dev 17. Numbering starts at Dev 1 for each target version, and development update notices show that version. Public releases use the three-part version. The tab opened after updating shows the version and a soft gray dot. Dividers separate individual development builds in Release Notes."],
+        ["悬停标签时，预览紧贴标签边缘，置顶标签的名称贴在预览下方。", "Tab previews meet the edge of the tab. A pinned tab’s name sits directly below its preview."]
+      ]
+    } },
+    { date: "2026-12-03", ver: "0.2.9", devBuild: 16, items: {
+      new: [
+        ["会话工具栏可以按用户消息、回复、思考、工具调用、错误和系统消息筛选。每类显示数量，零条时变灰；菜单可连续勾选，选择记在当前标签页。", "Filter a conversation by user messages, replies, thinking, tool calls, errors or system messages. Each category shows its count. Empty categories remain selectable, and you can change several at once. Each tab remembers its selection."],
+        ["更新后首次启动或重新载入会打开「更新内容」。开发版也有自己的构建说明；在同一页向下滚动，分割线下方是此前的记录。", "Release Notes opens on the first launch or reload after an update. Development builds have their own notes. Scroll past the divider to read earlier entries on the same page."],
+        ["投递失败的消息可以重试、编辑或取消发送。取消会从待发列表移除该条消息。", "Retry, edit or cancel a failed send. Cancel removes that message from the outgoing queue."]
+      ], improved: [
+        ["拖动侧栏会话到标签栏，可在指定位置打开或移动已有标签。拖动时显示连接器图标；文件标签沿用文件类型图标。", "Drop a sidebar conversation at the desired position on a tab bar to open or move its tab. The drag preview uses the connector icon for conversations and the file-type icon for file tabs."],
+        ["相邻的非活动文件标签之间使用短分隔线，最后一个文件标签的右边缘留空。竖排活动栏与侧栏共用外框；鼠标经过图标时显示底色，打开的视图使用高亮图标。", "Adjacent inactive file tabs have a short divider, and the last file tab has a clear trailing edge. The vertical activity bar shares the sidebar frame. Hover adds a background, while the open view has a highlighted icon."],
+        ["正文密度下，历史轮次的命令收起为摘要，最新一轮保留命令详情。电脑操作显示为 Computer，后接蓝色操作标题。", "In the body view, earlier turns summarize their commands while the latest turn keeps command detail. Computer actions show Computer followed by the action title in blue."],
+        ["搜索范围移到搜索栏标题右侧，仍可切换全部 Agent、已打开的 Agent 和文件。「连接器」在活动栏和菜单中使用同一名称。", "The search scope now sits in the search header. Switch between all agents, open agents and files there. The activity bar and menus use the same Connectors label."],
+        ["从 Agents 的更多菜单可新建独立终端或浏览器标签页。应用列表省去这两个重复入口，空白标签和带名称的应用图标也省去重复提示。图片仍可直接拖入输入框。", "Create a standalone terminal or browser tab from the Agents menu. The launcher omits those duplicate entries, and blank tabs and labeled app tiles omit redundant tooltips. Drag images straight into the composer."],
+        ["大文件快速跳转时优先显示目标位置的代码和行号，再补齐附近高亮和缩略图。", "When jumping through a large file, the editor prioritizes code and line numbers at the destination before updating nearby highlighting and the minimap."]
+      ], fixed: [
+        ["Goal 时长按 Codex 记录的实际工作时间显示。在底栏显示 Goal 时，辅助侧栏默认省去重复项目，也可单独开启。", "Goals use the working time recorded by Codex. Showing a goal in the footer hides the duplicate sidebar entry by default. You can still enable it separately."],
+        ["修复账户菜单中的「设备」入口，并对齐「服务状态」调用记录的表头与数据，以及活动监视器中的 Agent 列标题。", "Fixed Devices in the account menu. Service Status column headings align with their values, and the Activity Monitor’s Agent heading aligns with connector groups."],
+        ["修正发送失败操作的下划线和间距。Mac 工作台验证窗口的设置现在与日常使用的菜单偏好隔离。", "Corrected the underlines and spacing of failed-send actions. Mac verification windows now keep their menu preference changes out of the everyday workspace."]
+      ]
+    } },
+    { date: "2026-12-03", ver: "0.2.9", devBuild: 15, items: {
+      new: [
+        ["Codex 审批和 Codex、AGY 的提问可在当前会话处理。使用方向键或数字选择，按回车提交；审批范围随请求显示，支持多题及多选。", "Review Codex approvals and answer Codex or AGY questions inside the conversation. Navigate by arrow keys or number and submit with Enter. Approvals show the scopes offered by the request, and questions can have multiple pages or choices."],
+        ["会话分组的右键菜单可全部归档，折叠的组也能操作。单条或整组归档会关闭对应的已打开标签。", "Archive an entire conversation group from its context menu, even when collapsed. Archiving one conversation or a group also closes the corresponding open tabs."]
+      ], improved: [
+        ["打开的会话在侧栏显示与标签一致的状态点。连接器图标移到组标题，已置顶的会话仍可在原位置找到。展开 Codex 列表后可用「显示更少」收回。", "Open sidebar conversations show the same status dots as their tabs. Connector icons appear on group headers, and pinned conversations remain available in their original groups. Use Show less to collapse an expanded Codex list."],
+        ["辅助侧栏的会话名单行显示。详情累计已加载的已结束工具调用；活动和已结束项目分开查看。", "The secondary sidebar keeps conversation titles on one line. Details counts completed calls in the loaded history and separates them from running calls."],
+        ["Codex 在两段输出之间显示思考状态，重连时显示等待时长。AGY 大会话先打开标签，再载入历史。", "Codex indicates thinking between outputs and shows elapsed time while reconnecting. Large AGY conversations open their tab before loading the full history."],
+        ["代码行号沿用面包屑的字体和颜色。聚焦文件时滚动条常驻，横向轨道从正文开始；拖动大文件滚动条时减少停顿。", "Line numbers use the breadcrumb font and color. Scrollbars stay visible in a focused file; the horizontal track starts after the gutter. Dragging through large files has fewer stalls."]
+      ], fixed: [
+        ["输入框复制、剪切再粘贴时保留图片和文字顺序。排队显示发送时间；投递中断或未获确认时显示原因，并可重试。", "Copy, cut and paste preserve images and text order in the composer. Queued messages keep their timestamps. Interrupted or unconfirmed sends now show a reason and a retry action."],
+        ["Mac 上调整窗口宽度时减少输入区和底栏闪烁。「回到底部」随分屏可见宽度居中，正文和表格按完整行显示。手动中断的命令在下一行显示 Interrupted By User。", "Reduced composer and footer flicker during Mac window resizing. Jump to bottom stays centered in the visible pane, and transcript text and tables align to whole rows. Interrupted commands show Interrupted By User on the next line."],
+        ["修复 AGY 提问提交后仍在等待的问题。Windows 状态栏移除了反复闪烁的悬停提示，侧栏会话也不再弹出 Inactive。", "Fixed AGY questions remaining pending after submission. Removed flickering status-bar hints on Windows and the redundant Inactive tooltip on sidebar conversations."]
+      ]
+    } },
+    { date: "2026-12-02", ver: "0.2.9", devBuild: 13, items: { fixed: [
       ["修正 Codex 重连和 Windows 自动压缩期间的工作状态。", "Recognize Codex retries and Windows context compaction in session status."]
     ] } },
-    { date: "2026-12-02", ver: "0.2.8.12", items: { fixed: [
+    { date: "2026-12-02", ver: "0.2.9", devBuild: 12, items: { fixed: [
       ["Windows 调整窗口大小时沿按下的边缘拖动，松手后再按终端整格对齐。", "Windows keeps the initial resize edge throughout the drag and snaps to terminal cells after release."]
     ] } },
-    { date: "2026-12-02", ver: "0.2.8.11", items: { fixed: [
+    { date: "2026-12-02", ver: "0.2.9", devBuild: 11, items: { fixed: [
       ["Windows 工作台支持 Ctrl+R 和 F5 重新载入当前窗口。终端输入时 Ctrl+R 保留给命令历史搜索。", "Reload the Windows workspace with Ctrl+R or F5. In a terminal, Ctrl+R still searches command history."]
     ] } },
-    { date: "2026-12-02", ver: "0.2.8.10", items: { fixed: [
+    { date: "2026-12-02", ver: "0.2.9", devBuild: 10, items: { fixed: [
       ["修复 Windows 点击“重启以更新”时的命令解析错误。更新失败时显示一行可读的原因。", "Fixed a Windows command parsing error when restarting to update. Update failures now show a readable reason."]
     ] } },
-    { date: "2026-12-02", ver: "0.2.8.9", items: { fixed: [
+    { date: "2026-12-02", ver: "0.2.9", devBuild: 9, items: { fixed: [
       ["Windows 下载并校验后才提示更新。点一次即可重启安装，忽略提示则在正常退出时安装。", "Windows offers the update after download and verification. Restart with one click, or let it install on normal quit."],
       ["正在执行的命令可展开查看。拖入会话的文件路径插入输入框，文件页可以在 Windows 文件资源管理器中定位文件。", "Expand an active command, drop paths into the conversation composer, and reveal files in Windows File Explorer."],
       ["Windows 内置文件浏览器识别盘符路径，侧栏使用系统桌面、文档与下载目录。","The Windows file browser recognizes drive paths and uses the system Desktop, Documents and Downloads folders."],
       ["引用悬停和控件提示沿用对应的正文与界面字体。", "File hints and control tooltips follow their respective content and interface fonts."]
     ] } },
-    { date: "2026-12-02", ver: "0.2.8.8", items: { improved: [
+    { date: "2026-12-02", ver: "0.2.9", devBuild: 8, items: { improved: [
       ["Windows 在后台准备更新，可在工作台查看进度并选择退出时安装。", "Windows prepares updates in the background. View progress in the workbench and choose to install on quit."],
       ["Windows 盘符路径和 Markdown 文档中的相对引用支持悬停查看与点击打开。","Windows drive paths and relative Markdown references support hover previews and opening the target."],
       ["回到底部按钮独占会话底部一行，正文显示在它上方。","Jump to bottom occupies a dedicated row beneath the transcript."],
       ["Windows 拖动窗口边缘时跟随指针，松开后沿拖动方向对齐终端字符网格。", "Windows follows the pointer during resizing and aligns the dragged edges to terminal cells on release."]
     ] } },
-    { date: "2026-12-02", ver: "0.2.8.7", items: { fixed: [
+    { date: "2026-12-02", ver: "0.2.9", devBuild: 7, items: { fixed: [
       ["Windows 终端表格的各列边线对齐，Working 动画跳过 Windows 字体回退易变形的一帧。悬停说明跟随工作台字体和配色。", "Windows terminal tables align at every column. The Working animation skips a glyph affected by Windows font fallback, and tooltips follow the workbench font and theme."],
       ["复制成功提示保留两秒。收起的命令输出略去末尾空行，Windows 回到底部按钮贴在可见内容底边。", "Copy feedback lasts two seconds. Collapsed command previews trim trailing blank lines. Jump to bottom aligns with the visible Windows transcript."],
       ["Windows 工作台接收同一 Codex 会话的流式回复。前台工具计数包含当前轮次跨组并行的调用。", "The Windows workbench receives streamed replies from the shared Codex session. Foreground tool counts include calls still running across groups in the current turn."]
     ] } },
-    { date: "2026-12-02", ver: "0.2.8.6", items: { improved: [
+    { date: "2026-12-02", ver: "0.2.9", devBuild: 6, items: { improved: [
       ["Windows 窗口按终端字符的宽和高调整尺寸，左上角提供关闭、最小化和最大化按钮。展开边栏后，回到底部按钮跟随会话区域居中。", "Windows resizes the workbench in terminal columns and rows. Close, minimize and maximize are at the top left. Jump to bottom stays centered in the conversation."],
       ["收藏显示来源设备，设备详情随窗口宽度排列。Codex 会话隐藏无输出的已完成轮询，并简化命令标题。", "Favorites show their source device. Device details adapt to the window width. Codex hides completed polls with no output and uses shorter command headings."],
       ["远程查看 Windows Codex 会话时，从对应主机读取活动状态。", "Remote Windows Codex sessions read activity from their host."]
     ] } },
-    { date: "2026-12-02", ver: "0.2.8.5", items: { fixed: [
+    { date: "2026-12-02", ver: "0.2.9", devBuild: 5, items: { fixed: [
       ["Windows Studio 与终端共用 Codex 服务，可以向同一活动会话追加消息。", "Windows Studio and the terminal share the Codex daemon so either can send to an active session."],
       ["独立终端支持右键复制、粘贴和全选，Windows 支持 Ctrl+V。底栏标明已用内存、总内存和剩余磁盘空间。", "Standalone terminals have a clipboard menu and support Ctrl+V on Windows. The status bar labels used and total memory and free disk space."]
     ] } },
-    { date: "2026-12-02", ver: "0.2.8.4", items: { fixed: [
+    { date: "2026-12-02", ver: "0.2.9", devBuild: 4, items: { fixed: [
       ["Windows 底栏显示 GPU 使用率。旧版 Windows 客户端加载新界面后也可以读取 CPU、GPU、内存和磁盘。", "The Windows status bar shows GPU utilization. Older Windows clients can also display CPU, GPU, memory and disk readings after loading the new workbench."]
     ] } },
-    { date: "2026-12-02", ver: "0.2.8.3", items: { fixed: [
+    { date: "2026-12-02", ver: "0.2.9", devBuild: 3, items: { fixed: [
       ["会话正文省去单独的中断提示。Mac 上的 Codex 工具授权可直接在工作台处理。Windows 的检查更新会等到应用版本清单返回，支持在正常退出后自动安装。", "Removed the extra interruption line. Review Codex tool permissions directly in the Mac workbench. Windows checks the app manifest before reporting the result and can apply a verified update after exit."]
     ] } },
-    { date: "2026-12-02", ver: "0.2.8.2", items: { fixed: [
+    { date: "2026-12-02", ver: "0.2.9", devBuild: 2, items: { fixed: [
       ["Codex 等待授权或回答时，会话显示等待原因。点「打开 Codex 确认页」可在 Studio 终端处理同一会话的请求。", "Codex sessions show when approval or input is required. Open the Codex prompt in Studio’s terminal to respond in the same session."]
     ] } },
-    { date: "2026-12-02", ver: "0.2.8.1", items: { improved: [
+    { date: "2026-12-02", ver: "0.2.9", devBuild: 1, items: { improved: [
       ["Windows 的布局按钮和系统窗口按钮共用顶栏。底部显示 CPU、内存和磁盘余量，中文界面与终端按 Windows 字体显示。", "On Windows, layout and window controls share a title bar. The status bar shows CPU, memory and free disk space. Interface and terminal text use Windows font families."]
     ] } },
     { date: "2026-12-02", ver: "0.2.8", items: { added: [
@@ -1271,113 +1503,113 @@
       ],
     } },
   ];
+  for (const release of LOG) {
+    if (release.items.added) release.items.new = (release.items.new || []).concat(release.items.added);
+  }
+  function includePublicNotes(version, date) {
+    const published = LOG.find(r => r.ver === version && !r.devBuild);
+    if (published && !published.includeDevelopment) return;
+    const index = LOG.findIndex(r => r.ver === version && r.devBuild);
+    if (index < 0) return;
+    const items = {new: [], improved: [], fixed: []};
+    for (const r of LOG) {
+      if (r.ver !== version || !r.devBuild) continue;
+      for (const key of Object.keys(items)) items[key].push(...(r.items[key] || []));
+    }
+    if (published) {
+      for (const key of Object.keys(items)) published.items[key] = [...(published.items[key] || []), ...items[key]];
+    } else LOG.splice(index, 0, {ver:version, date:date.slice(0, 10), items});
+  }
   var SECS = [["new", "新增", "New"], ["improved", "改进", "Improved"], ["fixed", "修复", "Fixed"]];
   var ICON = '<i class="st-ico st-i-svg"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.8l1.5 3.4 3.7.4-2.8 2.5.8 3.6L8 9.9l-3.2 1.8.8-3.6L2.8 5.6l3.7-.4z"/></svg></i>';
   var inline = function (s) { return esc(s).replace(/`([^`]+)`/g, "<code>$1</code>"); };
   var dateOf = function (d) { if (!d) return ""; var x = new Date(d + "T12:00:00"); return en() ? x.toLocaleDateString("en-US", { year: "numeric", month: "long", day: "numeric" }) : x.getFullYear() + " 年 " + (x.getMonth() + 1) + " 月 " + x.getDate() + " 日"; };
   // 只写了版本号、没写日期的条目：日期从 builds.json（部署时记的每一版的时间）取
-  var BUILDS = null;
-  try { fetch("builds.json", { cache: "no-store" }).then(function (r) { return r.ok ? r.json() : null; }).then(function (j) { BUILDS = j; LOG.forEach(function (r) { if (!r.date && BUILDS && BUILDS[r.ver]) r.date = String(BUILDS[r.ver]).slice(0, 10); }); }, function () {}); } catch (e) { /* 没有就按写的日期 */ }
-  function body() {
-    return LOG.map(function (r) {
-      return '<section class="cl-rel"><div class="cl-h"><span class="cl-ver">v' + esc(r.ver) + '</span><span class="cl-date">' + esc(dateOf(r.date)) + "</span></div>" +
+  async function readBuilds() {
+    const dir = window.TSU_UI_LOCAL?.dir;
+    if (dir && window.TSU_LOCAL?.read) {
+      await TSU_LOCAL.ready;
+      const bytes = await TSU_LOCAL.read(dir + "/builds.json");
+      return JSON.parse(new TextDecoder().decode(new Uint8Array(bytes)));
+    }
+    const response = await fetch("builds.json", {cache:"no-store"});
+    return response.ok ? response.json() : {};
+  }
+  let buildsLoaded = false;
+  const notesReady = readBuilds().then(builds => {
+    for (const [version, date] of Object.entries(builds)) {
+      if (/^\d+\.\d+\.\d+$/.test(version)) includePublicNotes(version, date);
+    }
+    for (const release of LOG) {
+      const stamp = builds[releaseLabel(release)];
+      if (stamp) {
+        release.timestamp = Date.parse(stamp);
+        if (!release.date) release.date = stamp.slice(0, 10);
+      }
+    }
+  }).catch(() => {}).finally(() => { buildsLoaded = true; });
+  function releaseLabel(r) {
+    return r.ver + (r.devBuild ? " Dev " + r.devBuild : "");
+  }
+  const previousReleaseKey = "st-release-notes-previous";
+  function historyStart() {
+    const current = LOG[0];
+    if (!current.devBuild) return 1; // A public release has its own consolidated notes.
+    const previous = (localStorage.getItem(previousReleaseKey) || "").split("/")[0];
+    const match = previous.match(/^(.+) Dev (\d+)$/);
+    if (match && match[1] === current.ver) {
+      const index = LOG.findIndex(r => r.ver !== current.ver || r.devBuild <= Number(match[2]));
+      return index > 0 ? index : 1;
+    }
+    const index = LOG.findIndex(r => releaseLabel(r) === previous);
+    return index > 0 ? index : 1;
+  }
+  function releaseDate(release) {
+    if (!Number.isFinite(release.timestamp)) return [dateOf(release.date), "--:--"].filter(Boolean).join(" ");
+    const d = new Date(release.timestamp);
+    const pad = value => String(value).padStart(2, "0");
+    const date = dateOf([d.getFullYear(), pad(d.getMonth() + 1), pad(d.getDate())].join("-"));
+    return date + " " + pad(d.getHours()) + ":" + pad(d.getMinutes());
+  }
+  function divider(i, boundary) {
+    if (i < 1) return "";
+    if (i !== boundary) return '<hr class="cl-release-divider">';
+    const date = releaseDate(LOG[0]);
+    const text = tr("本次更新", "This update") + (date ? " · " + date : "");
+    return '<div class="cl-update-divider" role="separator" aria-label="' + esc(text) + '"><span>' + esc(text) + '</span></div>';
+  }
+  function releaseHeader(release, i) {
+    return '<div class="cl-h"><span class="cl-ver">' + esc(releaseLabel(release)) + '</span><span class="cl-date">' + esc(releaseDate(release)) + '</span></div>';
+  }
+  function body(boundary) {
+    return LOG.map(function (r, i) {
+      return divider(i, boundary) + '<section class="cl-rel">' + releaseHeader(r, i) +
         SECS.filter(function (s) { return (r.items[s[0]] || []).length; }).map(function (s) {
           return '<div class="cl-sec">' + esc(tr(s[1], s[2])) + "</div><ul>" + r.items[s[0]].map(function (x) { return "<li>" + inline(en() ? x[1] : x[0]) + "</li>"; }).join("") + "</ul>";
         }).join("") + "</section>";
     }).join("");
   }
   function tuiMode() { return !root.classList.contains("st-gui") && !root.classList.contains("st-os-claude"); }
-  function releaseMarkdown(release) {
-    var lines = ["**v" + release.ver + "**  " + dateOf(release.date)];
-    SECS.forEach(function ([key, zh, english]) {
-      var items = release.items[key];
-      if (!items?.length) return;
-      lines.push("", "**" + tr(zh, english) + "**");
-      for (var item of items) lines.push("- " + item[en() ? 1 : 0]);
-    });
-    return lines.join("\n");
-  }
   function renderContents(host, withTitle) {
     var language = en(), light = window.TSU_TERM.termLight(), tui = tuiMode();
-    var key = [language, light, tui, withTitle].join("|");
-    if (host.notesKey === key) { host.refreshNotes?.(); return; }
-    host.disposeNotes?.();
+    var boundary = historyStart();
+    var key = [LOG.length, language, light, tui, withTitle, boundary, buildsLoaded].join("|");
+    if (host.notesKey === key) return;
     host.notesKey = key;
-    var title = tr("更新内容", "Release Notes");
-    if (!tui) {
-      host.innerHTML = '<div class="cl ' + (withTitle ? "cl-page" : "cl-scroll") + '">' + (withTitle ? "<h1>" + esc(title) + "</h1>" : "") + body() + "</div>";
-      return;
-    }
-
-    var box = document.createElement("div");
-    box.className = "cl-tui";
+    if (!buildsLoaded) notesReady.then(() => { if (host.isConnected && host.notesKey === key) renderContents(host, withTitle); });
+    const title = tr("更新内容", "Release Notes");
+    const box = document.createElement("div");
+    box.className = tui ? "cl-tui" : withTitle ? "cl cl-page" : "cl cl-scroll";
     box.tabIndex = 0;
     box.setAttribute("aria-label", title);
+    box.innerHTML = (withTitle ? '<h1 class="st-page-heading">' + esc(title) + '</h1>' : "") +
+      '<div class="cl-list">' + body(boundary) + '</div>';
     host.replaceChildren(box);
-    var preClass = "cl-rows terminal-style-ui" + (light ? " ttu-light" : "");
-    var probe = document.createElement("pre");
-    probe.className = preClass + " cl-probe";
-    probe.textContent = "0".repeat(100);
-    probe.setAttribute("aria-hidden", "true");
-    var metric = document.createElement("div");
-    metric.className = "cl-metric";
-    metric.append(probe);
-    box.append(metric);
-    var source = LOG.map(releaseMarkdown);
-    if (withTitle) source.unshift("**" + title + "**");
-    var blocks = source.map(function () {
-      var el = document.createElement("pre");
-      el.className = preClass;
-      box.append(el);
-      return el;
-    });
-    var theme = light ? "light" : "dark", width = 0, lineHeight = 1, timer = 0, next = 0;
-    function batch() {
-      var start = performance.now();
-      do {
-        var rows = TSU_MD.lines(source[next], { width: width, theme: theme, lineNumbers: false });
-        blocks[next].innerHTML = TTU.ansiToHtml(rows.join("\n").trimEnd(), theme, { widthOf: TTU.visibleWidth, links: true });
-        next++;
-      } while (next < blocks.length && performance.now() - start < 5);
-      if (next < blocks.length) timer = setTimeout(batch, 0);
-    }
-    function reflow() {
-      if (!box.clientWidth || !probe.offsetWidth) return;
-      var cell = probe.offsetWidth / 100;
-      lineHeight = parseFloat(getComputedStyle(probe).lineHeight);
-      var cols = Math.max(2, Math.floor((box.clientWidth - 20) / cell));
-      if (cols === width) return;
-      width = cols;
-      next = 0;
-      clearTimeout(timer);
-      batch();
-    }
-    function byRows(n) {
-      var end = Math.floor((box.scrollHeight - box.clientHeight) / lineHeight);
-      box.scrollTop = Math.max(0, Math.min(end, Math.round(box.scrollTop / lineHeight) + n)) * lineHeight;
-    }
-    TSU_ROW_SCROLL(box, () => lineHeight, byRows, () => false);
-    box.addEventListener("scroll", function () { if (box.scrollTop % lineHeight) byRows(0); });
-    box.addEventListener("keydown", function (e) {
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
-      var page = Math.max(1, Math.floor(box.clientHeight / lineHeight) - 1);
-      var steps = { ArrowUp: -1, ArrowDown: 1, PageUp: -page, PageDown: page, " ": e.shiftKey ? -page : page, Home: -Infinity, End: Infinity };
-      if (Object.hasOwn(steps, e.key)) { e.preventDefault(); e.stopPropagation(); byRows(steps[e.key]); }
-    });
-    var resize = new ResizeObserver(reflow);
-    resize.observe(box);
-    resize.observe(probe);
-    host.refreshNotes = reflow;
-    host.disposeNotes = function () {
-      resize.disconnect(); clearTimeout(timer);
-      delete host.notesKey; delete host.refreshNotes; delete host.disposeNotes;
-    };
-    reflow();
   }
   // ---- Claude App、Pure Terminal：盖在窗口上的卡片 ----
   var cur = null, curM = null;
   // Claude App 风格：放进共用的模态层（STUDIO.modal）——底下的 App 标成 inert、焦点关掉时还回去、原生网页被盖住就藏起来；Pure Terminal 照旧
-  function close() { if (!cur) return; var w = cur, M = curM; cur = null; curM = null; w.querySelector(".cl-content")?.disposeNotes?.(); w.classList.add("out"); setTimeout(function () { if (M && S && S.modal) S.modal.close(M); else w.remove(); }, 160); document.removeEventListener("keydown", onKey, true); }
+  function close() { if (!cur) return; var w = cur, M = curM; cur = null; curM = null; w.classList.add("out"); setTimeout(function () { if (M && S && S.modal) S.modal.close(M); else w.remove(); }, 160); document.removeEventListener("keydown", onKey, true); }
   function onKey(e) { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); } }
   function modal() {
     if (cur) return;
@@ -1394,11 +1626,11 @@
   }
   // ---- VS Code：标签页；macOS：窗口 ----
   if (S && S.pages) S.pages.changelog = {
-    title: function () { return tr("更新内容", "Release Notes"); },
+    title: function (version) { return tr("更新内容", "Release Notes") + (version ? " · " + version : ""); },
     address: function () { return "changelog.local.paimon"; },
     icon: function () { return ICON; },
     render: function (host) { renderContents(host, true); },
-    detach: function (host) { host.disposeNotes?.(); },
+    detach: function (host) { delete host.notesKey; },
     focus: function (host) { host.querySelector(".cl-tui")?.focus({preventScroll:true}); },
   };
   function open(tw) {
@@ -1414,5 +1646,35 @@
     modal();
   }
   if (S && S.command) S.command("help.whatsNew", { title: "更新内容", run: function (tw) { open(tw); } }); // 英文界面由 i18n 译成 What's New
-  window.TSU_CHANGELOG = { open: open, close: close, latest: LOG[0].ver, entries: LOG };
+  async function afterUpdate(tw, returning) {
+    const release = await S.loadedRelease;
+    if (!release) return;
+    const native = window.nadosNative;
+    let build = "";
+    if (native?.call) {
+      try { build = (await native.call("info"))?.build || ""; } catch { /* The UI manifest still identifies this update. */ }
+    }
+    const revision = release.devBuild ? releaseLabel({ver:release.version, devBuild:release.devBuild}) : [release.version, release.build || "", build].join("/");
+    const key = "st-release-notes-seen", previous = localStorage.getItem(key);
+    if (previous === revision) return;
+    if (previous || returning) {
+      const last = (previous || "").split("/")[0];
+      // Older releases kept their four-part distribution number in the seen marker.
+      const legacy = /^0\.2\.8\.(\d+)$/.exec(last);
+      localStorage.setItem(previousReleaseKey, legacy && +legacy[1] <= 13 ? "0.2.9 Dev " + legacy[1] : last);
+      const version = releaseLabel({ver:release.version, devBuild:release.devBuild});
+      const existing = tw.ws.all().find(p => p.program?.page === "changelog");
+      const pane = existing || S.openPage(tw, "changelog", version);
+      if (!pane) return;
+      if (existing) {
+        existing.program.go(version);
+        tw.ws.show(existing);
+      }
+      pane.program.updateNotice = true;
+      tw.ws.syncTitles();
+    }
+    localStorage.setItem(key, revision);
+  }
+  window.TSU_CHANGELOG = { afterUpdate, open: open, close: close, latest: LOG[0].ver, entries: LOG };
+  document.dispatchEvent(new Event("st-changelog-ready"));
 })();

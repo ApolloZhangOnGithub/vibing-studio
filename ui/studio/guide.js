@@ -77,7 +77,7 @@
     ] },
     { t: ["历史记录与更新", "History and updates"], topics: [
       { id: "history", t: ["浏览历史记录", "Browse your history"], b: [
-        "<figure class=\"gd-fig\"><img src=\"studio/guide/history.png\" alt=\"\"><figcaption>历史记录：按天分组，网站和地址两列</figcaption></figure><p>选择「历史记录 › 显示全部历史记录」（[[⌘Y]]）。历史记录按天分组：今天和昨天默认展开，更早的日期以及条目较多的日期默认收起，点按日期可展开或收起。</p><ul><li>单击选中一条，双击或按 [[Return]] 打开；</li><li>按 [[Delete]] 删除选中的一条；</li><li>直接输入文字即可搜索标题和地址，按 [[Esc]] 离开搜索框；</li><li>「清除历史记录…」删除全部记录。</li></ul>",
+        "<figure class=\"gd-fig\"><img src=\"studio/guide/history.png\" alt=\"\"><figcaption>历史记录：按天分组，网站和地址两列</figcaption></figure><p>选择「历史记录 › 显示所有历史记录」（[[⌘Y]]）。历史记录按天分组：今天和昨天默认展开，更早的日期以及条目较多的日期默认收起，点按日期可展开或收起。</p><ul><li>单击选中一条，双击或按 [[Return]] 打开；</li><li>按 [[Delete]] 删除选中的一条；</li><li>直接输入文字即可搜索标题和地址，按 [[Esc]] 离开搜索框；</li><li>「清除历史记录…」删除全部记录。</li></ul>",
         "<figure class=\"gd-fig\"><img src=\"studio/guide/history.png\" alt=\"\"><figcaption>History, grouped by day, with Website and Address columns</figcaption></figure><p>Choose History › Show All History ([[⌘Y]]). History is grouped by day: today and yesterday start expanded, while earlier days and days with many entries start collapsed — click a day to expand or collapse it.</p><ul><li>Click to select an entry; double-click or press [[Return]] to open it;</li><li>press [[Delete]] to remove the selected entry;</li><li>just start typing to search titles and addresses, and press [[Esc]] to leave the search field;</li><li>Clear History… removes everything.</li></ul>"],
         see: ["tabs", "open"] },
       { id: "updates", t: ["更新 Vibing Studio", "Update Vibing Studio"], b: [

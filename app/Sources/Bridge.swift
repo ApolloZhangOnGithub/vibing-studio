@@ -54,12 +54,13 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
       let arch = "x86_64"
       #endif
       var cmds: [String] = Bridge.commands + SystemInfo.commands
+      cmds += ["menu.checklist", "menu.checklist.state", "menu.checklist.content"]
       if local != nil { cmds += Local.commands + RemoteHost.commands }
       if web != nil { cmds += WebPanes.commands }
       if rdp != nil { cmds += RdpPanes.commands }
       if scr != nil { cmds += ScreenPanes.commands }
       return [
-        "platform": "macos", "app": Config.appName, "version": Config.version, "build": Config.build, "protocol": Bridge.protocolVersion, "local": Config.terminal, "bundle": Bundle.main.bundlePath,
+        "platform": "macos", "app": Config.appName, "version": Config.version, "devBuild": Bundle.main.object(forInfoDictionaryKey: "VibingDevBuild") as? Int ?? 0, "build": Config.build, "protocol": Bridge.protocolVersion, "local": Config.terminal, "bundle": Bundle.main.bundlePath,
         "os": "\(v.majorVersion).\(v.minorVersion).\(v.patchVersion)", "arch": arch, "commands": cmds, "paneCutouts": web != nil,
         "active": controller?.isActive ?? false, "fullscreen": controller?.isFullScreen ?? false, "inset": controller?.buttonsInset ?? 0,
       ] as [String: Any]
@@ -94,6 +95,16 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
       guard let t = a["text"] as? String else { throw BridgeError.args("clipboard.write { text }") }
       NSPasteboard.general.clearContents()
       NSPasteboard.general.setString(t, forType: .string)
+      if let image = a["image"] as? String, image.hasPrefix("data:image/"),
+         let comma = image.firstIndex(of: ","), image[..<comma].hasSuffix(";base64"),
+         let bytes = Data(base64Encoded: String(image[image.index(after: comma)...])) {
+        if image.hasPrefix("data:image/png;") { NSPasteboard.general.setData(bytes, forType: .png) }
+        else if let tiff = NSImage(data: bytes)?.tiffRepresentation { NSPasteboard.general.setData(tiff, forType: .tiff) }
+      }
+      if let html = a["html"] as? String {
+        let written = NSPasteboard.general.setString(html, forType: .html)
+        return ["chars": t.count, "html": written]
+      }
       return ["chars": t.count]
     case "openExternal":
       guard let s = a["url"] as? String, let u = URL(string: s), let sc = u.scheme?.lowercased(), ["http", "https", "mailto"].contains(sc) else {
@@ -156,6 +167,7 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
       c.setRowGrid(row: row, chrome: chrome, viewport: viewport, column: a["column"] as? CGFloat, chromeWidth: a["chromeWidth"] as? CGFloat)
       return [:]
     case "window.diagramZoomRect":
+      controller?.window.imageTrackpadPan = a["trackpadPan"] as? Bool ?? false
       controller?.window.imageWheelZoom = a["wheelZoom"] as? Bool ?? false
       if let x = a["x"] as? Double, let y = a["y"] as? Double,
          let w = a["width"] as? Double, let h = a["height"] as? Double {
@@ -213,11 +225,24 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
       // 页面定的菜单（见 Menus.swift）；native：原生那几份（App 菜单、编辑、窗口）的字，跟着页面的语言（按动作认）
       controller?.menus.set(a["menus"] as? [[String: Any]] ?? [], native: a["native"] as? [String: String])
       return nil
-    case "menu.popup":
+    case "menu.checklist.content":
+      controller?.menus.updateChecklistContent(a["rows"] as? [[String: Any]] ?? [])
+      return nil
+    case "menu.checklist.state":
+      controller?.menus.updateChecklist(a["states"] as? [String: Int] ?? [:])
+      return nil
+    case "menu.popup", "menu.checklist":
       // 右键菜单、··· 菜单：系统的菜单（见 Menus.swift）；回选中那一项的 id（没选是 null）
       guard let c = controller else { return nil }
       let x = (a["x"] as? NSNumber)?.doubleValue ?? 0, y = (a["y"] as? NSNumber)?.doubleValue ?? 0
-      return c.menus.popup(a["items"] as? [[String: Any]] ?? [], at: NSPoint(x: x, y: y), up: a["up"] as? Bool ?? false, end: a["end"] as? Bool ?? false, x2: (a["x2"] as? NSNumber).map { CGFloat($0.doubleValue) }, in: c.webView) ?? NSNull()
+      if cmd == "menu.checklist" {
+        let button = (a["button"] as? [CGFloat]).flatMap { r in
+          r.count == 4 ? NSRect(x: r[0], y: r[1], width: r[2], height: r[3]) : nil
+        }
+        await c.menus.showChecklist(a["items"] as? [[String: Any]] ?? [], at: NSPoint(x: x, y: y), x2: (a["x2"] as? NSNumber).map { CGFloat($0.doubleValue) }, button: button, managed: a["managed"] as? Bool == true, in: c.webView)
+        return NSNull()
+      }
+      return c.menus.popup(a["items"] as? [[String: Any]] ?? [], at: NSPoint(x: x, y: y), centerRight: a["centerRight"] as? Bool ?? false, up: a["up"] as? Bool ?? false, end: a["end"] as? Bool ?? false, x2: (a["x2"] as? NSNumber).map { CGFloat($0.doubleValue) }, in: c.webView) ?? NSNull()
     case "page.snapshot":
       // 页面自己的一块现在的样子（macOS 风格：程序坞里最小化窗口的缩略图）：{ x, y, w, h, width? }（网页的坐标）→ JPEG 的 data URL
       guard let v = controller?.webView else { return nil }

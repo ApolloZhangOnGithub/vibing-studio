@@ -3,5 +3,4 @@
 set -e
 cd "$(dirname "$0")/.."
 for f in ui/*.js ui/studio/*.js; do node --check "$f" >/dev/null || { echo "语法错误：$f"; exit 1; }; done
-U="$HOME/Library/Application Support/Vibing Studio/ui"
-mkdir -p "$U" && ditto ui "$U" && touch "$U/terminal.html" && defaults write beer.paimon.terminal uiDir "$U" && echo "local ui: $U"
+exec python3 tools/version.py dev --run zsh tools/copy-ui.sh
