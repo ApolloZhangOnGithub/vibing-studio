@@ -377,7 +377,8 @@ html.st-reduced .ts-pml.s-work { animation: none; }
   text-decoration: none;
 }
 
-.tpane .ask.cx-prompt, .tpane .term .cx-inline-question { padding-block: 1lh; }
+.tpane .ask.cx-prompt { padding-block: 1lh; }
+.tpane .term .cx-inline-question { padding-block: .5lh; }
 
 .tpane .draft-imgref { pointer-events: auto; cursor: pointer; }
 

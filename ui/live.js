@@ -3098,16 +3098,18 @@
   function questionHtml(part, index, agentId, spaced = false, pane = null) {
     const key = questionPrefix + agentId + ":" + part.messageId;
     const read = !unreadQuestions(agentId).has(key);
-    function terminalLines(prefix, text, style = "") {
+    function terminalLines(prefix, text) {
       const indent = " ".repeat(prefix.length);
       const lines = String(text).split(/\r?\n/).flatMap(line => wrap(line, Math.max(1, pane.cols - prefix.length)));
-      return lines.map((line, n) => style + (n ? indent : prefix) + line + (style ? RESET : ""));
+      return lines.map((line, n) => (n ? indent : prefix) + line);
     }
     const body = part.questions.map(q => {
       if (pane) {
-        const lines = terminalLines("? ", q.title, BLUE + BOLD);
+        const title = pane.toHtml(terminalLines("? ", q.title));
+        const lines = [];
         for (const [i, label] of (q.options || []).entries()) lines.push(...terminalLines("  " + (i + 1) + ". ", label));
-        return '<span class="blk cx-question-rows">' + pane.toHtml(lines) + '</span>';
+        return '<span class="blk cx-question-rows"><strong class="cx-question-title">' + title + '</strong>' +
+          (lines.length ? "\n\n" + pane.toHtml(lines) : "") + '</span>';
       }
       const items = (q.options || []).map(label => '<li>' + escHtml(label) + '</li>').join("");
       const choices = items ? '<ol class="cx-question-options">' + items + '</ol>' : "";
@@ -3363,10 +3365,7 @@
     return '<svg class="vs-queue-icon" role="img" aria-label="' + (enLang() ? "Queued" : "排队中") + '" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M8 4.5V8l2.5 1.5"/></svg>';
   }
   function toolHistoryTitle(items) {
-    var searches = items.filter(item => item.name === "web_search").length;
-    if (searches === items.length) return "Did " + searches + (searches === 1 ? " web search" : " web searches");
-    if (searches) return items.length + " tool calls";
-    return "Ran " + items.length + " command" + (items.length === 1 ? "" : "s");
+    return "Run " + items.length + (items.length === 1 ? " command" : " commands");
   }
   function toolDurationLabel(tool) {
     return Number.isFinite(tool.secs) ? Number(tool.secs.toFixed(1)) + "s" : "";
