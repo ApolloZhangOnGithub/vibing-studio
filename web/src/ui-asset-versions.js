@@ -48,7 +48,7 @@ export default {
   "studio/ccinfo.css": "9d2d9c9dfc7427f52b03",
   "studio/ccinfo.js": "9e3eb435797678ab0b4b",
   "studio/changelog.css": "1d4069a1b8f0833cb693",
-  "studio/changelog.js": "cbc9769012ff1dae08aa",
+  "studio/changelog.js": "69288d585fded4dbc82c",
   "studio/claude.js": "9e2e39ea93ded4a5a4d7",
   "studio/claudeapp.css": "c55d6be758ddeaf39b86",
   "studio/claudeapp.js": "b1c95c7287bdc2fe7606",

@@ -11,9 +11,28 @@
   var esc = function (s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); };
   // 日期按真的发布日期写（tools/deploy.sh 每次部署把版本号和时间记进 builds.json）；同一天发的几版并成一段，版本号写那天最后一版
   var LOG = [
-    { date: "2026-12-04", ver: "0.2.9", items: { fixed: [
-      ["终端里的提问与选项使用和对话正文相同的字符格排版，长行按当前分栏宽度换行，保留编号与缩进。", "Questions and numbered options use the transcript’s terminal grid and wrap with hanging indents at the current pane width."]
-    ] }, includeDevelopment: true },
+    { date: "2026-12-04", ver: "0.2.9", items: {
+      added: [
+        ["「文件」菜单可分别打开最近的文件和 Agent。「历史记录」把两者按访问日期排列，可从菜单栏直接打开。", "Open recent files or agents from the File menu, or browse both by visit date in History."],
+        ["会话漏斗可单看提问、未读消息、收藏或标记，也能区分成功和失败的工具调用。Mac 上勾选筛选项时仍可滚动正文。", "Filter a conversation by questions, unread messages, favorites, flags, or tool outcome. On Mac you can scroll the transcript while the filter menu is open."],
+        ["右键消息可引用到当前草稿、收藏、标记，或连同图片复制。「复制为纯文本」只取文字，排队中的消息也能逐条操作。", "Right-click a message to quote it in your draft, save it, flag it, or copy it with images. Copy as Plain Text omits attachments. Queued messages have their own menus."],
+        ["Codex 等待授权时，选项直接出现在输入框上方，可用键盘选择。历史提问保留在会话中，点击可切换已读状态。", "Codex approval choices appear above the composer and support keyboard selection. Past questions stay in the transcript and can be marked read or unread."],
+        ["Agents 侧栏顶部可只看运行中或已打开的会话。设置里可指定新会话的默认密度，并随账户同步。", "Use the filter at the top of Agents to see running or open sessions. Set a default density for new conversations and sync it across your account."]
+      ],
+      improved: [
+        ["「全部 Agent」搜索包含未打开的会话和压缩历史。重复搜索只重查有变化的记录；遇到读不到的会话时，显示数量和原因。", "All Agents search includes closed sessions and compressed histories. Repeated searches rescan changed records and report how many conversations could not be read and why."],
+        ["同一会话在多个标签或分栏中打开时，共享输入框里的文字和图片。更新后后台标签会提前加载，翻过历史的标签恢复到原阅读位置。", "Tabs and split panes showing the same conversation share text and image drafts. Background tabs preload after an update and restore your place in history."],
+        ["Agent 发的图片显示为带标题的编号附件，悬停预览，点击查看。普通文件链接可在 Studio 或系统应用中打开，也可右键定位文件或复制地址。", "Agent images appear as numbered attachments with captions. Hover to preview or click to view. File links can open in Studio or a system app, reveal the file, or copy its path."],
+        ["图片以鼠标指向的位置缩放，支持触控板斜向平移。能放进窗口的方向自动居中，滑到边缘时停止。", "Zoom images around the pointer and pan diagonally with a trackpad. Images center along axes where they fit and stop panning at an edge."],
+        ["从访达拖文件或目录到会话标签，切换后在正文上松手即可将路径加入草稿。查看或编辑代码时，当前行号随光标高亮。", "Drag files or folders from Finder to a conversation tab and drop over the transcript to insert paths. In code views and editors the line number follows the caret."],
+        ["Windows 上，Studio 和终端可向同一条活动 Codex 会话追加消息。更新包下载并校验后，可重启安装或等到正常退出时安装。", "On Windows, Studio and the terminal can send to the same active Codex conversation. Verified updates can install on restart or when you quit normally."]
+      ],
+      fixed: [
+        ["修复长会话筛选后留下大片空白、数量随滚动变化的问题。中断结果归到对应工具调用，标签上的红色数字只统计未忽略的错误。", "Filtering long transcripts no longer leaves large gaps or changes counts as you scroll. Interruptions stay with their tool calls, and the red tab count tracks unignored errors."],
+        ["修复跨标签复制后只剩图片占位符，以及恢复会话时旧排队消息重复出现或出现在错误位置的问题。", "Fixed image attachments turning into placeholders after copying across tabs, and old queued messages reappearing or moving when restoring a session."],
+        ["修复标签拖动指示线和最终落点不一致、Mac 启动时菜单栏缺项，以及网页前进和后退按钮在历史尽头仍可点的问题。", "Fixed tab drop indicators disagreeing with the final position, missing Mac menu headings at launch, and browser navigation buttons staying enabled at the ends of history."]
+      ]
+    } },
     { date: "2026-12-04", ver: "0.2.9", devBuild: 59, items: { fixed: [
       ["带图标的链接仅在文字下方显示下划线。", "Underlines on links with icons now start at the link text."]
     ] } },
@@ -1520,6 +1539,8 @@
       for (const key of Object.keys(items)) published.items[key] = [...(published.items[key] || []), ...items[key]];
     } else LOG.splice(index, 0, {ver:version, date:date.slice(0, 10), items});
   }
+  const publishedVersions = new Set(LOG.filter(r => !r.devBuild).map(r => r.ver));
+  LOG = LOG.filter(r => !r.devBuild || !publishedVersions.has(r.ver));
   var SECS = [["new", "新增", "New"], ["improved", "改进", "Improved"], ["fixed", "修复", "Fixed"]];
   var ICON = '<i class="st-ico st-i-svg"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.8l1.5 3.4 3.7.4-2.8 2.5.8 3.6L8 9.9l-3.2 1.8.8-3.6L2.8 5.6l3.7-.4z"/></svg></i>';
   var inline = function (s) { return esc(s).replace(/`([^`]+)`/g, "<code>$1</code>"); };
