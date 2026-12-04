@@ -4,7 +4,7 @@
 .svs {
   --svs-up: #6aa33a; --svs-minor: #cfa43a; --svs-partial: #e08a3e; --svs-major: #e05a55; --svs-none: #2f2f2f;
   --svs-ok-bg: #4d8a2c; --svs-warn-bg: #c27426; --svs-bad-bg: #c44646;
-  max-width: 960px; margin: 0 auto; padding: 40px 44px 80px; box-sizing: border-box;
+  max-width: 960px; margin: 0 auto; padding: 24px 44px 80px; box-sizing: border-box;
   color: var(--st-fg); font-size: 14px; line-height: 1.5;
 }
 html.light .svs {
@@ -12,7 +12,7 @@ html.light .svs {
   --svs-ok-bg: #5f9b26; --svs-warn-bg: #e08a2b; --svs-bad-bg: #d6453f;
 }
 .svs-dim { color: var(--st-dim); }
-.svs-head h1 { margin: 0 0 24px; color: var(--st-hi); font-size: 26px; font-weight: 650; letter-spacing: -.01em; }
+.svs-head h1 { margin: 0 0 20px; color: var(--st-hi); font-size: 26px; font-weight: 650; letter-spacing: -.01em; }
 
 /* 总的一条：实色、白字 */
 .svs-banner { display: flex; align-items: baseline; gap: 16px; padding: 15px 22px; border-radius: 4px; color: #fff; }
@@ -82,14 +82,13 @@ html.light .svs-tip { box-shadow: 0 6px 20px rgba(0, 0, 0, .1); }
 .svs-chip > svg { width: 12px; height: 12px; }
 .svs-tg { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; color: var(--st-dim); font-size: 13px; cursor: pointer; }
 .svs-calls { border: 1px solid var(--st-line); border-radius: 4px; overflow: hidden; }
-.svs-row { display: grid; grid-template-columns: 130px 140px minmax(0, 1fr) 80px 120px; gap: 12px; align-items: center; width: 100%; padding: 8px 16px; border: 0; border-top: 1px solid var(--st-line); background: none; color: var(--st-fg); font: inherit; font-size: 13px; text-align: left; font-variant-numeric: tabular-nums; }
+.svs-row { box-sizing: border-box; display: grid; grid-template-columns: 130px 140px minmax(0, 1fr) 80px 120px; gap: 12px; align-items: center; width: 100%; padding: 8px 16px; border: 0; border-top: 1px solid var(--st-line); background: none; color: var(--st-fg); font: inherit; font-size: 13px; text-align: left; font-variant-numeric: tabular-nums; }
 button.svs-row { cursor: pointer; }
-button.svs-row:hover { background: var(--st-hover); }
+button.svs-row:hover, .svs-call.open > .svs-row { background: var(--st-hover); }
 .svs-th { border-top: 0; color: var(--st-dim); font-size: 12px; }
 .svs-row > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .svs-row.svs-warn .svs-res { color: var(--svs-partial); }
 .svs-row.svs-bad .svs-res { color: var(--svs-major); }
-.svs-call.open > .svs-row { background: var(--st-bg2); }
 .svs-det { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 5px 20px; margin: 0; padding: 10px 16px 14px 32px; border-top: 1px solid var(--st-line); background: var(--st-bg2); font-size: 12.5px; }
 .svs-det dt { color: var(--st-dim); }
 .svs-det dd { margin: 0; color: var(--st-fg); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
@@ -97,7 +96,7 @@ button.svs-row:hover { background: var(--st-hover); }
 .svs-more:hover { background: var(--st-hover); }
 
 @container (max-width: 640px) {
-  .svs { padding: 24px 16px 48px; }
+  .svs { padding: 18px 16px 48px; }
   .svs-head h1 { font-size: 22px; margin-bottom: 18px; }
   .svs-banner { padding: 12px 16px; }
   .svs-banner b { font-size: 15px; }
@@ -110,3 +109,9 @@ button.svs-row:hover { background: var(--st-hover); }
   .svs-row > span:nth-child(2) { display: none; }
   .svs-det { padding-left: 12px; }
 }
+
+.svs-banner.svs-none { background: var(--st-hover2); color: var(--st-fg); }
+.tab .tab-service-dot { background: var(--st-dim); }
+.tab .tab-service-dot[data-level="up"] { background: #39a65b; }
+.tab .tab-service-dot[data-level="partial"] { background: #e08a3e; }
+.tab .tab-service-dot[data-level="major"] { background: #df4545; }

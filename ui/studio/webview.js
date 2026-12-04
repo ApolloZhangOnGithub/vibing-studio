@@ -1,5 +1,5 @@
 // webview.js —— 内嵌的浏览器（标签页里开网页，localhost 调试就在这里）：地址栏（顶上那个）输网址回车就在这个标签页里开；
-// 标签栏右边是后退、前进、刷新、在默认浏览器中打开。
+// 导航按钮跟随当前使用的地址栏。
 //   App 里：原生在这一块叠一个真的 WKWebView（WebPanes.swift）——哪个网站都能开、Safari 的「开发」菜单能连上看检查器；
 //           页面上有东西盖在它上面（菜单、命令面板、浮层）时先把它藏起来（原生的那块总在网页上面，不藏就把菜单挡住了）
 //   浏览器里（没有原生）：退回 iframe（有的网站不让被嵌，localhost 一般可以）
@@ -37,13 +37,6 @@
     if (/\s/.test(u) || !/^[^\s/]+\.[^\s/]{2,}(:\d+)?(\/|$|\?|#)/.test(u) && !/^\d{1,3}(\.\d{1,3}){3}(:\d+)?(\/|$)/.test(u)) return "https://www.google.com/search?q=" + encodeURIComponent(u);
     return "https://" + u;
   }
-  var ICON = {
-    back: '<svg viewBox="0 0 16 16"><path d="M10 3.5L5.5 8l4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-    fwd: '<svg viewBox="0 0 16 16"><path d="M6 3.5L10.5 8 6 12.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-    reload: '<svg viewBox="0 0 16 16"><path d="M12.5 7.5A4.5 4.5 0 1 1 11 4.3" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/><path d="M11.5 2v2.8H8.7" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-    stop: '<svg viewBox="0 0 16 16"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>',
-    ext: '<svg viewBox="0 0 16 16"><path d="M9.5 2.5h4v4M13.5 2.5L8 8M12 9.5v3.5H3V4h3.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-  };
   // 原生的那块跟着这一块走：位置、大小、看不看得见
   // 别的页面也用这一套（远程桌面 rdp.js：TSU_WEB.track）：V.frameCmd / V.closeCmd 换成它自己的命令，V.want() 为假时也藏（比如还没连上）
   function place(V) {
@@ -87,14 +80,27 @@
   function paintIbar(V) {
     var ib = V.host && V.host.querySelector(".wb-ibar");
     if (!ib) return;
-    var need = !addrShown(V);
-    if (ib.hidden === need) { ib.hidden = !need; V.lastFrame = ""; } // 条出来 / 收起：网页那块跟着挪
-    if (!need) return;
-    var st = V.state || {}, inp = ib.querySelector(".wb-iurl"), rl = ib.querySelector('[data-ib="reload"]');
-    if (inp && document.activeElement !== inp) inp.value = st.url || V.arg || "";
-    if (rl) { var ld = !!st.loading; if (rl.dataset.ld !== String(ld)) { rl.dataset.ld = String(ld); rl.innerHTML = ld ? ICON.stop : ICON.reload; rl.title = ld ? "停止" : "重新载入 (⌘R)"; } }
-    var bk = ib.querySelector('[data-ib="back"]'), fw = ib.querySelector('[data-ib="forward"]');
-    if (bk) bk.disabled = st.canBack === false; if (fw) fw.disabled = st.canForward === false;
+    const win = V.P.win;
+    const inTitle = !V.P.closed && win.ws.active === V.P && V.P.program === V && addrShown(V);
+    const field = inTitle ? win.el.querySelector(".bar > .ts-addr") : ib.querySelector(".wb-field");
+    const [arrows, reload, external] = V.navGroups;
+    if (reload.parentElement !== field) {
+      if (inTitle) field.append(arrows, external);
+      else { field.before(arrows); field.after(external); }
+      field.append(reload);
+    }
+    if (ib.hidden !== inTitle) { ib.hidden = inTitle; V.lastFrame = ""; }
+    const st = V.state || {}, input = ib.querySelector(".wb-iurl");
+    if (document.activeElement !== input) input.value = st.url || V.arg || "";
+    const loading = !!st.loading;
+    if (reload.dataset.loading !== String(loading)) {
+      reload.dataset.loading = String(loading);
+      reload.innerHTML = loading ? S.icons.close : S.icons.reload;
+      reload.title = loading ? "停止" : "重新载入 (⌘R)";
+    }
+    reload.disabled = external.disabled = !V.arg;
+    arrows.querySelector('[data-ib="back"]').disabled = st.back !== true;
+    arrows.querySelector('[data-ib="forward"]').disabled = st.forward !== true;
   }
   var raf = 0;
   function placeAll() { if (raf || !Object.keys(views).length) return; raf = requestAnimationFrame(function () { raf = 0; Object.keys(views).forEach(function (id) { paintIbar(views[id]); place(views[id]); }); }); }
@@ -124,9 +130,42 @@
   }
   function nav(V, action) {
     if (native()) return N.call("web.nav", { id: V.id, action: action }).catch(function () {});
-    var f = V.host && V.host.querySelector("iframe");
-    try { if (action === "back") f.contentWindow.history.back(); else if (action === "forward") f.contentWindow.history.forward(); else if (action === "reload") f.contentWindow.location.reload(); } catch (e) { if (action === "reload" && f) f.src = f.src; } // 跨站的 iframe 碰不了它的历史：刷新就重新给一次地址
+    const frame = V.host.querySelector("iframe");
+    if (!frame) return;
+    if (action === "back" || action === "forward") {
+      const index = V.frameIndex + (action === "back" ? -1 : 1);
+      if (!V.frameURLs?.[index]) return;
+      V.frameIndex = index;
+      showFrameURL(V, frame, V.frameURLs[index]);
+    } else if (action === "reload" && V.arg) showFrameURL(V, frame, V.arg);
+    else if (action === "stop") {
+      try { frame.contentWindow.stop(); } catch (_) {}
+    }
   }
+  // A cross-origin frame cannot expose its history. Keep the addresses Studio can actually revisit.
+  function recordFrameURL(V, url) {
+    if (!V.frameURLs) { V.frameURLs = []; V.frameIndex = -1; }
+    if (url !== V.frameURLs[V.frameIndex]) {
+      V.frameURLs.splice(++V.frameIndex, Infinity, url);
+    }
+    V.arg = url;
+    V.state = {url, loading: false, back: V.frameIndex > 0, forward: V.frameIndex + 1 < V.frameURLs.length};
+  }
+  function showFrameURL(V, frame, url) {
+    recordFrameURL(V, url);
+    frame.onload = function () {
+      let actual;
+      try { actual = frame.contentWindow.location.href; } catch (_) {}
+      if (actual && actual !== "about:blank") recordFrameURL(V, actual);
+      paintBar(V);
+      V.P.win.persist();
+      V.P.win.syncTitles();
+      window.TSU_BROWSER?.sync(V.P.win);
+    };
+    frame.src = url;
+    paintBar(V);
+  }
+
   function open(V, url) {
     url = normalize(url);
     if (!url) return;
@@ -135,9 +174,9 @@
     V.arg = url;
     V.state = Object.assign({}, V.state || {}, { url: url, error: "", loading: true });
     if (native()) N.call("web.open", { id: V.id, url: url }).catch(function () {});
-    else { var f = V.host && V.host.querySelector("iframe"); if (f) f.src = url; }
+    else { var f = V.host && V.host.querySelector("iframe"); if (f) showFrameURL(V, f, url); }
     paintBar(V);
-    if (V.P && V.P.win) { V.P.win.persist(); V.P.win.syncTitles(); }
+    if (V.P && V.P.win) { V.P.win.persist(); V.P.win.syncTitles(); window.TSU_BROWSER?.sync(V.P.win); }
   }
 
   S.pages.web = {
@@ -153,19 +192,20 @@
         V.web = true; // 地址栏：这一页的地址就是网址，回车在这里开
         V.open = function (u) { open(V, u); };
         host.innerHTML = '<div class="wb"><div class="wb-ibar" hidden>' +
-          '<button type="button" class="wb-ib" data-ib="back" title="后退">' + ICON.back + '</button><button type="button" class="wb-ib" data-ib="forward" title="前进">' + ICON.fwd + '</button><button type="button" class="wb-ib" data-ib="reload" title="重新载入 (⌘R)">' + ICON.reload + "</button>" +
-          '<input class="wb-iurl" type="text" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" placeholder="输入网址，例如 localhost:3000">' +
-          '<button type="button" class="wb-ib" data-ib="ext" title="在默认浏览器中打开">' + ICON.ext + "</button></div>" +
+          '<span class="wb-nav"><button type="button" class="wb-ib" data-ib="back" disabled title="后退">' + S.icons.back + '</button><button type="button" class="wb-ib" data-ib="forward" disabled title="前进">' + S.icons.forward + '</button></span>' +
+          '<span class="wb-field"><input class="wb-iurl" type="text" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" placeholder="输入网址，例如 localhost:3000">' +
+          '<button type="button" class="wb-ib" data-ib="reload" title="重新载入 (⌘R)">' + S.icons.reload + '</button></span><button type="button" class="wb-ib" data-ib="ext" title="在默认浏览器中打开">' + S.icons.open + "</button></div>" +
           '<div class="wb-progress"></div><div class="wb-box">' + (native() ? "" : '<iframe class="wb-frame" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads" referrerpolicy="no-referrer-when-downgrade"></iframe>') + '<div class="wb-err" hidden></div>' + (arg ? "" : '<div class="wb-blank">在顶上的地址栏输入网址，例如 localhost:3000</div>') + "</div></div>";
         V.box = host.querySelector(".wb-box");
         var ib0 = host.querySelector(".wb-ibar"), iu = host.querySelector(".wb-iurl");
-        ib0.addEventListener("click", function (e) {
+        V.navGroups = [ib0.querySelector(".wb-nav"), ib0.querySelector('[data-ib="reload"]'), ib0.querySelector('[data-ib="ext"]')];
+        V.navGroups.forEach(group => group.addEventListener("click", function (e) {
           var b = e.target.closest("[data-ib]");
           if (!b) return;
           var a = b.dataset.ib, st = V.state || {};
           if (a === "ext") { if (V.arg && window.TSU_TERM && TSU_TERM.openLink) TSU_TERM.openLink(V.arg); return; }
           nav(V, a === "reload" && st.loading ? "stop" : a);
-        });
+        }));
         iu.addEventListener("focus", function () { iu.select(); });
         iu.addEventListener("keydown", function (e) {
           if (e.key === "Enter") { e.preventDefault(); if (iu.value.trim()) { open(V, iu.value); iu.blur(); } }
@@ -174,7 +214,7 @@
         new ResizeObserver(function () { place(V); }).observe(V.box);
         host.addEventListener("click", function (e) { var b = e.target.closest("[data-act]"); if (b && b.dataset.act === "reload") nav(V, "reload"); });
         // 原生的：开一个（第一次 render 时原生那边的命令表可能还没回来：等一下）
-        var start = function () { if (native()) { N.call("web.open", { id: V.id, url: arg ? normalize(arg) : "" }).then(function () { place(V); }).catch(function () {}); } else if (arg) { var f = host.querySelector("iframe"); if (f) f.src = normalize(arg); } };
+        var start = function () { if (native()) { N.call("web.open", { id: V.id, url: arg ? normalize(arg) : "" }).then(function () { place(V); }).catch(function () {}); } else if (arg) { var f = host.querySelector("iframe"); if (f) showFrameURL(V, f, normalize(arg)); } };
         if (N && !cmds.length) N.call("info").then(function (i) { readInfo(i); if (!host.querySelector("iframe") && !native()) host.querySelector(".wb-box").insertAdjacentHTML("afterbegin", '<iframe class="wb-frame" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads"></iframe>'); start(); }).catch(start);
         else start();
       }
@@ -186,18 +226,10 @@
     },
     detach: function (host, P, arg, V) { if (native() && V.id) N.call("web.frame", { id: V.id, x: 0, y: 0, w: 0, h: 0, visible: false }).catch(function () {}); V.lastFrame = ""; },
     focus: function () {},
-    tabActions: function (host, P, arg, V) {
-      var st = V.state || {};
-      return [
-        { icon: ICON.back, title: "后退", run: function () { nav(V, "back"); } },
-        { icon: ICON.fwd, title: "前进", run: function () { nav(V, "forward"); } },
-        { icon: st.loading ? ICON.stop : ICON.reload, title: st.loading ? "停止" : "重新载入 (⌘R)", run: function () { nav(V, st.loading ? "stop" : "reload"); } },
-        { icon: ICON.ext, title: "在默认浏览器中打开", run: function () { if (V.arg && window.TSU_TERM && TSU_TERM.openLink) TSU_TERM.openLink(V.arg); } },
-      ];
-    },
+
   };
   // 关了标签页：原生的那块也关掉
-  setInterval(function () { Object.keys(views).forEach(function (id) { var V = views[id]; if (V.gone()) { delete views[id]; saveOwners(); if (native()) N.call(V.closeCmd || "web.close", { id: id }).catch(function () {}); } }); }, 2000);
+  setInterval(function () { Object.keys(views).forEach(function (id) { var V = views[id]; if (V.gone()) { V.navGroups?.forEach(group => group.remove()); delete views[id]; saveOwners(); if (native()) N.call(V.closeCmd || "web.close", { id: id }).catch(function () {}); } }); }, 2000);
   // 对外：开一个浏览器标签页（地址栏、命令面板、链接用）
   window.TSU_WEB = {
     // iPad App 里：网页交给 App 自己的 Safari 视图（这里的内嵌网页靠 Mac 版 App 的原生网页视图，iPad 上没有——什么都载不出来）

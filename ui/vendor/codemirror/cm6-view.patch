@@ -1,0 +1,48 @@
+--- node_modules/@codemirror/view/dist/index.js
++++ node_modules/@codemirror/view/dist/index.js
+@@ -3319,6 +3319,31 @@
+         let result = [], { from, to } = viewport;
+         let contentWidth = this.view.contentDOM.clientWidth;
+         let isWider = contentWidth > Math.max(this.view.scrollDOM.clientWidth, this.minWidth) + 1;
++        // Studio code rows have an explicit CSS block-size. Widgets and wrapped text
++        // retain the variable-height measurement path.
++        if (this.view.dom.classList.contains("st-fixed-lines") && !this.view.lineWrapping) {
++            let pos = 0, count = 0, sample = null;
++            for (let child of this.tile.children) {
++                if (pos > to) break;
++                if (pos >= from) {
++                    if (!child.isLine()) { count = 0; break; }
++                    count++;
++                    sample = child.dom;
++                }
++                pos += child.length + child.breakAfter;
++            }
++            if (count) {
++                const height = sample.getBoundingClientRect().height;
++                if (height > 0) {
++                    if (isWider) {
++                        this.minWidth = contentWidth;
++                        this.minWidthFrom = 0;
++                        this.minWidthTo = this.view.state.doc.length;
++                    }
++                    return Array(count).fill(height);
++                }
++            }
++        }
+         let widest = -1, ltr = this.view.textDirection == Direction.LTR;
+         let spaceAbove = 0;
+         let scan = (tile, pos, measureBounds) => {
+@@ -6474,7 +6499,12 @@
+         let marginTop = 0.5 - Math.max(-0.5, Math.min(0.5, bias / 1000 /* VP.Margin */ / 2));
+         let map = this.heightMap, oracle = this.heightOracle;
+         let { visibleTop, visibleBottom } = this;
+-        let viewport = new Viewport(map.lineAt(visibleTop - marginTop * 1000 /* VP.Margin */, QueryType.ByHeight, oracle, 0, 0).from, map.lineAt(visibleBottom + (1 - marginTop) * 1000 /* VP.Margin */, QueryType.ByHeight, oracle, 0, 0).to);
++        // A distant thumb destination has no overlap with the previous viewport.
++        // Render just the screen plus a few rows, keeping normal wheel overscan.
++        const seeking = Math.abs(bias) > this.editorHeight && this.view.dom.classList.contains("st-fixed-lines");
++        const above = seeking ? Math.max(16, oracle.lineHeight * 2) : marginTop * 1000;
++        const below = seeking ? above : (1 - marginTop) * 1000;
++        let viewport = new Viewport(map.lineAt(visibleTop - above, QueryType.ByHeight, oracle, 0, 0).from, map.lineAt(visibleBottom + below, QueryType.ByHeight, oracle, 0, 0).to);
+         // If scrollTarget is given, make sure the viewport includes that position
+         if (scrollTarget) {
+             let { head } = scrollTarget.range;

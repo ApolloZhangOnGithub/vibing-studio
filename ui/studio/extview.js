@@ -48,7 +48,7 @@
     plus: IC('<path d="M8 3v10M3 8h10"/>'),
   };
   // 连接器：插头（活动栏 24 格、标签页 16 格）
-  var PLUG24 = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M10.2 13.8a4.2 4.2 0 0 0 5.9 0l3.1-3.1a4.2 4.2 0 0 0-5.9-5.9l-1.6 1.6"/><path d="M13.8 10.2a4.2 4.2 0 0 0-5.9 0l-3.1 3.1a4.2 4.2 0 0 0 5.9 5.9l1.6-1.6"/></svg>'; // 两节链环：把会话的运行时连进来（以前是插头，像充电器）
+  var PLUG24 = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><g transform="rotate(-42 12 12)"><path d="M9.4 3.5v4.8m5.2-4.8v4.8M6.8 8.3h10.4v4.4a5.2 5.2 0 0 1-10.4 0zM12 18v3"/></g></svg>';
   var PLUG16 = IC('<path d="M6.8 9.2a2.8 2.8 0 0 0 3.9 0l2-2a2.8 2.8 0 0 0-3.9-3.9l-1.1 1.1"/><path d="M9.2 6.8a2.8 2.8 0 0 0-3.9 0l-2 2a2.8 2.8 0 0 0 3.9 3.9l1.1-1.1"/>');
   var isConn = function (x) { return !!(x && C && C.get && C.get(x.id)); };
   var local = function () { return !!(window.nadosNative && nadosNative.local); };
@@ -195,7 +195,7 @@
     var mark = function () { box.querySelectorAll(".xv-row").forEach(function (r) { r.classList.toggle("on", r.dataset.x === sel); }); };
     el.paint = function () {
       // 跟着语言换的字
-      el.querySelector(".st-vtitle").textContent = t("连接器", "Connectors");
+      el.querySelector(".st-vtitle").textContent = I18N?.t(CONNECTOR_VIEW) || CONNECTOR_VIEW;
       var rb = el.querySelector('[data-a="refresh"]'), mb = el.querySelector('[data-a="more"]'), cb = el.querySelector('[data-a="clear"]'), fb = el.querySelector('[data-a="filter"]');
       rb.title = t("重新检测", "Detect Again"); rb.innerHTML = ICON.refresh;
       mb.title = t("更多操作", "More Actions"); mb.innerHTML = (S.icons && S.icons.more) || "···";
@@ -213,20 +213,19 @@
         var all = items(), core = function (x) { var c = window.TSU_CONNECTORS && TSU_CONNECTORS.get(x.id); return !!(c && c.core); };
         var conns = all.filter(function (x) { return !core(x); }), builtin = all.filter(core);
         // 不分「已启用 / 未启用」两栏（同 VS Code 装好的扩展）：一组，开着的在上面照常，关着的灰的排在下面。
-        //   「默认」：Claude Code、Codex（不折叠）；「扩展（内置）」：Paimon（Studio 内置的助手）；「扩展（第三方）」：别人做的（third 为真的，比如 pi）
+        //   「默认」：Claude Code、Codex；「扩展（内置）」：Paimon（Studio 内置的助手）；「扩展（第三方）」：别人做的（third 为真的，比如 pi）
         var third = conns.filter(function (x) { var c = window.TSU_CONNECTORS && TSU_CONNECTORS.get(x.id); return !!(c && c.third); }), dflt = conns.filter(function (x) { return third.indexOf(x) < 0; });
         var onFirst = function (l) { return l.filter(function (x) { return X.on(x.id); }).concat(l.filter(function (x) { return !X.on(x.id); })); };
-        secs = [{ id: "all", title: t("默认", "Default"), fixed: true, items: onFirst(dflt), empty: t("没有连接器", "No connectors") }];
+        secs = [{ id: "all", title: t("默认", "Default"), items: onFirst(dflt), empty: t("没有连接器", "No connectors") }];
         if (builtin.length) secs.push({ id: "builtin", title: t("扩展（内置）", "Extensions (Built-in)"), items: builtin, empty: "" });
         if (third.length) secs.push({ id: "third", title: t("扩展（第三方）", "Extensions (Third-party)"), items: onFirst(third), empty: "" });
       }
       order = [];
       var top = box.scrollTop;
       box.innerHTML = secs.map(function (s) {
-        var folded = !s.fixed && !!ST.fold[s.id];
+        var folded = !!ST.fold[s.id];
         if (!folded) s.items.forEach(function (x) { order.push(x.id); });
-        if (!s.title || s.fixed) return '<div class="xv-sec" data-sec="' + s.id + '">' + (s.title ? '<div class="xv-sech xv-fixed"><span class="xv-sect">' + esc(s.title) + "</span></div>" : "") + '<div class="xv-rows">' + (s.items.map(rowHtml).join("") || '<div class="xv-empty">' + esc(s.empty) + "</div>") + "</div></div>"; // 不折叠的一组：只有标题（没有箭头、数字）
-        return '<div class="xv-sec' + (folded ? " fold" : "") + '" data-sec="' + s.id + '"><div class="xv-sech" data-a="fold">' + (folded ? ICON.chevR : ICON.chevD) + '<span class="xv-sect">' + esc(s.title) + '</span><span class="xv-fill"></span><span class="xv-count">' + s.items.length + "</span></div>" +
+        return '<div class="xv-sec' + (folded ? " fold" : "") + '" data-sec="' + s.id + '"><button type="button" class="xv-sech" data-a="fold" aria-expanded="' + !folded + '">' + (folded ? ICON.chevR : ICON.chevD) + '<span class="xv-sect">' + esc(s.title) + '</span><span class="xv-fill"></span><span class="xv-count">' + s.items.length + "</span></button>" +
           (folded ? "" : '<div class="xv-rows">' + (s.items.map(rowHtml).join("") || '<div class="xv-empty">' + esc(s.empty) + "</div>") + "</div>") + "</div>";
       }).join("");
       box.scrollTop = top;
@@ -242,16 +241,16 @@
         local() ? { label: t("重新检测 claude、codex 命令", "Detect claude and codex Again"), icon: ICON.refresh, sym: "arrow.clockwise", run: function () { if (C && C.detect) C.detect().then(repaintSoon); } } : null,
         { label: t("连接器设置…", "Connector Settings…"), icon: ICON.gear, sym: "gearshape", run: function () { S.settings(tw, "connectors"); } },
         { sep: true },
-        { label: t("全部折叠", "Collapse All"), icon: ICON.collapse, sym: "rectangle.compress.vertical", run: function () { ["installed", "recommended", "results"].forEach(function (k) { ST.fold[k] = true; }); keepST(); el.paint(); } },
+        { label: t("全部折叠", "Collapse All"), icon: ICON.collapse, sym: "rectangle.compress.vertical", run: function () { ["all", "builtin", "third", "results"].forEach(function (k) { ST.fold[k] = true; }); keepST(); el.paint(); } },
       ].filter(Boolean);
     };
     var filterMenu = function () {
       var f = query(q);
       var pick = function (tok) { var rest = q.split(/\s+/).filter(function (w) { return w && !/^@/.test(w); }); setQ((tok ? [tok] : []).concat(rest).join(" ")); input.focus(); };
       return [
-        { label: t("已启用", "Enabled"), icon: ICON.installed, sym: "checkmark.circle", radio: true, checked: f.inst === true, run: function () { pick("@enabled"); } },
-        { label: t("未启用", "Disabled"), icon: ICON.off, sym: "nosign", radio: true, checked: f.inst === false, run: function () { pick("@disabled"); } },
-        { label: t("全部", "All"), icon: ICON.all, sym: "list.bullet", radio: true, checked: f.inst === null, run: function () { pick(""); } },
+        { label: t("全部", "All"), radio: true, checked: f.inst === null, run: function () { pick(""); } },
+        { label: t("已启用", "Enabled"), radio: true, checked: f.inst === true, run: function () { pick("@enabled"); } },
+        { label: t("未启用", "Disabled"), radio: true, checked: f.inst === false, run: function () { pick("@disabled"); } },
       ];
     };
     el.querySelector(".st-shdr").addEventListener("click", function (e) {
@@ -309,8 +308,9 @@
     return el;
   }
   // 活动栏上原来「扩展」那一格（id 不变：以前记下的显示 / 隐藏、顺序照旧）：现在是连接器
+  var CONNECTOR_VIEW = "连接器";
   S.addView("extensions", {
-    title: "连接器", icon: PLUG24, keys: "⇧⌘X", sym: "link", order: 2,
+    title: CONNECTOR_VIEW, icon: PLUG24, keys: "⇧⌘X", sym: "powerplug", order: 2,
     create: function (tw) { return makeView(tw); },
     show: function (el) { el.paint(); var i = el.querySelector(".xv-q"); if (i) { i.focus({ preventScroll: true }); i.select(); } },
   });

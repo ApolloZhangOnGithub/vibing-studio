@@ -69,7 +69,7 @@
     },
   });
   add({
-    id: "terminal", builtin: true, always: true, name: function () { return t("终端", "Terminal"); }, logo: LOGO.term,
+    id: "terminal", launcher: false, builtin: true, always: true, name: function () { return t("终端", "Terminal"); }, logo: LOGO.term,
     desc: function () { return okOf(this) ? t("新的 shell 标签页", "A new shell tab") : t("连接 Mac 后可用", "Available after connecting a Mac"); },
     ok: function () { return !!window.TSU_LOCAL; },
     find: function (tw) { return findTab(tw, function (pr) { return !!pr.pty; }); },
@@ -83,7 +83,7 @@
     },
   });
   add({
-    id: "browser", builtin: true, name: function () { return t("浏览器", "Browser"); }, logo: LOGO.web,
+    id: "browser", launcher: false, builtin: true, name: function () { return t("浏览器", "Browser"); }, logo: LOGO.web,
     desc: function () { return t("在标签页中打开网页", "Web pages in a tab"); },
     find: function (tw) { return findTab(tw, function (pr) { return pr.page === "web"; }); },
     // iPhone / iPad App：先开一页带地址栏的空白页，输了网址交给 App 自己的 Safari 视图（webview.js）
@@ -105,6 +105,13 @@
     el.style.top = Math.round(Math.max(8, Math.min(innerHeight - h - 8, y))) + "px";
     if (cls) el.classList.add(cls);
   }
+  window.addEventListener("load", function () {
+    add({id:"history", builtin:true, name:() => t("历史记录", "History"),
+      logo: LI('<path d="M3 10a9 9 0 1 1 1.6 7M3 4.5V10h5.5M12 7v5l3.5 2"/>'),
+      find:tw => findTab(tw, pr => pr.page === "history"),
+      open:tw => newTab(tw, "history", null)});
+  });
+  function launcherApps() { return APPS.filter(function (a) { return a.launcher !== false; }); }
   function tiles() { return pop ? Array.prototype.slice.call(pop.querySelectorAll(".apv-tile")) : []; }
   function openPop(tw, anchor, kbd) {
     closePop();
@@ -113,9 +120,9 @@
     anchor.classList.add("apv-on");
     el.className = "apv-pop";
     el.setAttribute("role", "menu");
-    el.innerHTML = '<div class="apv-grid">' + APPS.map(function (a) {
+    el.innerHTML = '<div class="apv-grid">' + launcherApps().map(function (a) {
       var ok = okOf(a), open = ok && a.find && a.find(tw);
-      return '<button type="button" role="menuitem" class="apv-tile' + (ok ? "" : " off") + '" data-app="' + esc(a.id) + '"' + (ok ? "" : ' aria-disabled="true"') + ' title="' + esc(ok ? nameOf(a) : t("连接 Mac 后可用", "Available after connecting a Mac")) + '">' +
+      return '<button type="button" role="menuitem" class="apv-tile' + (ok ? "" : " off") + '" data-app="' + esc(a.id) + '"' + (ok ? "" : ' aria-disabled="true"') + (ok ? "" : ' title="' + esc(t("连接 Mac 后可用", "Available after connecting a Mac")) + '"') + '>' +
         '<span class="apv-tic">' + (typeof a.logo === "function" ? a.logo() : a.logo || "") + '</span><span class="apv-tn">' + esc(nameOf(a)) + "</span>" + (open ? '<i class="apv-dot"></i>' : "") + "</button>";
     }).join("") + "</div>";
     document.body.appendChild(el);
@@ -162,7 +169,7 @@
   function dockPaint() {
     if (!dockEl) return;
     var tw = front();
-    dockEl.innerHTML = '<div class="apv-dk">' + APPS.map(function (a) {
+    dockEl.innerHTML = '<div class="apv-dk">' + launcherApps().map(function (a) {
       var ok = okOf(a), open = ok && tw && a.find && a.find(tw);
       return '<button type="button" class="apv-di' + (ok ? "" : " off") + '" data-app="' + esc(a.id) + '" title="' + esc(ok ? nameOf(a) : t("连接 Mac 后可用", "Available after connecting a Mac")) + '"' + (ok ? "" : ' aria-disabled="true"') + ">" +
         '<span class="apv-tic">' + (typeof a.logo === "function" ? a.logo() : a.logo || "") + "</span>" + (open ? '<i class="apv-dot"></i>' : "") + "</button>";
@@ -205,5 +212,5 @@
   setTimeout(dock, 0);
   if (I18N && I18N.onChange) I18N.onChange(function () { if (dockEl) { dockEl.setAttribute("aria-label", t("程序坞", "Dock")); dockPaint(); } });
 
-  S.apps = { add: add, popup: popup, close: closePop, dock: dock, icon: ICON24, list: function () { return APPS.slice(); }, open: function (id, tw, fresh) { var a = APPS.filter(function (x) { return x.id === id; })[0]; return a ? openApp(a, tw, fresh) : null; } };
+  S.apps = { add: add, popup: popup, close: closePop, dock: dock, icon: ICON24, list: function () { return launcherApps(); }, open: function (id, tw, fresh) { var a = APPS.filter(function (x) { return x.id === id; })[0]; return a ? openApp(a, tw, fresh) : null; } };
 })();

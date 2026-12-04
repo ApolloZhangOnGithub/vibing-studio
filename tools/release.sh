@@ -8,6 +8,10 @@
 set -e
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 V="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$HERE/ui/version.json")"
+if [ "$(python3 "$HERE/tools/version.py" show)" != "$V" ]; then
+  echo "Prepare public $V with tools/deploy.sh --release before packaging." >&2
+  exit 1
+fi
 B=$(( $(cat "$HERE/tools/app-build.txt") + 1 ))
 OUT="$HOME/Library/Caches/VibingStudio/release.noindex/$B"
 echo "release $V (build $B)"
@@ -23,7 +27,9 @@ export VS_WINDOWS_WORK="${VS_WINDOWS_WORK:-$HOME/Library/Caches/VibingStudio/win
 zsh "$HERE/tools/release-windows.sh"
 cp "$VS_WINDOWS_WORK/dist/Vibing-Studio-$V-Windows-x64-Setup.exe" "$OUT/"
 zsh "$HERE/tools/deploy.sh" --site-only # macos.json 上线（界面的版本号不动）
-[ "${GH:-1}" = 1 ] || exit 0
+NEXT_ARGS=()
+[[ -z "${NEXT_DEV_VERSION:-}" ]] || NEXT_ARGS=(--next-version "$NEXT_DEV_VERSION")
+if [ "${GH:-1}" != 1 ]; then python3 "$HERE/tools/version.py" published "$V" "${NEXT_ARGS[@]}"; exit 0; fi
 cd "$HERE"
 NOTES="$OUT/notes.md"
 [ -f "$NOTES" ] || printf '**Windows x64**：运行 Setup.exe 为当前用户安装。\n\n**macOS**：Apple 芯片下载 `Vibing-Studio-%s-macOS-AppleSilicon.zip`，Intel 下载 `Vibing-Studio-%s-macOS-Intel.zip`。装好的 App 会自己更新（⚙ 菜单里「重启以更新 App」）。\n\n**Linux**（x86_64 / ARM64）：AppImage（`chmod +x` 后直接运行）或 deb（`sudo apt install ./Vibing-Studio-%s-Linux-amd64.deb`）。\n\n构建号 %s。\n' "$V" "$V" "$V" "$B" > "$NOTES"
@@ -36,4 +42,5 @@ for F in macOS-AppleSilicon.zip macOS-Intel.zip Linux-x86_64.AppImage Linux-arm6
   done
 done
 gh release edit "v$V" --draft=false --latest
+python3 "$HERE/tools/version.py" published "$V" "${NEXT_ARGS[@]}"
 gh release view "v$V" --json assets --jq '.assets[].name'

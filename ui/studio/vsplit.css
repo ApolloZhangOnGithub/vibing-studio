@@ -2,7 +2,7 @@
 
 /* 主视图：宽度是第一格的宽（--vs-a）；上面让出标题行；缩略图、「跳到底部」跟着它 */
 .tpane.vs-on > .screen { width: var(--vs-a); }
-.tpane.vs-on.st-hasmini > .screen { width: calc(var(--vs-a) - 71px); margin-right: 0; }
+.tpane.vs-on.st-hasmini > .screen { width: calc(var(--vs-a) - var(--st-map-space)); margin-right: 0; }
 .tpane.vs-on > .st-map { right: calc(100% - var(--vs-a)); }
 .tpane.vs-on > .jump { left: calc(var(--vs-a) / 2); }
 .tpane.vs-on > .gv > .gv-scroll { width: var(--vs-a); margin-top: var(--vs-top, 0px); flex: 1 1 auto; align-self: flex-start; }

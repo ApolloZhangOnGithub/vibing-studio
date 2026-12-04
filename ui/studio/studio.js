@@ -93,6 +93,18 @@
   var acfg = function () { return (window.TSU_AGENTS && TSU_AGENTS.cfg) || {}; };
   // ⌃T：这个 agent 的任务清单这次显示还是不显示（同 Claude Code：不存，默认按「任务清单」开关）。显示时那块地方关着就打开（辅助侧栏 / 卡片）
   var TODO_T = {};
+  function goalElapsed(goal) {
+    if (!goal) return null;
+    if ("usedSeconds" in goal) return Number.isFinite(goal.usedSeconds) ? Math.max(0,goal.usedSeconds) * 1000 : null;
+    var start = goal.at || goal.set;
+    return start ? Math.max(0,Date.now() - start) : null;
+  }
+  function sideGoalEnabled(agent) {
+    var cfg = acfg(), connector = agent?.connector || "paimon";
+    var placement = cfg.connectorFooter || {};
+    var choice = placement[connector + ".sideGoal"];
+    return choice == null ? placement[connector + ".goal"] === "off" : choice === "on";
+  }
   function todoShown(aid) { if (aid && aid in TODO_T) return TODO_T[aid]; return acfg().taskList !== false; }
   function toggleTodo(aid) { var v = !todoShown(aid); if (aid) TODO_T[aid] = v; if (v) revealFamily(); familyChanged(); return v; }
   // 标题行：这一块收起 / 展开（存；按 agent + 哪一块）。收起、展开是换 class（高度动画），不重画
@@ -185,7 +197,7 @@
       var sibs = prt && c.subList !== false ? (prt.tasks || []).filter(function (x) { return x.kind !== "shell"; }).sort(taskOrder) : [];
       return { aid: aid, fg: fg, fgOn: fgOn, goal: null, todo: [], schedules: [], sh: [], sa: sibs, main: { sid: par, rt: prt, me: String(rt.sid || "").replace(/^sub-/, "") } };
     }
-    return { aid: aid, fg: fg, fgOn: fgOn, goal: rt.agent && rt.agent.goal && rt.agent.goal.text ? rt.agent.goal : null, schedules: rt.schedules || [], todo: c.taskList !== false && todoShown(aid) ? tasksOf(P) : [], sh: c.bgList === false ? [] : ts.filter(function (x) { return x.kind === "shell"; }).sort(taskOrder), sa: c.subList === false ? [] : ts.filter(function (x) { return x.kind !== "shell"; }).sort(taskOrder) };
+    return { aid: aid, fg: fg, fgOn: fgOn, goal: rt.agent?.goal?.text && sideGoalEnabled(rt.agent) ? rt.agent.goal : null, schedules: rt.schedules || [], todo: c.taskList !== false && todoShown(aid) ? tasksOf(P) : [], sh: c.bgList === false ? [] : ts.filter(function (x) { return x.kind === "shell"; }).sort(taskOrder), sa: c.subList === false ? [] : ts.filter(function (x) { return x.kind !== "shell"; }).sort(taskOrder) };
   }
   // 一条后台任务 / 子 Agent 的详情（点那一行就地展开）：命令或任务说明、最后的输出 / 结果
   // 连接器的会话（rt.taskDetail：Claude Code 的后台命令读它的输出文件、子 agent 读它自己的记录，只读）：读回来就重画，在跑的每 2 秒再读一次；
@@ -312,7 +324,7 @@
     if (!d || !(d.goal || d.main || d.fgOn || d.todo.length || d.schedules.length || d.sh.length || d.sa.length || infoOn)) return "";
     var aid = d.aid;
     // /goal 在跑：最上面一行「◎ Goal · 条件 · active 1d」（同 Claude Code 输入框上面那句 ◎ /goal active (1d)）；放不下的点一下换行
-    var gl = d.goal, gAge = gl && gl.at ? Date.now() - gl.at : 0, gk = aid + ":goal";
+    var gl = d.goal, gAge = goalElapsed(gl) || 0, gk = aid + ":goal";
     var goalHtml = gl ? '<div class="st-fgoal' + (TWRAP[gk] ? " wrap" : "") + '" data-st="todo-wrap-' + esc(gk) + '"><i class="st-tg st-fgi">◎</i><span class="st-cut" title="' + esc(gl.text) + '"><b>Goal</b> ' + esc(trT(gl.text, aid)) + '</span><span class="st-fill"></span><span class="st-dim">' + (gl.checking ? "checking…" : "active" + (gAge >= 864e5 ? " " + Math.floor(gAge / 864e5) + "d" : gAge >= 36e5 ? " " + Math.floor(gAge / 36e5) + "h" : gAge >= 6e4 ? " " + Math.floor(gAge / 6e4) + "m" : "")) + "</span></div>" : "";
     var sec = function (k, title, extra, body) {
       // 收着的直接画成收着的（class 在字符串里）：重画时不会先展开再收一遍（那样看着是上下跳）；只有点标题行才有往上收 / 往下展开的动画
@@ -406,7 +418,7 @@
     var dot = function (st) { return (st === "running" ? OR : /error|fail|kill|stop/.test(String(st)) ? RD : GR) + "⏺" + R; };
     var took = function (x) { var t0 = x.t0 || 0, t1 = x.end || x.t1 || (x.ms ? t0 + x.ms : 0); return x.status === "running" ? (t0 ? dur(Date.now() - t0) : "") : t0 && t1 ? dur(t1 - t0) : ""; };
     var gap = function () { if (L.length) L.push(""); };
-    if (d.goal) L.push(LV + "◎ " + R + D + "Goal: " + R + trT(d.goal.text, aid) + (d.goal.at ? D + " · active " + dur(Date.now() - d.goal.at) + R : ""));
+    if (d.goal) L.push(LV + "◎ " + R + D + "Goal: " + R + trT(d.goal.text, aid) + (goalElapsed(d.goal) != null ? D + " · active " + dur(goalElapsed(d.goal)) + R : ""));
     if (d.fgOn && fgItems.length) { gap(); L.push(B + "Running" + R); fgItems.forEach(function (x) { var p = x.p, a = p.input || {}, arg = String(a.description || a.command || a.file_path || a.pattern || a.url || a.query || "").replace(/\s+/g, " "), t = took(x); L.push("  " + dot(x.status) + " " + p.name + (arg ? "(" + arg.slice(0, 80) + ")" : "") + (t ? D + " · " + t + R : "")); }); }
     if (d.todo.length) { gap(); L.push(B + "Todos" + R); d.todo.forEach(function (t) { var c = trT(String(t.content || t.subject || ""), aid); L.push("  " + (t.status === "completed" ? D + "☒ " + S + c : t.status === "in_progress" ? B + "☐ " + c : "☐ " + c) + R); }); }
     if (d.schedules.length) { gap(); L.push(B + "定时任务" + R); d.schedules.forEach(function (x) { L.push("  " + dot(x.status) + " " + x.desc + " · " + x.status); }); }
@@ -510,7 +522,12 @@
     var TRL = [["off", "关"], ["display", "跟随显示语言"], ["zh", "简体中文"], ["en", "English"], ["ja", "日本語"], ["ko", "한국어"], ["fr", "Français"], ["de", "Deutsch"], ["es", "Español"]];
     var trNow = acfg().translateTasks || "off";
     var trItem = { label: "任务翻译", icon: MI0.web, value: (TRL.filter(function (x) { return x[0] === trNow; })[0] || TRL[0])[1], items: function () { return TRL.map(function (x) { return { label: x[1], radio: true, checked: (acfg().translateTasks || "off") === x[0], run: function () { A.setCfg("translateTasks", x[0]); familyChanged(); } }; }); } };
-    return [{ label: "任务清单", icon: MI0.checklist || MI0.status, keys: "⌃T", checked: on, run: function () { TODO_T = {}; A.setCfg("taskList", !on); if (!on) revealFamily(); familyChanged(); } }, chk("bgList", "后台任务", MI0.term), chk("subList", "子 Agent", MI0.fork || MI0.agent),
+    var agent = aid && A.runtime(aid)?.agent;
+    var goalItem = agent && (agent.goal || agent.connector === "codex") ? { label: "Goal", sym:"target", svg:MI.target, icon: MI.target, checked: sideGoalEnabled(agent), run: function () {
+      A.setCfg("connectorFooter", Object.assign({}, acfg().connectorFooter, { [(agent.connector || "paimon") + ".sideGoal"]: sideGoalEnabled(agent) ? "off" : "on" }));
+      familyChanged();
+    } } : null;
+    return [goalItem, { label: "任务清单", icon: MI0.checklist || MI0.status, keys: "⌃T", checked: on, run: function () { TODO_T = {}; A.setCfg("taskList", !on); if (!on) revealFamily(); familyChanged(); } }, chk("bgList", "后台任务", MI0.term), chk("subList", "子 Agent", MI0.fork || MI0.agent),
       /^cc:/.test(aid || "") && !/^cc:sub-/.test(aid || "") && window.TSU_CCINFO ? { label: "详情", icon: MI0.info, checked: acfg().infoList === true, run: function () { A.setCfg("infoList", acfg().infoList !== true); familyChanged(); } } : null, // 默认不开
       { sep: true }, trItem].filter(Boolean);
   }
@@ -734,6 +751,7 @@
   function action(tw, what, el) {
     famPress = false; // 点完了（click 在 pointerup 之后）：这一下要的重画马上做——以前按着的标记要等 pointerup 的下一拍才清，这一下的重画被跳过，等下一秒的定时重画才展开（「n 个已结束」点了要等一两秒）
     if (what === "reload") return location.reload();
+    if (what === "apply-update") return applyOfferedUpdate();
     if (what === "app-update") return appUpdateNow();
     if (what === "rdp-opts" && window.TSU_RDP && TSU_RDP.options) { var rp = tw && tw.ws ? tw.ws.active : null; if (rp && rp.program && rp.program.page === "macdesk" && window.TSU_MACDESK) return TSU_MACDESK.options(rp.program); return TSU_RDP.options(rp && rp.program); }
     if (what === "preview-close") { parts(tw).previewImg = null; return render(tw); }
@@ -1023,16 +1041,16 @@
     return items;
   }
   // 顶栏右键：顶栏上的每一样（地址栏、布局控件，以及平时不放的新建标签页、标签页概览）显示 / 隐藏，同 VS Code
-  var TITLE_ITEMS = [["address", "地址栏"], ["layout", "布局控件"], ["newTab", "新建标签页"], ["overview", "标签页概览"]];
-  var TITLE_ICONS = { address: "web", layout: "layout", newTab: "tab", overview: "window" };
-  var titleIcon = function (k) { return k === "newTab" ? MIc('<path d="M8 3v10M3 8h10"/>') : k === "overview" ? LAY_ICONS.overview : k === "layout" ? LAY_ICONS.custom : MI[TITLE_ICONS[k]]; }; // 和标题栏上的按钮同一个图标
+  const titleNewTabAvailable = false;
+  var TITLE_ITEMS = [["address", "地址栏"], ["newTab", "新建标签页"], ["layout", "布局控件"], ["overview", "标签页概览"]];
   var TBP = null; // 预览：指着的那一项临时换过来
-  var titleOn = function (k, real) { if (!real && TBP && k in TBP) return TBP[k]; var t = getv("titleBar") || {}; return k in t ? !!t[k] : !!SET_DEF.titleBar[k]; };
+  var titleOn = function (k, real) { if (k === "newTab" && !titleNewTabAvailable) return false; if (!real && TBP && k in TBP) return TBP[k]; var t = getv("titleBar") || {}; return k in t ? !!t[k] : !!SET_DEF.titleBar[k]; };
   function applyTitle() { TITLE_ITEMS.forEach(function (x) { root.classList.toggle("st-tb-" + x[0], titleOn(x[0])); }); }
   function titleMenu() {
-    return TITLE_ITEMS.map(function (x) {
+    return TITLE_ITEMS.filter(([key]) => key !== "newTab" || titleNewTabAvailable).map(function (x) {
       var on = titleOn(x[0], true);
-      return { label: x[1], icon: titleIcon(x[0]), checked: on, run: function () { var t = Object.assign({}, SET_DEF.titleBar, getv("titleBar") || {}); t[x[0]] = !on; setv("titleBar", t); }, preview: function (p) { TBP = p ? (function () { var o = {}; o[x[0]] = !on; return o; })() : null; applyTitle(); } };
+      const icon = {address: MI.web, layout: LAY_ICONS.custom, newTab: ICO.plus, overview: LAY_ICONS.overview}[x[0]];
+      return { label: x[1], icon, svg: x[0] === "address" ? undefined : icon, checked: on, run: function () { var t = Object.assign({}, SET_DEF.titleBar, getv("titleBar") || {}); t[x[0]] = !on; setv("titleBar", t); }, preview: function (p) { TBP = p ? (function () { var o = {}; o[x[0]] = !on; return o; })() : null; applyTitle(); } };
     });
   }
   function toggleStatus(on) { setv("statusBar", on === undefined ? !getv("statusBar") : !!on); }
@@ -1328,9 +1346,16 @@
     if (showStats && !S.statsVisible) queueMicrotask(loadTick);
     S.statsVisible = showStats;
     var updates = [];
-      if (updateReady && !appUpd && !windowsTarget) updates.push('<span class="st-item st-update" data-st="reload" title="重新载入以使用新版本">新版本</span>');
-      if (nagUpd()) updates.push('<span class="st-item st-update" data-st="app-update" title="' + esc(appUpd.platform === "windows" ? "Windows 应用更新 · " + appUpd.ver : appUpd.installer ? L2("下载安装包", "Download installer") + " " + appUpd.ver : "换上 Vibing Studio " + appUpd.ver + " 并重新打开：标签页、会话都会接回去；旧版留在 Application Support/Vibing Studio/previous") + '">' + esc(appUpd.platform === "windows" ? windowsLabel() : appUpd.installer ? L2("有新版本 · 下载安装包", "Update available · Download installer") : updFetch ? (remoteDl ? "正在下载最新的 App，下好就重启" : "正在准备重启…") : updWait === "idle" ? "会话停下来以后自动重启以更新" : updWait ? "按 ⌘Q 退出后自动换上新版本并重新打开" : "App 有新版本 · 重启以更新") + "</span>");
-    var topHtml = S.status.hidden && hasUnseenUpdate() ? '<span class="st-item st-update" data-st="' + (appUpd ? "app-update" : "reload") + '">新版本</span>' : "";
+    const showFooterUpdates = false;
+    const offer = updateOffer();
+    const targetVersion = offer?.version;
+    const devLabel = developmentUpdateLabel(targetVersion);
+    const notice = esc(devLabel || winText("新版本", "New Version"));
+    if (showFooterUpdates) {
+      if (updateReady && !appUpd && !windowsTarget) updates.push('<span class="st-item st-update" data-st="reload" title="重新载入以使用新版本">' + notice + '</span>');
+      if (nagUpd()) updates.push('<span class="st-item st-update" data-st="app-update" title="' + esc(appUpd.platform === "windows" ? "Windows 应用更新 · " + appUpd.ver : appUpd.installer ? winText("下载安装包", "Download installer") + " " + appUpd.ver : "换上 Vibing Studio " + appUpd.ver + " 并重新打开：标签页、会话都会接回去；旧版留在 Application Support/Vibing Studio/previous") + '">' + esc(appUpd.platform === "windows" ? windowsLabel() : appUpd.installer ? L2("有新版本 · 下载安装包", "Update available · Download installer") : updFetch ? (remoteDl ? "正在下载最新的 App，下好就重启" : "正在准备重启…") : updWait === "idle" ? "会话停下来以后自动重启以更新" : updWait ? "按 ⌘Q 退出后自动换上新版本并重新打开" : (devLabel || winText("App 有新版本", "App update available")) + winText(" · 重启以更新", " · Restart to update")) + "</span>");
+    }
+    var topHtml = offer ? '<span class="st-item st-update" data-st="apply-update">' + notice + '</span>' : "";
     if (topHtml !== (S.topUpdateHtml || "")) {
       var bar = tw.el.querySelector(".bar");
       if (bar) {
@@ -1413,10 +1438,16 @@
     peekFor = ref; peekKey = k;
     peekEl = document.createElement("div");
     peekEl.className = "st-imgpeek";
-    var im = new Image(); im.alt = ""; im.decoding = "async"; im.src = TSU_IMG.srcOf(ref); // blob: 地址：同一张图只解码一次；解码不占主线程
+    var im = new Image(); im.alt = ""; im.decoding = "async"; const src = TSU_IMG.srcOf(ref); if (src) im.src = src; // blob: 地址：同一张图只解码一次；解码不占主线程
     peekEl.appendChild(im);
     document.body.appendChild(peekEl);
-    if (im.complete) peekPlace(); else im.onload = peekPlace;
+    im.onload = peekPlace;
+    if (src) { if (im.complete) peekPlace(); }
+    else TSU_IMG.loadUrl(k).then(url => {
+      if (peekKey === k && peekEl?.firstChild === im) {
+        if (url) im.src = url; else peekHide(true);
+      }
+    });
     setTimeout(peekWatch, 200);
   }
   // 鼠标在哪：移到别处（不是这张图的 [Image #N]）就收；滚动、按下、按键、窗口失焦也收
@@ -1465,7 +1496,7 @@
   // 刚在毛玻璃上按下关掉的：这一下的 click 会落到底下那个 [Image #N] 上——别又打开（反复点就开开关关、越堆越卡）
   var lbShut = 0, imageClick = 0;
   document.addEventListener("click", function (e) {
-    var t = e.target.closest && e.target.closest(IMGREF + ", .st-prevb img, .gv-imgs img");
+    var t = e.target.closest && e.target.closest(IMGREF + ", .st-prevb img, .gv-imgs img, studio-attachment-thumb img");
     if (!t) return;
     e.preventDefault(); e.stopPropagation();
     if (!LB && Date.now() - lbShut < 350) return;
@@ -1482,6 +1513,27 @@
   //   App 从这台 Mac 上读界面（TSU_UI_LOCAL）时，现在跑的、重新载入后会用的都是本机那份的 version.json——以前读的是网站上的：本机那份旧了也说「已是最新版本」
   var uiVer = { cur: "", built: "", next: "", site: "", siteAt: 0 };
   var verJ = function (j) { return j && j.version ? j : null; };
+  function versionLabel(j) { return j?.version ? j.version + (j.devBuild ? " Dev " + j.devBuild : "") : ""; }
+  function updateOffer() {
+    const ui = updateReady && !windowsTarget ? {version:uiVer.next, reload:true} : null;
+    if (!appUpd) return ui;
+    if (ui?.version && appUpd.ver) {
+      const [next, dev] = ui.version.split(" Dev "), [installed, build] = appUpd.ver.split(" Dev ");
+      const order = next.localeCompare(installed, "en", {numeric:true});
+      if (order > 0 || (!order && (+dev || Infinity) > (+build || Infinity))) return ui;
+    }
+    if (!nagUpd() && !ui) return null;
+    return {version:appUpd.ver, reload:false};
+  }
+  function developmentUpdateLabel(version = updateOffer()?.version) {
+    return / Dev \d+$/.test(version || "") ? version : "";
+  }
+  async function applyOfferedUpdate() {
+    if (updateReady) await refreshPendingVersion();
+    const offer = updateOffer();
+    if (offer?.reload) location.reload();
+    else if (offer) return appUpdateNow();
+  }
   var siteVerJ = function () { return fetch("version.json", { cache: "no-store", credentials: "same-origin" }).then(function (r) { return r.ok ? r.json() : null; }).then(verJ, function () { return null; }); };
   var localVerJ = function () {
     var LU = window.TSU_UI_LOCAL;
@@ -1489,13 +1541,31 @@
     return FLOC().read(LU.dir + "/version.json").then(function (b) { try { return verJ(JSON.parse(new TextDecoder().decode(new Uint8Array(b)))); } catch (e) { return null; } }, function () { return null; });
   };
   var readVerJ = function () { return window.TSU_UI_LOCAL ? localVerJ() : siteVerJ(); }; // 重新载入后会用的那一份
-  var readVer = function () { return readVerJ().then(function (j) { return j ? String(j.version) : ""; }); };
-  (LOC() && LOC().ready ? LOC().ready : Promise.resolve()).then(readVerJ, readVerJ).then(function (j) { if (j) { uiVer.cur = String(j.version); uiVer.built = j.built || ""; uiVer.curBuild = +j.build || 0; } });
-  document.addEventListener("st-update-ready", function () { readVer().then(function (v) { uiVer.next = v; allWins().forEach(function (w) { renderSoon(w); }); }); });
+  var readVer = function () { return readVerJ().then(function (j) { return versionLabel(j); }); };
+  var loadedRelease = (LOC()?.ready || Promise.resolve()).then(readVerJ, readVerJ).then(function (j) {
+    if (j) { uiVer.cur = versionLabel(j); uiVer.built = j.built || ""; uiVer.curBuild = +j.build || 0; }
+    return j;
+  });
+  let pendingVersionRead;
+  function refreshPendingVersion() {
+    if (!pendingVersionRead) pendingVersionRead = readVerJ().then(j => {
+      if (!j || +j.build < (uiVer.nextBuild || 0)) return;
+      const next = versionLabel(j);
+      if (uiVer.next !== next || uiVer.nextBuild !== +j.build) {
+        uiVer.next = next;
+        uiVer.nextBuild = +j.build;
+        updateRevision = next + "/" + j.build;
+        refreshUpdateIndicators();
+        document.dispatchEvent(new Event("st-update-label"));
+      }
+    }).finally(() => { pendingVersionRead = null; });
+    return pendingVersionRead;
+  }
+  document.addEventListener("st-update-ready", refreshPendingVersion);
   var updateRevision = "";
   var localVer = ""; // 本地界面：页面载入后第一次读到的 version.json
   function checkVersion(force) {
-    if (updateReady) { if (!document.hidden || force === true) readVer().then(function (v) { if (v && v !== uiVer.next) { uiVer.next = v; allWins().forEach(function (w) { renderSoon(w); }); } }); return; }
+    if (updateReady) { if (!document.hidden || force === true) return refreshPendingVersion(); return; }
     if (document.hidden && force !== true) return;
     // App 从这台 Mac 上读界面文件（原生的 LocalUI）：看本地文件改没改（不问网站）；改了就是有新版本（点「重新载入以更新」/ ⌘R）
     var LU = window.TSU_UI_LOCAL, NN = window.nadosNative;
@@ -1504,7 +1574,7 @@
       NN.call("ui.stamp").then(function (r) { if (r?.stamp > LU.stamp) { updateRevision = String(r.stamp); ready(); } }, function () {});
       // 原生那边只看界面目录最上面一层的改动时间（只改了 studio/ 里的不算）：再看一眼目录里的 version.json——每次部署都会改它
       if (LU.dir && FLOC() && FLOC().read) FLOC().read(LU.dir + "/version.json").then(function (b) {
-        var v = ""; try { v = String(JSON.parse(new TextDecoder().decode(new Uint8Array(b))).version || ""); } catch (e) { v = ""; }
+        var v = ""; try { v = versionLabel(JSON.parse(new TextDecoder().decode(new Uint8Array(b)))); } catch (e) { v = ""; }
         if (!v) return;
         if (!localVer) localVer = v; else if (v !== localVer) { uiVer.next = v; ready(); }
       }, function () {});
@@ -1563,7 +1633,8 @@
       if (!cur) return;
       return LOC().read(dir + "/Vibing Studio.app/Contents/Info.plist").then(function (b) {
         var x = new TextDecoder().decode(new Uint8Array(b)), bv = /<key>CFBundleVersion<\/key>\s*<string>(\d+)<\/string>/.exec(x), sv = /<key>CFBundleShortVersionString<\/key>\s*<string>([^<]+)<\/string>/.exec(x);
-        var nu = bv && +bv[1] > cur ? { build: +bv[1], ver: sv ? sv[1] : String(bv[1]), kind: updKinds()[bv[1]] || "native" } : null;
+        var dev = /<key>VibingDevBuild<\/key>\s*<integer>(\d+)<\/integer>/.exec(x);
+        var nu = bv && +bv[1] > cur ? { build: +bv[1], ver: versionLabel({version:sv ? sv[1] : String(bv[1]), devBuild:dev?.[1]}), kind: updKinds()[bv[1]] || "native" } : null;
         if (nu && sigBad[nu.build]) nu = null;
         // 放进来的这一版：签名先查一遍（每版查一次）；不能用的挪走，不给「重启以更新」
         if (nu && !sigOkAt[nu.build]) {
@@ -1731,10 +1802,12 @@
   }
   async function restartWindowsUpdate() {
     if (windowsPhase !== "ready" || !windowsRestart) return;
-    winPhase("restarting");
     try {
+      await checkDesktopUpdate(true);
+      if (windowsPhase !== "ready" || !windowsRestart) { openWindowsUpdate(); return; }
+      winPhase("restarting");
+      await window.TSU_FLUSH?.();
       await windowsRestart();
-      window.TSU_FLUSH?.();
       await window.nadosNative.call("app.quit");
     } catch (e) { winPhase("error", e.message); openWindowsUpdate(); }
   }
@@ -1743,10 +1816,11 @@
     if (!response.ok) throw new Error("Windows 更新清单 · HTTP " + response.status);
     const index = await response.json(), entry = index[appInfo.arch];
     if (!/^\d+(?:\.\d+){2,4}$/.test(index.version)) throw new Error("无效的 Windows 版本号");
-    if (index.version.localeCompare(appInfo.version, "en", {numeric:true}) <= 0) return null;
+    const order = index.version.localeCompare(appInfo.version, "en", {numeric:true});
+    if (order < 0 || (order === 0 && (index.devBuild || Infinity) <= (appInfo.devBuild || Infinity))) return null;
     if (!entry || !/^[a-f0-9]{64}$/.test(entry.sha256) || !entry.parts?.length || entry.parts.length > 128 ||
         !entry.parts.every(p => /^downloads\/windows\.nosync\/[\d.]+\/[a-z0-9.-]+\.part$/.test(p))) throw new Error("无效的 Windows 更新清单");
-    return {platform:"windows",kind:"native",ver:index.version,build:0,entry};
+    return {platform:"windows",kind:"native",ver:versionLabel(index),build:0,entry};
   }
   async function stageWindowsUpdate(update) {
     const {entry} = update, dir = LOC().info().home + "/.vibing-studio/updates/" + entry.sha256;
@@ -1825,16 +1899,20 @@
     if (appUpd && appUpd.platform === "windows") {
       return restartWindowsUpdate();
     }
-    if (appUpd && appUpd.platform === "linux") { var NL = window.nadosNative; if (appUpd.installer) return NL.call("openExternal", { url: appUpd.url }).catch(function () {}); return NL.call("app.restartToUpdate").catch(function () {}); }
+    if (appUpd?.platform === "linux") return checkDesktopUpdate(true).then(u => {
+      if (u?.err || u?.state === "error") return toast(u.err || u.error);
+      if (appUpd?.installer) return nadosNative.call("openExternal", {url:appUpd.url});
+      if (appUpd && u?.state === "ready") return nadosNative.call("app.restartToUpdate");
+    }).catch(e => toast(String(e)));
     if (!appUpd || !UPD_DIR() || !LOC() || !LOC().exec || updFetch) return;
     updFetch = true; allWins().forEach(function (w) { renderSoon(w); });
     var go = function (r) {
       checkAppUpdate(true).then(function () {
         updFetch = false; allWins().forEach(function (w) { renderSoon(w); syncAct(w); });
-        if (appUpd) restartForUpdate(); else if (r && r.state === "error") toast("没能更新：" + r.error);
+        if (r?.state === "error") toast("没能更新：" + r.error); else if (appUpd && r) restartForUpdate();
       });
     };
-    checkRemoteApp(true).then(go, function () { go(null); });
+    checkRemoteApp(true).then(go, function (e) { go({state:"error", error:String(e)}); });
   }
   function restartForUpdate() {
     var N = window.nadosNative, cmds = (appInfo && appInfo.commands) || [];
@@ -2397,13 +2475,13 @@
   var PAGES = {};
   var IC = function (body) { return '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round">' + body + "</svg>"; };
   var ICO = {
+    back: IC('<path d="m9.6 3.3-4.7 4.7 4.7 4.7"/>'),
+    forward: IC('<path d="m6.4 3.3 4.7 4.7-4.7 4.7"/>'),
+    reload: IC('<path d="M12.8 7.8a4.8 4.8 0 1 1-1.4-3.3l1.1 1.1M12.5 2.3v3.3H9.2"/>'),
     json: IC('<path d="M6 2.5C4.8 2.5 4.3 3 4.3 4.2v1.6c0 .8-.5 1.4-1.3 1.7.8.3 1.3.9 1.3 1.7v1.6c0 1.2.5 1.7 1.7 1.7M10 2.5c1.2 0 1.7.5 1.7 1.7v1.6c0 .8.5 1.4 1.3 1.7-.8.3-1.3.9-1.3 1.7v1.6c0 1.2-.5 1.7-1.7 1.7"/>'),
-    preview: IC('<rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M10 3v10"/>'),
+    preview: IC('<rect x="2.4" y="1.6" width="11.2" height="12.8" rx="1.6"/><path d="M5 5h4"/><rect x="5" y="7.3" width="6" height="4" rx=".6" fill="currentColor" stroke="none"/>'),
     // Source: Microsoft VS Code, extensions/npm/images/code.svg.
     viewSource: '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="currentColor"><path d="M4.32798 5.00905L1.2384 8.09746L4.32798 11.1859L3.5016 12.0123L0 8.51065V7.68427L3.5016 4.18267L4.32798 5.00905ZM12.4984 4.18267L11.672 5.00905L14.7616 8.09746L11.672 11.1859L12.4984 12.0123L16 8.51065V7.68427L12.4984 4.18267ZM4.56142 13.672L5.6049 14.1949L11.4409 2.52291L10.3974 2L4.56142 13.672V13.672Z"/></svg>',
-    // Microsoft VS Code Codicons, open-preview (original artwork), CC BY 4.0.
-    // https://github.com/microsoft/vscode-codicons/blob/main/src/icons/open-preview.svg · https://creativecommons.org/licenses/by/4.0/
-    openPreview: '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" xmlns="http://www.w3.org/2000/svg" fill="currentColor"><path d="M13.5 1H4.5C3.122 1 2 2.122 2 3.5V6.276C2.319 6.162 2.653 6.089 3 6.05V3.499C3 2.672 3.673 1.999 4.5 1.999H8.5V13.385L9.557 14.442C9.714 14.591 9.831 14.786 9.907 14.999H13.5C14.878 14.999 16 13.877 16 12.499V3.5C16 2.122 14.878 1 13.5 1ZM15 12.5C15 13.327 14.327 14 13.5 14H9.5V2H13.5C14.327 2 15 2.673 15 3.5V12.5ZM6.29 12.59C6.74 12.01 7 11.28 7 10.5C7 8.57 5.43 7 3.5 7C1.57 7 0 8.57 0 10.5C0 12.43 1.57 14 3.5 14C4.28 14 5.01 13.74 5.59 13.29L8.15 15.85C8.24 15.95 8.37 16 8.5 16C8.63 16 8.76 15.95 8.85 15.85C9.05 15.66 9.05 15.34 8.85 15.15L6.29 12.59ZM5.5 12C5.36 12.19 5.19 12.36 5 12.5C4.59 12.81 4.06 13 3.5 13C2.12 13 1 11.88 1 10.5C1 9.12 2.12 8 3.5 8C4.88 8 6 9.12 6 10.5C6 11.06 5.81 11.59 5.5 12Z"/></svg>',
     edit: IC('<path d="M10.8 2.7l2.5 2.5-7.6 7.6H3.2v-2.5z"/><path d="M9.3 4.2l2.5 2.5"/>'),
     save: IC('<path d="M3 3h8.2L13 4.8V13H3z"/><path d="M5.5 3v3h4.5V3M5.5 13V9.5h5V13"/>'),
     done: IC('<path d="M3.2 8.4l3 3 6.6-6.6"/>'),
@@ -2441,8 +2519,8 @@
     V.render = function () { host.style.display = ""; shown = true; def.render(host, P, V.arg, V); };
     V.detach = function () { host.style.display = "none"; shown = false; if (def.detach) def.detach(host, P, V.arg, V); };
     V.focus = function () { if (def.focus) def.focus(host, P, V.arg, V); else host.focus(); };
-    V.redraw = function () { if (shown && !P.closed && P.program === V) { if (P.off) { P.dirty = true; return; } def.render(host, P, V.arg, V); } }; // 藏在同一组后面：露出来时再画
-    V.shown = function () { return shown && !P.closed && P.program === V && !P.off; }; // 藏在同一组后面的不算（内嵌网页的原生视图也跟着藏）
+    V.redraw = function () { if (shown && !P.closed && P.program === V) { if (P.off) { P.dirty = true; P.prepareRestored?.(); return; } def.render(host, P, V.arg, V); } }; // 藏在同一组后面：露出来时再画
+    V.shown = function () { return shown && !P.closed && P.program === V && !P.off && !P.preparing; }; // 藏在同一组后面的不算（内嵌网页的原生视图也跟着藏）
     V.go = function (a) { V.arg = a; V.redraw(); if (P.win) { P.win.persist(); P.win.syncTitles(); } }; // 页面里换地方
     V.tabActions = function () { return def.tabActions ? def.tabActions(host, P, V.arg, V) : []; };
     V.host = host;
@@ -3446,7 +3524,7 @@
       var f = FILES[path] || {}, name = String(path).split("/").pop(), out = [], again = function () { V.redraw(); P.win.syncTitles(); };
       const html = isHtmlFile(path) && (f.kind === "html" || f.kind === "text" || (f.kind === "big" && f.htmlSource));
       if (html && f.mode !== "edit") {
-        out.push({ icon: f.htmlSource ? ICO.openPreview : ICO.viewSource, title: f.htmlSource ? "预览网页" : "查看源码",
+        out.push({ icon: f.htmlSource ? ICO.preview : ICO.viewSource, title: f.htmlSource ? "预览网页" : "查看源码",
           run: function () { f.htmlSource = !f.htmlSource; if (f.kind === "big") { f.loaded = false; f.kind = ""; } again(); } });
       }
       if ((f.kind === "text" || f.kind === "html" && f.size <= 30 * 1024 * 1024) && !(extOf(path) === "ipynb" && window.TSU_WEB?.native() && window.TSU_UI_LOCAL?.dir && !window.nadosNative?.remote)) {
@@ -3456,8 +3534,11 @@
         } else out.push({ icon: ICO.edit, title: "编辑", run: function () { f.mode = "edit"; again(); } });
       }
       if (LOC() && extOf(path) === "ipynb" && !f.dirty) out.push({ icon: ICO.open, title: "在 JupyterLab 中打开", run: function () { T().run("jupyter lab " + shq(path), path.slice(0, path.lastIndexOf("/"))); } });
-      if (LOC() && (f.kind === "office" || f.kind === "pdf" || f.kind === "video" || f.kind === "audio")) out.push({ icon: ICO.open, title: "用默认应用打开", run: function () { LOC().exec({ cmd: "open " + T().shellEscape(path) }).catch(function () {}); } }); // 要改就在 Word / Pages / 预览 里改
-      if (LOC()) out.push({ icon: ICO.reveal, title: revealLabel(), run: function () { revealFile(path); } });
+      if (LOC()) {
+        out.push({icon:ICO.reveal, title:revealLabel(), run:() => revealFile(path)});
+        out.push({icon:ICO.open, title:winText("打开", "Open"), run:() =>
+          window.nadosNative.call("fs.openWith", {path}).catch(err => toast(err.message))});
+      }
       return out;
     },
     title: function (path) { var f = FILES[path]; return (f && f.dirty ? "● " : "") + String(path).split("/").pop(); },
@@ -3478,6 +3559,9 @@
         host.dataset.mode = mk;
         if (!host.bound) {
           host.bound = true;
+          host.addEventListener("contextmenu", e => {
+            if (e.target.closest(".st-doc")) TSU_MD.linkContextMenu(e, P);
+          });
           var body0 = function () { return host.querySelector(".st-fbody") || {}; };
           host.addEventListener("click", function (e) {
             if (e.target.closest(".st-doc") && TSU_MD.openFileReference(e, P.win)) return;
@@ -3591,6 +3675,8 @@
     if (!ed) return;
     if (ed.cmpT) ed.flush();
     body.ed = null;
+    ed.gutterObserver?.disconnect();
+    if (ed.unassignedFont) document.fonts.delete(ed.unassignedFont);
     if (ed.api) ed.api.destroy();
     EDS[ed.path] = (EDS[ed.path] || []).filter(other => other !== ed);
     if (!EDS[ed.path].length) delete EDS[ed.path];
@@ -3645,6 +3731,11 @@
       const path = decodeURIComponent(url.pathname.replace(/%(?![\da-f]{2})/gi, "%25"));
       return TSU_MD.fileReferenceHref(path + line);
     } catch (_) { return ""; }
+  }
+  function replyImageHref(href, cwd) {
+    const base = fileUrl(cwd.replace(/[\\/]$/, "") + "/");
+    const target = markdownDocumentHref(href, base);
+    return target && /^https?:\/\//i.test(target) ? target : "";
   }
   function markdownFileHtml(source, path, width, light, images) {
     const theme = light ? "light" : "dark";
@@ -4048,11 +4139,21 @@ else:
     sc.stLineWheel = true;
     var acc = 0;
     sc.addEventListener("wheel", function (e) {
-      if (e.ctrlKey || e.metaKey || getv("codeScroll") === "smooth") return;
-      if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) { acc = 0; return; }
+      if (e.ctrlKey || e.metaKey || !e.deltaY) return;
+      if (getv("codeScroll") === "smooth") {
+        if (e.deltaX && e.deltaMode === 0) {
+          e.preventDefault();
+          sc.scrollBy(e.deltaX, e.deltaY);
+        }
+        return;
+      }
       var h = rowH(), p0 = pad ? pad() : 0;
       if (!(h > 0)) return;
       e.preventDefault();
+      if (e.deltaX) {
+        const unitX = e.deltaMode === 1 ? h : e.deltaMode === 2 ? sc.clientWidth : 1;
+        sc.scrollLeft += e.deltaX * unitX;
+      }
       var px = e.deltaMode === 1 ? e.deltaY * h : e.deltaMode === 2 ? e.deltaY * sc.clientHeight : e.deltaY;
       if (Math.sign(px) !== Math.sign(acc)) acc = 0;
       acc += px;
@@ -4106,14 +4207,34 @@ else:
         sh.innerHTML = "<style>" + CM_SHADOW_CSS + '</style><div class="st-cmin"></div>';
         mount = sh.lastChild;
       }
+      if (/Mac/.test(navigator.platform)) {
+        // WebKit otherwise searches installed fonts synchronously while measuring a new viewport.
+        // Restrict the last-resort face to unassigned code points so it cannot replace real glyphs.
+        const ranges = new Set();
+        for (const match of text.matchAll(/\p{Cn}/gu)) ranges.add("U+" + match[0].codePointAt(0).toString(16));
+        if (ranges.size && window.FontFace) {
+          ED.unassignedFont = new FontFace("Studio Unassigned", 'local("LastResort")', { unicodeRange: [...ranges].join(",") });
+          document.fonts.add(ED.unassignedFont);
+          ED.unassignedFont.load().catch(() => {});
+        }
+        root.style.setProperty("--st-editor-fonts", 'var(--st-mono),"Apple Symbols","Apple Color Emoji","Zapf Dingbats","Studio Unassigned"');
+      }
       ED.api = CM.create(mount, {
-        text: text, name: path, readOnly: ro, plain: plainText || text.length > BIG_TEXT, indent: indentOf(text), crlf: /\r\n/.test(text.slice(0, 200000)),
+        text: text, name: path, readOnly: ro, wrap: plainText, plain: plainText || text.length > BIG_TEXT, indent: indentOf(text), crlf: /\r\n/.test(text.slice(0, 200000)),
         line: f.line && !f.scrolled ? f.line : 0,
         onChange: function () { if (ED.quiet) return; if (!f.dirty) { f.dirty = true; onDirty(); } clearTimeout(ED.cmpT); ED.cmpT = setTimeout(flush, 250); },
         onSave: function () { saveFile(path, onDirty); },
       });
       if (f.line && !f.scrolled) f.scrolled = true;
       var cmv = ED.api.view;
+      const gutter = cmv.scrollDOM.querySelector(".cm-gutters-before");
+      if (gutter) {
+        ED.gutterObserver = new ResizeObserver(function () {
+          const width = gutter.getBoundingClientRect().width + "px";
+          if (cmv.scrollDOM.style.getPropertyValue("--st-gutter-width") !== width) cmv.scrollDOM.style.setProperty("--st-gutter-width", width);
+        });
+        ED.gutterObserver.observe(gutter);
+      }
       var cmPad = -1; // 第一行上面那一截（主题里写死的 8px）：量一次就记着——每一下滚轮都去量会逼着重算样式
       lineWheel(cmv.scrollDOM, function () { return cmv.defaultLineHeight; }, function () { if (cmPad < 0) cmPad = parseFloat(getComputedStyle(cmv.contentDOM).paddingTop) || 0; return cmPad; }); // 只看、编辑一样
       // 字给编辑器：别的快捷键（⌘ 开头的除外）不往外冒
@@ -4125,8 +4246,18 @@ else:
   }
   // 影子 DOM 里编辑器用的那几条（外面 studio.css 的规则进不来）
   var CM_SHADOW_CSS = ":host{display:block}.st-cmin,.cm-editor{height:100%}.cm-scroller{overscroll-behavior-x:none;-webkit-user-select:text;user-select:text}" +
+    ".cm-editor{contain:layout style}" +
+    ".cm-editor.st-fixed-lines .cm-line{block-size:1lh}" +
+    ".cm-editor .cm-scroller{font-family:var(--st-editor-fonts,var(--st-mono))!important}" +
     ".cm-editor .cm-content{padding-top:0!important}.cm-gutters{display:var(--st-cm-gut,flex)!important}.cm-editor .cm-content .cm-line{padding-left:var(--st-cm-pl,4px)}" +
-    ".cm-editor .cm-gutters{background-color:var(--st-bg)}" +
+    ".cm-editor .cm-gutters{background-color:var(--st-bg)!important}" +
+    ".cm-editor .cm-lineNumbers .cm-gutterElement{font-family:var(--st-path-font);font-size:var(--st-path-size);font-weight:400;font-variant-numeric:tabular-nums;color:var(--st-dim)}" +
+    ".cm-editor .cm-lineNumbers .cm-gutterElement:is(.cm-activeLineGutter,.cm-selLineGutter){color:var(--st-fg)}" +
+    "@media (hover:hover){.cm-scroller::-webkit-scrollbar{display:block;width:10px;height:10px}" +
+    ".cm-scroller::-webkit-scrollbar-track,.cm-scroller::-webkit-scrollbar-corner{background:var(--st-bg)}" +
+    ".cm-scroller::-webkit-scrollbar-track:horizontal{margin-left:var(--st-gutter-width,0px)}" +
+    ".cm-scroller:hover{--st-editor-thumb:var(--st-dim)}" +
+    ".cm-scroller::-webkit-scrollbar-thumb{background:var(--st-editor-thumb,transparent);border:2px solid transparent;background-clip:padding-box;border-radius:5px}}" +
     ":host(.st-wrap-text) .cm-editor .cm-content{min-width:0;flex-shrink:1;white-space:break-spaces;overflow-wrap:anywhere;word-break:break-word}" +
     ".st-red{color:var(--st-red)}.st-pad{padding:12px 14px}";
   // 存：then() 存好了；fail() 没存成（写不进去、外面改过了你又选了不覆盖）
@@ -4277,8 +4408,11 @@ else:
     img.alt = "";
     const surface = document.createElement("div");
     surface.className = "st-img-surface";
+    const canvas = document.createElement("div");
+    canvas.className = "st-img-canvas";
     surface.append(img);
-    view.append(surface);
+    canvas.append(surface);
+    view.append(canvas);
     body.replaceChildren(view);
     let gestureWidth = 0, targetWidth = 0, renderedWidth = 0;
     let frame = 0, previousTime = 0, anchor;
@@ -4309,6 +4443,10 @@ else:
       surface.style.width = renderedWidth + "px";
       surface.style.height = height + "px";
       img.style.transform = "scale(" + scale + ")";
+      // Auto margins center each fitting axis. On an overflowing axis the
+      // scroll range is exactly the image extent, so the anchor stops at its edge.
+      canvas.style.width = "max(100%, " + renderedWidth + "px)";
+      canvas.style.height = "max(100%, " + height + "px)";
       view.scrollTo(anchor.u * renderedWidth - anchor.x, anchor.v * height - anchor.y);
       if (renderedWidth !== targetWidth) frame = requestAnimationFrame(draw);
       else previousTime = 0;
@@ -4317,22 +4455,40 @@ else:
       if (!img.naturalWidth || !Number.isFinite(target) || !(target > 0)) return;
       const rect = img.getBoundingClientRect(), box = view.getBoundingClientRect();
       if (!rect.width || !rect.height) return;
-      resize.disconnect();
+      edgeX = edgeY = 0;
       targetWidth = Math.max(Math.min(16, img.naturalWidth), Math.min(img.naturalWidth * 16, target));
       anchor = { u: (x - rect.left) / rect.width, v: (y - rect.top) / rect.height,
         x: x - box.left, y: y - box.top };
       if (!frame) frame = requestAnimationFrame(draw);
     }
+    let edgeX = 0, edgeY = 0, lastWheel = -Infinity;
+    view.pan = (dx, dy, began, momentum) => {
+      if (began || (!momentum && (dx * edgeX < 0 || dy * edgeY < 0))) edgeX = edgeY = 0;
+      if ((!dx && !dy) || edgeX || edgeY) return;
+      if (frame) {
+        cancelAnimationFrame(frame);
+        frame = previousTime = 0;
+        targetWidth = renderedWidth;
+      }
+      // Clip the whole motion vector at the first boundary it crosses.
+      // An axis on which the entire image fits has no travel to constrain.
+      const untilEdge = (delta, pos, max) => !delta || max <= 0 ? Infinity :
+        Math.max(0, (delta > 0 ? max - pos : -pos) / delta);
+      const x = untilEdge(dx, view.scrollLeft, view.scrollWidth - view.clientWidth);
+      const y = untilEdge(dy, view.scrollTop, view.scrollHeight - view.clientHeight);
+      const fraction = Math.min(1, x, y);
+      view.scrollBy(dx * fraction, dy * fraction);
+      if (x === fraction) edgeX = Math.sign(dx);
+      if (y === fraction) edgeY = Math.sign(dy);
+    };
     view.magnify = e => zoom(width() * (1 + e.delta), e.x, e.y);
     view.addEventListener("pointerenter", () => window.TSU_FILE_ZOOM?.(view, true));
     view.addEventListener("pointerleave", () => window.TSU_FILE_ZOOM?.(view, false));
     view.addEventListener("wheel", e => {
       if (!e.ctrlKey && !e.metaKey && e.deltaMode === 0) {
-        if (frame) {
-          cancelAnimationFrame(frame);
-          frame = previousTime = 0;
-          targetWidth = renderedWidth;
-        }
+        e.preventDefault();
+        view.pan(e.deltaX, e.deltaY, e.timeStamp - lastWheel > 140, false);
+        lastWheel = e.timeStamp;
         return;
       }
       e.preventDefault();
@@ -4348,11 +4504,25 @@ else:
     view.addEventListener("gestureend", e => { e.preventDefault(); gestureWidth = 0; }, {passive:false});
     img.src = url;
   }
+  function openWithItems(apps, open, choose) {
+    const t = (zh, en) => enUI() ? en : zh;
+    const rows = [];
+    for (const app of apps) {
+      if (rows.length === 1 && apps[0].default) rows.push({sep:true});
+      rows.push({label:app.name.replace(/\.app$/i, "") + (app.default ? t("（默认）", " (default)") : ""),
+        file:app.path, run:() => open(app.path)});
+    }
+    if (!rows.length) rows.push({label:t("默认应用", "Default App"), sym:"macwindow", run:() => open("")});
+    rows.push({sep:true}, {label:t("其他…", "Other…"), run:choose});
+    return rows;
+  }
   function revealFile(path) {
     const N = window.nadosNative;
-    const op = (["win32","windows","linux"].includes(LOC()?.info()?.platform) || ["windows","linux"].includes(N?.platform)) ? N.call("fs.reveal", {path}) :
-      LOC().exec({cmd:"open -R " + shq(path)}).then(r => { if (r.code) throw new Error(r.err); });
-    return op.catch(e => toast(e.message));
+    const caps = NM.cmds;
+    if (N && (caps.includes("fs.reveal") || ["windows","linux"].includes(N.platform))) {
+      return N.call("fs.reveal", {path}).catch(e => toast(e.message));
+    }
+    return LOC().exec({cmd:"open -R " + shq(path)}).then(r => { if (r.code) toast(r.err); });
   }
   function revealLabel() {
     return (window.nadosNative?.platform === "windows" || LOC()?.info()?.platform === "win32") ? winText("在文件资源管理器中显示","Show in File Explorer") : "在访达中显示";
@@ -4360,8 +4530,7 @@ else:
   async function openFile(tw, path, o) {
     if (!path) return;
     if (window.nadosNative?.platform === "macos" && /^\/.*\.app\/?$/i.test(path) && LOC() && window.TSU_LOCAL) {
-      TSU_LOCAL.exec({cmd: "open -R " + shq(path)}).then(result => { if (result.code) toast(result.err || "无法在访达中显示应用"); });
-      return;
+      return revealFile(path);
     }
     if (/\.rdp$/i.test(path) && window.TSU_RDP && TSU_RDP.native()) return TSU_RDP.openFile(path, tw); // 远程桌面的连接文件（拖进来、用它打开）：直接连
     if (!termapp() || !LOC()) { if (window.TSU_IDE && TSU_IDE.open) TSU_IDE.open(path); return; } // 网页桌面：交给编辑器
@@ -4397,7 +4566,9 @@ else:
       if (!video.capture) rememberFile(path, video);
     }
     const pane = openPage(tw, "file", path);
+    if (pane && st?.type === "file") window.TSU_BROWSER?.recordFile(path, pane.title());
     if (f && o?.line) pane?.program?.redraw?.();
+    if (st?.type === "file") return pane;
   }
 
   // ======== 命令面板（⇧⌘P）、快速打开（⌘P）：同 Claude Code 的斜杠菜单的样子 ========
@@ -4813,6 +4984,7 @@ else:
   //   文件里别的项和这里记着的不一样（别处改过）：顺手跟上
   var wq = Promise.resolve();
   function writeKey(k) {
+    if (window.TSU_VERIFICATION_RUN) return;
     wq = wq.then(function () {
       return FLOC().read(setFile()).then(function (b) { try { var j = JSON.parse(new TextDecoder().decode(b)); return j && typeof j === "object" && !Array.isArray(j) ? j : null; } catch (e) { return null; } }, function () { return null; }).then(function (cur) {
         if (!cur) return FLOC().write(setFile(), settingsText());
@@ -4860,6 +5032,7 @@ else:
     var F = FLOC();
     if (!F) { if (!setReadyRes) return; return cloneFromMac().then(markReady, markReady); }
     (F.ready || Promise.resolve()).then(function () { return F.stat(setFile()); }).then(function (st) {
+      if (!st && window.TSU_VERIFICATION_RUN) return;
       if (!st) return F.write(setFile(), settingsText()).then(function () { return F.stat(setFile()); }).then(function (s2) { if (s2) setMtime = s2.mtime; });
       if (st.mtime === setMtime) return;
       setMtime = st.mtime;
@@ -5274,7 +5447,7 @@ else:
     keep("st-settings", SET);
     applySettings();
     document.dispatchEvent(new Event("st-theme-mode"));
-    if (FLOC()) FLOC().write(setFile(), settingsText()).then(function () { return FLOC().stat(setFile()); }).then(function (st) { if (st) setMtime = st.mtime; }).catch(function () {});
+    if (!window.TSU_VERIFICATION_RUN && FLOC()) FLOC().write(setFile(), settingsText()).then(function () { return FLOC().stat(setFile()); }).then(function (st) { if (st) setMtime = st.mtime; }).catch(function () {});
     redrawSettings();
   }
   function profileAction(what, tw) {
@@ -5810,15 +5983,12 @@ else:
   });
 
   // ======== 活动栏（最左一条，同 VS Code）：Agent（目录树）、搜索，左下 ⚙ 管理菜单；图标同 VS Code 的线条图标 ========
-  var SVG = function (body) { return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">' + body + "</svg>"; };
+  var SVG = function (body, weight = 1.5) { return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="' + weight + '" stroke-linecap="round" stroke-linejoin="round">' + body + "</svg>"; };
   var ACT_ICONS = {
-    agents: ICO.viewSource,
-    search: SVG('<circle cx="10" cy="10" r="6"/><path d="M14.2 14.2L20.2 20.2"/>'),
-    // 扩展：三块拼成 L、一块在右上角分开（同 VS Code）
-    extensions: SVG('<rect x="3.5" y="9.5" width="6" height="6" rx=".6"/><rect x="3.5" y="15.5" width="6" height="6" rx=".6"/><rect x="9.5" y="15.5" width="6" height="6" rx=".6"/><rect x="13.5" y="3.5" width="7" height="7" rx=".6"/>'),
+    agents: SVG('<path d="m7.7 8-4 4 4 4m8.6-8 4 4-4 4m-3.2-11-2.2 14"/>', 1.9),
+    search: SVG('<circle cx="10.6" cy="10.6" r="6.6"/><path d="m15.4 15.4 4.7 4.7"/>', 1.9),
     account: SVG('<circle cx="12" cy="12" r="9"/><circle cx="12" cy="10" r="3.2"/><path d="M6.3 18.4c1.2-2.3 3.3-3.5 5.7-3.5s4.5 1.2 5.7 3.5"/>'),
-    // App：三行三列的点（同启动台）——活动栏上面那一组的最后一个，点一下弹出 App（apps.js）
-    apps: '<svg viewBox="0 0 24 24" fill="currentColor" stroke="none">' + [5.5, 12, 18.5].map(function (y) { return [5.5, 12, 18.5].map(function (x) { return '<circle cx="' + x + '" cy="' + y + '" r="1.8"/>'; }).join(""); }).join("") + "</svg>",
+    apps: SVG('<rect x="4" y="4" width="6" height="6" rx="1.6"/><rect x="14" y="4" width="6" height="6" rx="1.6"/><rect x="4" y="14" width="6" height="6" rx="1.6"/><rect x="14" y="14" width="6" height="6" rx="1.6"/>', 1.9),
     manage: SVG('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/>'),
   };
   // ---- 活动栏：上面各视图的图标（Agent、搜索、扩展……，别的文件用 addView 加），下面「账户」「管理」两个全局的；
@@ -5830,7 +6000,9 @@ else:
     ACT_ICONS[id] = v.icon;
     if (v.keys) ACT_KEYS[id] = v.keys;
     if (v.sym) ACT_SYM[id] = v.sym;
-    if (!ACT_ITEMS.some(function (x) { return x[0] === id; })) ACT_ITEMS.splice(Math.max(0, Math.min(ACT_ITEMS.length - 3, v.order == null ? 1 : v.order)), 0, [id, v.title]); // 视图都在「App」前面（App、账户、管理是最后三个）
+    var existing = ACT_ITEMS.find(x => x[0] === id);
+    if (existing) existing[1] = v.title;
+    else ACT_ITEMS.splice(Math.max(0, Math.min(ACT_ITEMS.length - 3, v.order == null ? 1 : v.order)), 0, [id, v.title]); // 视图都在「App」前面（App、账户、管理是最后三个）
     command("view." + id, { title: "显示" + v.title, keys: v.keys || "", run: function (tw) { showView(tw, id); } });
     allWins().forEach(function (w) { if (w.stAct) { paintAct(w); syncAct(w); } });
   }
@@ -5862,7 +6034,7 @@ else:
       if (k === "manage") manageMenu(tw, b, inBar ? "below-end" : "right-up");
       else if (k === "account") accountMenu(tw, b, inBar ? "below-end" : "right-up");
       else if (k === "apps") { if (STUDIO.apps && STUDIO.apps.popup) STUDIO.apps.popup(tw, b, e.detail === 0); } // 弹出 App（不是一个视图）；用键盘按的焦点进到格子里
-      else showView(tw, k, true);
+      else return showView(tw, k, true);
       syncAct(tw);
     };
     a.addEventListener("click", click);
@@ -5883,8 +6055,8 @@ else:
       a.insertBefore(b, grow);
     });
   }
-  var ACT_ITEMS = [["agents", "Agents"], ["search", "搜索"], ["extensions", "扩展"], ["apps", "App"], ["account", "账户"], ["manage", "管理"]];
-  var ACT_KEYS = { agents: "⇧⌘E", search: "⇧⌘F", extensions: "⇧⌘X" }, ACT_SYM = { agents: "chevron.left.forwardslash.chevron.right", search: "magnifyingglass", extensions: "square.grid.2x2", apps: "circle.grid.3x3", account: "person.crop.circle", manage: "gearshape" };
+  var ACT_ITEMS = [["agents", "Agents"], ["search", "搜索"], ["apps", "Apps"], ["account", "账户"], ["manage", "管理"]];
+  var ACT_KEYS = { agents: "⇧⌘E", search: "⇧⌘F",  }, ACT_SYM = { agents: "chevron.left.forwardslash.chevron.right", search: "magnifyingglass", apps: "square.grid.2x2", account: "person.crop.circle", manage: "gearshape" };
   var ACT_POS = [["side", "默认"], ["top", "顶部"], ["bottom", "底部"], ["hidden", "隐藏"]];
   var actPos = function () { var p = getv("activityPos"); return getv("activityBar") === false ? "hidden" : p === "top" || p === "bottom" ? p : "side"; };
   // 默认不摆出来的按钮（右键勾上才有，记在 toolbarShown）：标题栏右上角的浏览器——浏览器的入口在活动栏的「App」里
@@ -5924,7 +6096,7 @@ else:
   var actOn = function (k, real) { if (k === "manage") return true; if (k === "apps" && getv("appLauncher") === "dock") return false; if (!real && ACTP && k in ACTP) return ACTP[k]; var o = getv("activityItems") || {}; return k in o ? !!o[k] : true; };
   var MIc2 = function (svg) { return String(svg || "").replace(/<svg /, '<svg width="16" height="16" '); }; // 活动栏的 24 格图标缩到菜单里
   // 当前视图的标题栏（活动栏在顶部时放进这里）
-  var viewHeader = function (side, v) { return VIEWS[v] ? side.querySelector('.st-cview[data-view="' + v + '"] > .st-shdr') : v === "search" ? side.querySelector(".st-sview > .st-shdr") : v === "extensions" ? side.querySelector(".st-xview > .st-shdr") : side.querySelector(".st-vhead"); };
+  var viewHeader = function (side, v) { return VIEWS[v] ? side.querySelector('.st-cview[data-view="' + v + '"] > .st-shdr') : v === "search" ? side.querySelector(".st-sview > .st-shdr") : side.querySelector(".st-vhead"); };
   function syncAct(tw) {
     var a = actBar(tw), g = tw.stGlob, pos = actPos(), shown = !!(tw.side && tw.side.shown()), v = tw.stView || "agents";
     var btns = Array.prototype.slice.call(a.querySelectorAll(":scope > [data-a]")).concat(Array.prototype.slice.call(g.querySelectorAll("[data-a]")));
@@ -5948,6 +6120,8 @@ else:
       if (!ft) { ft = document.createElement("div"); ft.className = "st-actfoot"; }
       if (a.parentNode !== ft) ft.appendChild(a);
       if (side.lastElementChild !== ft) side.appendChild(ft);
+    } else if (pos === "side" && lab?.classList.contains("st-grid") && root.classList.contains("st-os-vscode") && !root.classList.contains("st-phone") && !lab.classList.contains("ts-drawer")) {
+      if (a.parentNode !== lab) lab.insertBefore(a, side);
     } else if (row0 && a.parentNode !== row0) row0.insertBefore(a, row0.firstChild);
     if (pos !== "bottom" && ft) ft.remove();
     // 账户、管理：左边一条时在它最下面；别的时候到标题栏最右边
@@ -5978,7 +6152,7 @@ else:
       { label: login + " (GitHub)", icon: MI.agent, sym: "person.crop.circle", items: [
         { label: "账号设置…", icon: MI.gear || MI.agent, sym: "person.text.rectangle", run: function () { settings(tw, "account"); } }, // 设置里的「账号」：头像、额度与用量、设备
         { label: "通行密钥…", icon: MI.lock || MI.gear || MI.agent, sym: "key", run: openPasskeys },
-        syncOn ? { label: "设备" + (devN ? "（" + devN + "）" : "") + "…", icon: MI.window || MI.gear, sym: "laptopcomputer.and.iphone", run: function () { if (S.pages.devices) S.openPage(tw, "devices", ""); else settings(tw, "account"); } } : null, // 「设备」App
+        syncOn ? { label: "设备" + (devN ? "（" + devN + "）" : "") + "…", icon: MI.window || MI.gear, sym: "laptopcomputer.and.iphone", run: function () { openPage(tw, "devices", ""); } } : null, // 「设备」App
         { sep: true },
         { label: "退出登录…", icon: MI.open, sym: "rectangle.portrait.and.arrow.right", run: signOut },
       ].filter(Boolean) },
@@ -5999,17 +6173,17 @@ else:
     var side = tw.el.querySelector(".tside"), list = side && side.querySelector(".ts-list");
     if (!side) return;
     var shown = !!(tw.side && tw.side.shown());
-    if (fromBar && shown && (tw.stView || "agents") === v) { if (actPos() === "top" || actPos() === "bottom") return; tw.side.toggle(false); return syncAct(tw); }
-    if (!shown && tw.side && !quiet) tw.side.toggle(true);
+    if (fromBar && shown && (tw.stView || "agents") === v) { if (actPos() === "top" || actPos() === "bottom") return; tw.side.toggle(false); return; }
+    const viewChanged = (tw.stView || "agents") !== v;
     tw.stView = v;
     if (L.leftView !== v) { L.leftView = v; saveL(); } // 记住主侧栏选的是哪一个视图（Agent / 搜索 / 连接器……）：重新载入、更新、重开后还是它
     if (quiet) fromBar = true; // 恢复的那一下：不抢焦点
-    var sv = side.querySelector(".st-sview"), xv = side.querySelector(".st-xview");
+    var sv = side.querySelector(".st-sview");
     var vh = side.querySelector(".st-vhead");
     if (vh) vh.hidden = v !== "agents";
     if (sv) sv.hidden = v !== "search";
-    if (xv) xv.hidden = v !== "extensions";
     if (list) list.hidden = v !== "agents";
+    if (!shown && tw.side && !quiet) tw.side.toggle(true);
     side.querySelectorAll(":scope > .st-cview").forEach(function (el) { el.hidden = el.dataset.view !== v; });
     if (VIEWS[v]) {
       var cv = side.querySelector(':scope > .st-cview[data-view="' + v + '"]');
@@ -6017,61 +6191,36 @@ else:
       cv.hidden = false;
       if (VIEWS[v].show) VIEWS[v].show(cv, tw, fromBar);
     }
-    else if (v === "search") { if (!sv) sv = searchView(tw, side); sv.hidden = false; var qi = sv.querySelector("input"); if (qi) { qi.focus(); qi.select(); } }
-    else if (v === "extensions") { if (!xv) xv = extView(tw, side); xv.hidden = false; xv.paint(); if (!fromBar) xv.querySelector(".st-xlist").focus({ preventScroll: true }); }
-    else { if (tw.side) tw.side.render(true); if (list && !fromBar) list.focus({ preventScroll: true }); }
-    syncAct(tw);
-  }
-  // ======== 扩展（同 VS Code 的扩展视图）：不是 Paimon Code 本身的功能，勾选安装、再点卸载；默认都不装（见 ext.js）========
-  function extView(tw, side) {
-    var el = document.createElement("div"), sel = 0;
-    el.className = "st-xview terminal-style-ui";
-    el.innerHTML = '<div class="st-shdr"><span class="st-vtitle">扩展</span></div><div class="st-xlist" tabindex="-1"></div>';
-    side.appendChild(el);
-    var box = el.querySelector(".st-xlist"), X = window.TSU_EXT;
-    el.paint = function () {
-      var L0 = X ? X.list() : [];
-      box.innerHTML = L0.map(function (x, i) {
-        var on = X.on(x.id);
-        return '<div class="st-xrow' + (i === sel && document.activeElement === box ? " kfocus" : "") + '" data-x="' + esc(x.id) + '"><span class="st-xbox' + (on ? " on" : "") + '">' + (on ? "✓" : "") + '</span><span class="st-xicon">' + (x.id === "claude-code" && window.TSU_LOGOS && TSU_LOGOS.claude ? '<i class="st-alogo cc">' + TSU_LOGOS.claude + "</i>" : esc(x.icon || "")) + '</span><span class="st-xmain"><span class="st-xname">' + esc(x.name) + '</span><span class="st-xdesc st-dim">' + esc(x.desc || "") + "</span></span></div>";
-      }).join("") || '<div class="st-dim st-empty">无扩展</div>';
-    };
-    var toggle = function (id) { if (X) { X.set(id, !X.on(id)); el.paint(); } };
-    box.addEventListener("click", function (e) { var r = e.target.closest(".st-xrow"); if (r) { sel = Array.prototype.indexOf.call(box.children, r); toggle(r.dataset.x); } });
-    box.addEventListener("keydown", function (e) {
-      var n = X ? X.list().length : 0;
-      if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); sel = Math.max(0, Math.min(n - 1, sel + (e.key === "ArrowDown" ? 1 : -1))); el.paint(); }
-      else if (e.key === "Enter" || e.key === " ") { e.preventDefault(); var x = X && X.list()[sel]; if (x) toggle(x.id); }
-    });
-    box.addEventListener("focus", el.paint);
-    box.addEventListener("blur", el.paint);
-    if (X) X.watch(function () { el.paint(); });
-    return el;
+    else if (v === "search") { if (!sv) sv = searchView(tw, side); sv.hidden = false; var qi = sv.querySelector("input"); if (qi && !quiet) { qi.focus({preventScroll:true}); qi.select(); } }
+    else { if (tw.side && shown) tw.side.revealTree(); if (list && !fromBar) list.focus({ preventScroll: true }); }
+    if (viewChanged || shown || quiet || !tw.side) syncAct(tw);
   }
   // ======== 搜索（在所有对话里找，同 VS Code 的搜索）：按 agent / 会话分组，每组几处；每一处一行（找到的字亮起来），点一下跳过去 ========
   function searchView(tw, side) {
     var el = document.createElement("div");
     el.className = "st-sview terminal-style-ui";
     if (window.TSU_I18N && TSU_I18N.add) TSU_I18N.add({ "正在搜索…": "Searching…", "只找了 12 秒（文件太多）：在「文件」里打开小一点的文件夹可以找全": "Stopped after 12 s (too many files). Open a smaller folder in Files to search all of it" });
-    el.innerHTML = '<div class="st-shdr"><span class="st-vtitle">搜索</span><span class="st-fill"></span><button class="st-hbtn" data-s="fold" title="全部折叠">' + ICO.collapse + '</button></div>' +
-      // 在哪找（三选一，默认中间的「打开的 Agent」）：全部 Agent（这台 Mac 上所有会话）· 打开的 Agent（标签页里开着的）· 文件（「文件」视图打开的文件夹）
-      '<div class="st-sscope" role="radiogroup"><button data-sc="all" title="本机所有 Agent 会话">全部 Agent</button><button data-sc="open" title="仅搜索已打开标签页中的 Agent 会话">打开的 Agent</button><button data-sc="files" title="「文件」视图中已打开文件夹内的文件（名称和内容）">文件</button></div><div class="st-search st-sbox"><input spellcheck="false" autocomplete="off" placeholder="搜索"><span class="st-sopts"><button data-o="cs" title="区分大小写">Aa</button><button data-o="word" title="全字匹配"><u>ab</u></button><button data-o="re" title="使用正则表达式">.*</button></span></div>' +
+    el.innerHTML = '<div class="st-shdr"><span class="st-vtitle">搜索</span><span class="st-fill"></span><select class="st-sscope" aria-label="搜索范围"><option value="all">全部 Agent</option><option value="open">打开的 Agent</option><option value="files">文件</option></select><button class="st-hbtn" data-s="fold" title="全部折叠">' + ICO.collapse + '</button></div>' +
+      '<div class="st-search st-sbox"><input spellcheck="false" autocomplete="off" placeholder="搜索"><span class="st-sopts"><button data-o="cs" title="区分大小写">Aa</button><button data-o="word" title="全字匹配"><u>ab</u></button><button data-o="re" title="使用正则表达式">.*</button></span></div>' +
       '<div class="st-sres"></div>'; // 范围（打开的 / 全部）在搜索框上面：先定在哪找，再打字 // 范围：默认只找开着的（快、准），要翻旧账切到全部
     side.appendChild(el);
     var input = el.querySelector("input"), res = el.querySelector(".st-sres"), timer = 0, seq = 0, folds = {}, last = null, sopt = store("st-search-opts", { cs: false, word: false, re: false });
     // 搜的字记着（同 VS Code）：重启、重新载入以后还在，结果重新找出来
     input.value = store("st-search-q", "") || "";
-    if (input.value) setTimeout(function () { run(); }, 400);
-    var paintOpts = function () { el.querySelectorAll(".st-sopts [data-o]").forEach(function (b) { b.classList.toggle("on", !!sopt[b.dataset.o]); }); el.querySelectorAll(".st-sscope [data-sc]").forEach(function (b) { b.classList.toggle("on", (sopt.scope || "open") === b.dataset.sc); b.setAttribute("aria-checked", String((sopt.scope || "open") === b.dataset.sc)); }); };
+    if (input.value) setTimeout(function () { run(); }, 0);
+    var paintOpts = function () { el.querySelectorAll(".st-sopts [data-o]").forEach(function (b) { b.classList.toggle("on", !!sopt[b.dataset.o]); }); el.querySelector(".st-sscope").value = sopt.scope || "open"; };
     paintOpts();
     el.querySelector(".st-sopts").addEventListener("mousedown", function (e) { e.preventDefault(); }); // 点开关不让搜索框失焦
     el.querySelector(".st-sopts").addEventListener("click", function (e) { var b = e.target.closest("[data-o]"); if (!b) return; sopt[b.dataset.o] = !sopt[b.dataset.o]; keep("st-search-opts", sopt); paintOpts(); run(); });
-    el.querySelector(".st-sscope").addEventListener("mousedown", function (e) { e.preventDefault(); });
-    el.querySelector(".st-sscope").addEventListener("click", function (e) { var b = e.target.closest("[data-sc]"); if (!b || (sopt.scope || "open") === b.dataset.sc) return; sopt.scope = b.dataset.sc; keep("st-search-opts", sopt); paintOpts(); run(); });
-    input.addEventListener("input", function () { keep("st-search-q", input.value); clearTimeout(timer); timer = setTimeout(run, 250); });
+    el.querySelector(".st-sscope").addEventListener("change", function (e) {
+      sopt.scope = e.currentTarget.value;
+      keep("st-search-opts", sopt);
+      run();
+    });
+    input.addEventListener("input", function () { fctl?.abort(); ++seq; keep("st-search-q", input.value); clearTimeout(timer); if (sopt.scope === "all") run(true); timer = setTimeout(run, sopt.scope === "all" ? 120 : 250); });
     input.addEventListener("keydown", function (e) {
       if (e.key === "Enter") { clearTimeout(timer); run(); }
-      if (e.key === "Escape") { input.value = ""; keep("st-search-q", ""); res.innerHTML = ""; }
+      if (e.key === "Escape") { clearTimeout(timer); input.value = ""; keep("st-search-q", ""); run(); }
       if (e.key === "ArrowDown") { e.preventDefault(); var first = res.querySelector(".st-sgh, .st-sh[data-h]"); if (first) { kf = first.dataset.g + ":" + (first.dataset.h || ""); res.focus(); markK(); } }
       e.stopPropagation();
     });
@@ -6092,7 +6241,36 @@ else:
       else if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && cur && cur.classList.contains("st-sgh")) { var g0 = grpOf(cur.dataset.g); if (g0 && g0.kind !== "fname" && !!folds[g0.key] === (e.key === "ArrowRight")) { e.preventDefault(); cur.click(); } }
       e.stopPropagation();
     });
-    function run() {
+    const catalogs = () => ({cx:window.TSU_CODEX, agy:window.TSU_AGY, pi:window.TSU_PI, ty:window.TSU_TEYVAT, dsh:window.TSU_DSH});
+    let refreshed = 0, refreshJob = null, ccRows = [];
+    function availableSessions() {
+      const sessions = [];
+      function collect(kind, row, paths) {
+        const id = row.sessionId || row.id;
+        if (id) sessions.push({kind,id,paths,title:row.title || row.name || id, at:row.mtime || 0});
+      }
+      for (const [kind, api] of Object.entries(catalogs())) {
+        if (!api || api.enabled && !api.enabled()) continue;
+        for (const row of api.list()) collect(kind,row,kind === "ty" ? (row.files || []).map(f => api.home() + "/SessionData/" + row.id + "/" + f.name) : [row.path].filter(Boolean));
+      }
+      if (ccOn()) {
+        const cc = new Map(ccRows.map(row => [row.id,row]));
+        for (const row of tw.side?.ccSearchList?.() || []) cc.set(row.id,row);
+        for (const row of cc.values()) collect("cc",row,[row.path].filter(Boolean));
+      }
+      return sessions;
+    }
+    function titleResults(rx) {
+      const groups = [];
+      for (const s of availableSessions()) {
+        rx.lastIndex = 0;
+        const hits = [...s.title.matchAll(rx)].filter(m=>m[0]).map(m=>({role:"title",text:s.title,match:m[0]}));
+        if (hits.length) groups.push({kind:s.kind === "cc" ? "cc" : "stored", connector:s.kind, key:s.kind+":"+s.id,
+          id:s.id, info:{path:s.paths[0],title:s.title}, title:s.title, count:hits.length, hits:hits.slice(0,40)});
+      }
+      return groups;
+    }
+    function run(titlesOnly) {
       var q = input.value.trim(), my = ++seq;
       if (fctl) { try { fctl.abort(); } catch (e) { /* 已经完了 */ } fctl = null; } // 上一次还在找的文件：停掉
       if (!q) { res.innerHTML = ""; last = null; return; }
@@ -6109,18 +6287,68 @@ else:
         return;
       }
       var openIds = scope === "open" ? openAgentIds() : null;
-      var groups = paimonHits(rx).filter(function (g) { return !openIds || openIds[g.id]; }).concat(liveCxHits(rx, openIds)), froot = "";
-      // Paimon Code 的先出来，Claude Code 的（扩展装了才有：原生那边在会话记录里找）回来再补上；
-      //   文件（「文件」视图打开的那个文件夹里：名字里有的、内容里有的）同时另外找，回来补在「文件」那一节
-      last = { q: q, rx: rx, groups: groups, pending: scope !== "open" && !!(LOC() && LOC().ccSearch && ccOn()), froot: froot, fgroups: [], fpending: !!froot }; // 打开的 Agent：上面在内存里已经找完了
+      var groups = scope === "all" ? titleResults(rx) : [];
+      if (!titlesOnly) {
+        for (const g of paimonHits(rx).filter(g => !openIds || openIds[g.id]).concat(liveCxHits(rx, openIds))) {
+          const existing = groups.find(row=>row.key === g.key);
+          if (!existing) groups.push(g);
+          else { existing.count += g.count; existing.hits = existing.hits.concat(g.hits).slice(0,40); }
+        }
+      }
+      last = {q, rx, groups, readFailures:new Map(), searchWarnings:new Set(), pending: scope === "all" && !!LOC(), fgroups:[]};
       paint();
-      if (froot) findFiles(froot, q, rx, my);
-      if (!last.pending) return;
-      LOC().ccSearch(q, { limit: 80, per: 40, cs: sopt.cs, word: sopt.word, re: sopt.re }).catch(function () { return []; }).then(function (list0) {
-        if (my !== seq) return;
-        (list0 || []).forEach(function (x) { if (!x || x.error) return; if (openIds && !openIds["cc:" + x.id]) return; groups.push({ kind: "cc", key: "cc:" + x.id, id: x.id, title: x.title, count: x.count, info: { path: x.path, title: x.title }, hits: x.hits.map(function (h) { return { role: h.role, text: h.text, match: h.match, uuid: h.uuid, offset: h.offset }; }) }); });
-        last.groups = groups; last.pending = false; // 文件那一节（可能已经回来了）留着
-        paint();
+      if (!last.pending || titlesOnly) return;
+      const controller = fctl = new AbortController();
+      const current = () => my === seq && !controller.signal.aborted && el.isConnected;
+      let repaint = 0;
+      const receive = row => {
+        if (!current()) return;
+        if (row.warning) { last.searchWarnings.add(row.warning); return; }
+        if (row.unreadable) {
+          const key = row.kind + ":" + row.id;
+          if (!last.readFailures.has(key)) last.readFailures.set(key, new Set());
+          last.readFailures.get(key).add(row.unreadable);
+          return;
+        }
+        const key = row.kind + ":" + row.id;
+        const index = groups.findIndex(g => g.key === key);
+        const result = {kind:row.kind === "cc" ? "cc" : "stored", connector:row.kind, key, id:row.id,
+          info:{path:row.path,title:row.title}, title:row.title, count:row.count, hits:row.hits};
+        if (index < 0) groups.push(result);
+        else groups[index] = result;
+        if (!repaint) repaint = setTimeout(() => { repaint = 0; if (current()) paint(); }, 150);
+      };
+      searchHistory(q, controller.signal, receive).catch(error => { if (current()) last.searchWarnings.add(error.message); })
+        .finally(() => { clearTimeout(repaint); if (current()) { last.pending = false; paint(); } });
+    }
+    async function searchHistory(q, signal, receive) {
+      const loc = LOC();
+      if (!refreshJob && Date.now() - refreshed > 10000) {
+        const reads = Object.values(catalogs()).filter(api => api && (!api.enabled || api.enabled())).map(api=>api.refresh());
+        if (ccOn()) reads.push(loc.ccSessions(2147483647).then(rows=>{ ccRows = rows; }));
+        refreshJob = Promise.allSettled(reads).then(results=>{
+          const ok = results.every(r=>r.status === "fulfilled");
+          if (ok) refreshed = Date.now();
+          return ok;
+        }).finally(()=>{refreshJob=null;});
+      }
+      if (refreshJob && !await refreshJob) receive({warning:enUI() ? "Session list refresh failed" : "会话列表未能完整刷新"});
+      if (signal.aborted) return;
+      const sessions = availableSessions();
+      const helper = await loc.studioHelper("conversation_search.py");
+      if (signal.aborted) return;
+      sessions.sort((a,b)=>b.at-a.at);
+      await new Promise((resolve,reject) => {
+        let buffer = "";
+        const windows = window.nadosNative?.remote ? loc.info()?.platform === "win32" : window.nadosNative?.platform === "windows";
+        const proc = loc.proc({argv:[windows ? "python" : "python3", "-u", helper]}, (chunk, stderr) => {
+          if (stderr || signal.aborted) return;
+          const lines = (buffer + chunk).split("\n"); buffer = lines.pop();
+          for (const line of lines) { try { receive(JSON.parse(line)); } catch (_) { receive({warning:enUI() ? "Invalid search response" : "无法解析搜索程序的返回数据"}); } }
+        }, code => { signal.removeEventListener("abort", stop); code === 0 ? resolve() : reject(new Error("History search failed")); });
+        function stop() { proc.started.then(()=>proc.kill(),()=>{}); }
+        signal.addEventListener("abort",stop,{once:true});
+        proc.write(JSON.stringify({options:{...sopt,q},sessions,claude:!!ccOn()})+"\n").catch(error=>{ stop(); reject(error); });
       });
     }
     // ---- 文件：「文件」视图打开的文件夹（st-files 的 root，没开过就是主目录）里找——名字里有的排前面（最多 30 个），再是内容里有的（rg，按文件分组，每个文件最多 5 处）。
@@ -6167,24 +6395,17 @@ else:
     }
     var grpOf = function (id) { id = String(id || ""); return !last ? null : id.charAt(0) === "f" ? (last.fgroups || [])[+id.slice(1)] : last.groups[+id]; };
     // 一处一行：找到的字要落在看得见的宽度里——前面的字太长就从前面截掉（… 开头），找到的字放在这行前三成以内，后面交给省略号
-    var meas = document.createElement("canvas").getContext("2d");
     function hitIn(s0, q, rx, m) { if (m) { var k = s0.indexOf(m); if (k >= 0) return [k, m.length]; } rx.lastIndex = 0; var r = rx.exec(s0); return r ? [r.index, r[0].length] : [-1, 0]; }
-    function fitHit(t, q, px, rx, mt) {
-      var had = t[0] === "…", s0 = had ? t.slice(1) : t, i = hitIn(s0, q, rx, mt)[0];
-      if (i < 0) return t;
-      var pre = s0.slice(0, i), lead = Math.max(48, px * 0.3);
-      if (meas.measureText(pre).width <= lead) return (had ? "…" : "") + s0;
-      var k = pre.length;
-      while (k > 0 && meas.measureText("…" + pre.slice(k - 1)).width <= lead) k--;
-      return "…" + pre.slice(k) + s0.slice(i);
-    }
     function paint() {
       if (!last) return;
       var q = last.q, total = last.groups.reduce(function (n, g) { return n + g.count; }, 0);
-      var cs = getComputedStyle(res), px = Math.max(80, res.clientWidth - 28 - 12 - 12 - 24); // 左缩进、右边距、两边的圆角留白、「❯ 」
-      meas.font = cs.fontSize + " " + cs.fontFamily;
       var rx = last.rx;
-      var hl = function (t0, mt) { var t = fitHit(t0, q, px, rx, mt), hm = hitIn(t, q, rx, mt), i = hm[0], n = hm[1]; return i < 0 ? esc(t) : esc(t.slice(0, i)) + '<b class="st-hit">' + esc(t.slice(i, i + n)) + "</b>" + esc(t.slice(i + n)); };
+      function hl(text, match) {
+        const [at, length] = hitIn(text, q, rx, match);
+        if (at < 0) return esc(text);
+        const prefix = at ? '<span class="st-hit-prefix"><bdi>' + esc(text.slice(0, at)) + '</bdi></span>' : "";
+        return prefix + '<b class="st-hit">' + esc(text.slice(at, at + length)) + '</b>' + esc(text.slice(at + length));
+      }
       // 对话和文件分开找（上面的范围三选一）：对话只列对话；文件只列「文件」那一节（标题写在哪个文件夹里找的）
       var secs = false, sum = total ? last.groups.length + " 个对话中有 " + total + " 个结果" : last.pending ? "" : "未找到结果";
       var secHead = function (k, name, path, right) { var f0 = !!folds["sec:" + k]; return '<div class="st-ssec" data-sec="' + k + '"><span class="ts-chev ' + (f0 ? "r" : "d") + '"></span><span class="st-ssec-t">' + name + "</span>" + (path ? '<span class="st-ssec-p st-dim">' + esc(path) + "</span>" : "") + '<span class="st-fill"></span><span class="st-dim">' + right + "</span></div>"; };
@@ -6201,9 +6422,18 @@ else:
         }).join("") + (last.fstopped ? '<div class="st-dim st-spad">只找了 12 秒（文件太多）：在「文件」里打开小一点的文件夹可以找全</div>' : "");
       };
       if (last.files) { res.innerHTML = fileSec(); if (kf) markK(); return; }
-      res.innerHTML = (secs ? secHead("conv", "对话", "", sum || (last.pending ? "正在搜索…" : "")) : '<div class="st-dim st-spad">' + sum + (last.pending ? '<span class="st-dim"> · 正在搜索 Claude Code 会话…</span>' : "") + "</div>") + (secs && folds["sec:conv"] ? "" : last.groups.map(function (g, gi) {
+      const failures = last.readFailures || new Map();
+      const reasons = {missing:["记录文件不存在","file missing"], permission:["没有读取权限","permission denied"],
+        decoder:["缺少 zstd 解压工具","zstd unavailable"], component:["缺少读取组件","reader unavailable"],
+        format:["记录格式或压缩数据无效","invalid format or compressed data"], io:["文件读取出错","file read error"]};
+      const totals = new Map();
+      for (const codes of failures.values()) for (const code of codes) totals.set(code, (totals.get(code) || 0) + 1);
+      const details = Array.from(totals, ([code,count]) => (reasons[code] || reasons.io)[enUI() ? 1 : 0] + " × " + count);
+      const warnings = Array.from(last.searchWarnings || []);
+      if (failures.size) warnings.unshift((enUI() ? failures.size + " unreadable histories" : failures.size + " 个会话记录未能完整读取") + "（" + details.join("、") + "）");
+      res.innerHTML = (secs ? secHead("conv", "对话", "", sum || (last.pending ? "正在搜索…" : "")) : '<div class="st-dim st-spad">' + sum + (warnings.length ? " · " + esc(warnings.join(" · ")) : "") + (last.pending ? '<span class="st-dim"> · 正在搜索会话记录…</span>' : "") + "</div>") + (secs && folds["sec:conv"] ? "" : last.groups.map(function (g, gi) {
         var f = !!folds[g.key];
-        return '<div class="st-sg"><div class="st-sgh" data-g="' + gi + '">' + '<span class="ts-chev ' + (f ? "r" : "d") + '"></span> ' + (g.kind === "cc" || g.kind === "ccm" ? '<span class="st-orange st-cclogo">' + ((window.TSU_LOGOS && TSU_LOGOS.claude) || "") + '</span> ' : g.kind === "cx" ? '<span class="st-cclogo">' + ((window.TSU_LOGOS && TSU_LOGOS.codex) || "◎") + '</span> ' : "") + esc(g.title) + '<span class="st-fill"></span><span class="st-dim">' + g.count + "</span></div>" +
+        return '<div class="st-sg"><div class="st-sgh" data-g="' + gi + '">' + '<span class="ts-chev ' + (f ? "r" : "d") + '"></span> ' + (g.kind === "cc" || g.kind === "ccm" ? '<span class="st-orange st-cclogo">' + ((window.TSU_LOGOS && TSU_LOGOS.claude) || "") + '</span> ' : g.connector ? '<span class="st-cclogo">' + (window.TSU_LOGOS?.[({cx:"codex",ty:"teyvat"})[g.connector] || g.connector] || "") + '</span> ' : "") + esc(g.title) + '<span class="st-fill"></span><span class="st-dim">' + g.count + "</span></div>" +
           (f ? "" : g.hits.map(function (h, hi) { return '<div class="st-sh" data-g="' + gi + '" data-h="' + hi + '"><span class="st-dim">' + (h.role === "user" ? "❯ " : "⏺ ") + "</span>" + hl(h.text, h.match) + "</div>"; }).join("") + (g.count > g.hits.length ? '<div class="st-dim st-sh">另外 ' + (g.count - g.hits.length) + " 个结果</div>" : "")) + "</div>";
       }).join("")) + (secs ? fileSec() : "");
       if (kf) markK();
@@ -6217,8 +6447,6 @@ else:
     });
     res.addEventListener("dblclick", function (e) { var gh = e.target.closest(".st-sgf"); var g = gh && grpOf(gh.dataset.g); if (g && g.path) { e.preventDefault(); openFile(tw, g.path); } }); // 文件那一组：双击打开（单击收起、展开，同 VS Code）
     el.addEventListener("click", function (e) { if (e.target.closest('[data-s="fold"]') && last) { last.groups.concat(last.fgroups || []).forEach(function (g) { folds[g.key] = true; }); paint(); } });
-    var rw = 0, rtimer = 0;
-    if (window.ResizeObserver) new ResizeObserver(function () { if (res.clientWidth === rw) return; rw = res.clientWidth; clearTimeout(rtimer); rtimer = setTimeout(paint, 60); }).observe(res);
     return el;
   }
   // Paimon 的对话：每个 agent 的每个会话里，你说的、它说的
@@ -6236,10 +6464,10 @@ else:
     var A2 = window.TSU_AGENTS, out = [];
     if (!A2 || !A2.runtime) return out;
     var snip = function (t, i, n) { var a = Math.max(0, i - 40), b = Math.min(t.length, i + n + 60); return (a ? "…" : "") + t.slice(a, b).replace(/\s+/g, " ") + (b < t.length ? "…" : ""); };
-    Object.keys(openIds || openAgentIds()).filter(function (id) { return /^c[xc]:/.test(id); }).forEach(function (id) {
+    Object.keys(openIds || openAgentIds()).filter(function (id) { return /^(cx|cc|agy|pi|ty|dsh):/.test(id); }).forEach(function (id) {
       var rt = null; try { rt = A2.runtime(id); } catch (e) { rt = null; }
       if (!rt || !rt.session) return;
-      var sess = rt.session(), g = { kind: /^cc:/.test(id) ? "ccm" : "cx", key: id, id: id, title: (rt.agent && rt.agent.name) || sess.title || id, count: 0, hits: [] };
+      var sess = rt.session(), g = { kind: /^cc:/.test(id) ? "ccm" : "live", connector:id.split(":")[0], key: id, id: id, title: (rt.agent && rt.agent.name) || sess.title || id, count: 0, hits: [] };
       (sess.turns || []).forEach(function (t, ti) {
         var texts = [];
         if (typeof t.ask === "string" && t.ask) texts.push(["user", t.ask]);
@@ -6294,7 +6522,22 @@ else:
       if (p) reveal(p, function () { return rt.session().turns[h.turn]; });
       return;
     }
-    if (g.kind === "cx" || g.kind === "ccm") { // 开着的 Codex、Claude Code 会话：切到它的标签页，滚到那一处
+    if (g.kind === "stored") {
+      const pane = TSU_TERM.agent(g.key);
+      if (h.role === "title") return;
+      const runtime = TSU_AGENTS.runtime(g.key), prog = pane.program;
+      (async () => {
+        await (runtime.historyReady?.() || runtime.ready?.());
+        const match = text => typeof text === "string" && text.includes(needle);
+        do {
+          if (pane.closed || prog !== pane.program) return;
+          const turn = runtime.session().turns.find(t => h.role === "user" ? match(t.ask) : match(t.answer) || t.parts?.some(p => p.kind === "text" && match(p.text)));
+          if (turn) { reveal(pane, () => turn); return; }
+        } while (runtime.more?.() && await runtime.earlier?.());
+      })().catch(()=>{});
+      return;
+    }
+    if (g.kind === "live" || g.kind === "ccm") { // 开着的 Codex、Claude Code 会话：切到它的标签页，滚到那一处
       if (window.TSU_TERM && TSU_TERM.agent) TSU_TERM.agent(g.id);
       var rt2 = window.TSU_AGENTS && TSU_AGENTS.runtime ? TSU_AGENTS.runtime(g.id) : null;
       setTimeout(function () { var p3 = find(g.id); if (p3 && rt2) reveal(p3, function () { return h.t && rt2.session().turns.indexOf(h.t) >= 0 ? h.t : rt2.session().turns[h.turn]; }); }, 60);
@@ -6302,6 +6545,7 @@ else:
     }
     if (!window.TSU_CLAUDE || !tw.side || !tw.side.viewCC) return;
     var p2 = tw.side.viewCC(g.id, g.info), crt = TSU_CLAUDE.ensure(g.id, g.info);
+    if (h.role === "title") return;
     crt.reveal(h.uuid, h.offset).then(function (t) { var pp = find(TSU_CLAUDE.id(g.id)) || p2; if (t && pp) reveal(pp, function () { return t; }); });
   }
 
@@ -6354,6 +6598,7 @@ else:
     close: MIc('<path d="M4 4l8 8M12 4l-8 8"/>'),
     closeOthers: MIc('<rect x="1.8" y="2.8" width="12.4" height="10.4" rx="1.6"/><path d="M6.4 6.4l3.2 3.2M9.6 6.4l-3.2 3.2"/>'),
     msg: MIc('<path d="M2.5 3.5h11v7.2H7.2L4.4 13v-2.3H2.5z"/>'),
+    question: MIc('<circle cx="8" cy="8" r="6"/><path d="M6.4 6.2a1.7 1.7 0 0 1 3.3.5c0 1.2-1.7 1.4-1.7 2.6M8 11.3v.2"/>'),
     answer: MIc('<path d="M8 2.2c.5 3.1 2.2 4.8 5.3 5.3-3.1.5-4.8 2.2-5.3 5.3-.5-3.1-2.2-4.8-5.3-5.3 3.1-.5 4.8-2.2 5.3-5.3z"/>'),
     think: MIc('<path d="M5.4 12.2c-2 0-3.4-1.3-3.4-3 0-1.4 1-2.5 2.3-2.8C4.6 4.4 6.1 3 8 3c1.8 0 3.3 1.2 3.7 2.9 1.3.3 2.3 1.5 2.3 2.9 0 1.8-1.4 3.4-3.4 3.4z"/>'),
     tool: MIc('<path d="M10.2 2.4a3 3 0 0 0-3.4 4L2.6 10.6a1.3 1.3 0 0 0 1.8 1.8l4.2-4.2a3 3 0 0 0 4-3.4l-1.8 1.8-1.8-.4-.4-1.8z"/>'),
@@ -6489,7 +6734,7 @@ else:
   // ⚙ 菜单最后那一项（只有一项）：App 有新版、下好了（重启时界面也一起换上）→「重启以更新（v…）」；正在下载 →「正在下载更新…」；只有界面的新版 →「重新载入以更新（v…）」
   function updItem(mi) {
     var v = function (x) { return x ? "（v" + String(x).replace(/^v/, "") + "）" : ""; };
-    if (appUpd) return [{ sep: true }, mi((appUpd.platform === "windows" ? windowsLabel() : appUpd.installer ? L2("下载更新", "Download update") : "重启以更新") + v(appUpd.ver), "", function () { appUpdateNow(); }, { icon: MI.update, sym: "arrow.down.circle.fill" })];
+    if (appUpd) return [{ sep: true }, mi((appUpd.platform === "windows" ? windowsLabel() : appUpd.installer ? winText("下载更新", "Download update") : "重启以更新") + v(appUpd.ver), "", function () { appUpdateNow(); }, { icon: MI.update, sym: "arrow.down.circle.fill" })];
     if (remoteDl) return [{ sep: true }, mi("正在下载更新" + v(remoteDl) + "…", "", null, { icon: MI.update, sym: "arrow.down.circle", disabled: true })];
     if (updateReady) return [{ sep: true }, mi("重新载入以更新" + v(uiVer.next), "", function () { location.reload(); }, { icon: MI.update, sym: "arrow.down.circle.fill" })];
     return [];
@@ -6514,7 +6759,7 @@ else:
       return readVer().then(function (nv) {
         if (updateReady) uiVer.next = nv || uiVer.next;
         if (r?.state === "error" && appInfo?.platform === "windows") return A0({title:"检查 Windows 更新失败",message:r.error});
-        if (appUpd && appUpd.installer) return A0({ title: L2("有新版本", "Update available") + v(appUpd.ver), buttons: [{ label: L2("稍后", "Later"), role: "cancel" }, { label: L2("下载安装包", "Download installer"), role: "default", run: appUpdateNow }] });
+        if (appUpd && appUpd.installer) return A0({ title: winText("有新版本", "Update available") + v(appUpd.ver), buttons: [{ label: winText("稍后", "Later"), role: "cancel" }, { label: winText("下载安装包", "Download installer"), role: "default", run: appUpdateNow }] });
         if (appUpd) return A0({ title: "有新版本" + v(appUpd.ver) + "，已经下载好。", message: "重启以更新：标签页、会话都会接回去；旧版本留在「Application Support / Vibing Studio / previous」。", icon: "none", buttons: [{ label: "稍后", role: "cancel" }, { label: "重启以更新", role: "default", run: function () { appUpdateNow(); } }] });
         if (r && r.state === "error") return A0({ title: "检查更新没有成功。", message: r.error + "。稍后再试，或者到 GitHub 的发行版页面下载。", icon: "none", buttons: [{ label: "好", role: "default" }] });
         if (updateReady) return A0({ title: "有可用的更新" + v(uiVer.next) + "。", message: "重新载入以更新：终端、会话都会接回去。", icon: "none", buttons: [{ label: "稍后", role: "cancel" }, { label: "重新载入", role: "default", run: function () { location.reload(); } }] });
@@ -6526,7 +6771,7 @@ else:
     });
   }
   // 网站上最新的界面版本（本机读界面时拿来比：本机那份旧了就说）
-  function checkSite() { return siteVerJ().then(function (j) { if (j) { uiVer.site = String(j.version); uiVer.siteBuild = +j.build || 0; } uiVer.siteAt = Date.now(); return j; }); }
+  function checkSite() { return siteVerJ().then(function (j) { if (j) { uiVer.site = versionLabel(j); uiVer.siteBuild = +j.build || 0; } uiVer.siteAt = Date.now(); return j; }); }
   var buildOf = function (v, b) { return +b || +String(v || "").split(".").pop() || 0; }; // 版本号最后一段就是构建号（0.2.1.432、早先的 0.2.426）
   function siteNewer() { return !!(window.TSU_UI_LOCAL && uiVer.site && uiVer.cur && buildOf(uiVer.site, uiVer.siteBuild) > buildOf(uiVer.cur, uiVer.curBuild)); }
   // App 能不能换界面来源（新版原生才有 ui.source）
@@ -6545,7 +6790,7 @@ else:
   function updState(L2) {
     var vv = function (x) { return x ? " " + String(x).replace(/^v/, "") : ""; }, when = function (t) { return new Date(t).toLocaleTimeString(L2("zh-CN", "en-US"), { hour: "numeric", minute: "2-digit" }); };
     if (appUpd?.platform === "windows") return {text:windowsLabel() + " · " + appUpd.ver,btn:windowsLabel(),act:"appUpdate"};
-    if (appUpd && appUpd.installer) return { text: L2("有新版本", "Update available") + vv(appUpd.ver), btn: L2("下载安装包", "Download installer"), act: "appUpdate" };
+    if (appUpd && appUpd.installer) return { text: winText("有新版本", "Update available") + vv(appUpd.ver), btn: winText("下载安装包", "Download installer"), act: "appUpdate" };
     if (appUpd && !nagUpd()) return { text: L2("App 新版本" + vv(appUpd.ver) + " 已下载好：只改了随附的" + (appUpd.kind === "ui" ? "界面" : "小工具") + "，下次退出 App 时自动换上，不用专门重启", "App" + vv(appUpd.ver) + " is downloaded. It only changes bundled " + (appUpd.kind === "ui" ? "interface files" : "helpers") + ", so it’s applied the next time you quit — no restart needed"), btn: "现在重启", act: "appUpdate" };
     if (appUpd) return { text: L2("App 新版本" + vv(appUpd.ver) + " 已下载好，重启后换上（标签页、会话都会接回去）", "App" + vv(appUpd.ver) + " is downloaded; restart to update (tabs and sessions come back)"), btn: "重启以更新", act: "appUpdate" };
     if (remoteDl) return { text: L2("正在下载 App" + vv(remoteDl) + "…", "Downloading App" + vv(remoteDl) + "…"), btn: "检查更新", act: "check" };
@@ -6576,7 +6821,7 @@ else:
       var day = function (s) { var d = new Date(s); return isNaN(d.getTime()) ? "" : d.toLocaleString(L2("zh-CN", "en-US"), { year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }); };
       return [
         { key: "abVer", label: "版本", must: true, kind: "info", value: uiVer.cur || "—", valueDetail: uiVer.built ? L2("发布于 ", "Released ") + day(uiVer.built) : "" },
-        A && A.version ? { key: "abApp", label: "App", must: true, kind: "info", value: A.version + (A.build ? L2("（构建 " + A.build + "）", " (build " + A.build + ")") : ""), valueDetail: chipOf(A, L2) } : null,
+        A && A.version ? { key: "abApp", label: "App", must: true, kind: "info", value: versionLabel(A) + (A.build ? L2("（构建 " + A.build + "）", " (build " + A.build + ")") : ""), valueDetail: chipOf(A, L2) } : null,
         // 这台设备：同「设备」页的那一张卡片（型号、系统都是它认出来的那一份，Linux 是发行版的名字，不是内核版本）
         devRow(A, L2),
         { key: "abSrc", label: "界面来源", must: true, kind: "info", value: LU ? L2("本机文件夹", "Local folder") : N ? L2("网站", "Website") : L2("网页版", "Web"), valueDetail: LU ? tilde(LU.dir) : location.host },
@@ -6721,7 +6966,7 @@ else:
   //   键盘 ↑↓ 移、→ 开子菜单、← 回上一层、回车选、Esc 关；鼠标悬停高亮（有子菜单就打开），点了才选
   var menus = [];
   function closeMenus(from) {
-    while (menus.length > from) { var m0 = menus.pop(); if (m0.unprev) m0.unprev(); m0.el.remove(); }
+    while (menus.length > from) { var m0 = menus.pop(); if (m0.unprev) m0.unprev(); m0.el.remove(); m0.onClose?.(); }
     if (!menus.length) document.removeEventListener("pointerdown", outsideMenu, true);
   }
   // 点菜单外面：只是关菜单——这一下不落到下面的东西上（不然关菜单的同时点中了下面的按钮）；右键例外：在那儿接着开它的菜单
@@ -6744,6 +6989,12 @@ else:
   var NM = { ok: false, hl: null, cmds: [] };
   if (window.nadosNative) {
     nadosNative.call("info").then(function (i) { NM.cmds = (i && i.commands) || []; NM.ok = NM.cmds.indexOf("menu.popup") >= 0; }).catch(function () {});
+    if (nadosNative.on) nadosNative.on("menu.check", d => {
+      const menu = NM.hl;
+      if (!menu?.checklist) return;
+      menu.byId[d?.id]?.run?.();
+      menu.refresh?.();
+    });
     if (nadosNative.on) nadosNative.on("menu.highlight", function (d) {
       var st = NM.hl, it = st && d && d.id ? st.byId[d.id] : null;
       if (!st) return;
@@ -6762,10 +7013,10 @@ else:
     return { key: key.toLowerCase(), mods: mods.join(",") || "cmd" };
   }
   // 菜单图标 → SF Symbols 的名字（系统的菜单用系统的图标）
-  var MI_SYM = { pin: "pin", unpin: "pin.slash", eye: "info.circle", palette: "command", gear: "gearshape", json: "curlybraces", keys: "keyboard", ui: "macwindow", tui: "terminal", gui: "desktopcomputer", macos: "menubar.dock.rectangle", os_vscode: "sidebar.left", os_claude: "asterisk", os_macos: "menubar.dock.rectangle", os_terminal: "terminal", scheme: "paintpalette", highlight: "chevron.left.forwardslash.chevron.right",
+  var MI_SYM = { bookmark: "bookmark", flag: "flag", pin: "pin", unpin: "pin.slash", eye: "info.circle", palette: "command", gear: "gearshape", json: "curlybraces", keys: "keyboard", ui: "macwindow", tui: "terminal", gui: "desktopcomputer", macos: "menubar.dock.rectangle", os_vscode: "sidebar.left", os_claude: "asterisk", os_macos: "menubar.dock.rectangle", os_terminal: "terminal", scheme: "paintpalette", highlight: "chevron.left.forwardslash.chevron.right",
     layout: "rectangle.split.3x1", act: "sidebar.left", sideL: "sidebar.left", sideR: "sidebar.right", panel: "rectangle.bottomthird.inset.filled", status: "rectangle.split.1x2", crumbs: "chevron.right.2",
     minimap: "sidebar.squares.right", lineNo: "list.number", full: "arrow.up.left.and.arrow.down.right", zen: "scope", title: "menubar.rectangle", splitR: "rectangle.split.2x1", splitD: "rectangle.split.1x2", close: "xmark",
-    closeOthers: "xmark.square", msg: "bubble.left", answer: "sparkles", think: "brain.head.profile", tool: "wrench.and.screwdriver", diff: "plusminus", web: "globe", term: "terminal", recap: "clock.arrow.circlepath",
+    closeOthers: "xmark.square", msg: "bubble.left", question: "questionmark.circle", answer: "sparkles", think: "brain.head.profile", tool: "wrench.and.screwdriver", diff: "plusminus", web: "globe", term: "terminal", recap: "clock.arrow.circlepath",
     done: "checkmark.circle", bell: "bell", tray: "tray", note: "ellipsis.bubble", image: "photo", composer: "character.cursor.ibeam", hide: "minus.circle", open: "arrow.up.forward.square", tab: "plus.square.on.square", window: "macwindow",
     rename: "pencil", archive: "archivebox", history: "clock.arrow.circlepath", collapse: "minus.square", agent: "sparkles",
     contextWindow: "rectangle.split.3x1", quotaGauge: "gauge", wallet: "creditcard", info: "info.circle", sliders: "slider.horizontal.3", filter: "line.3.horizontal.decrease.circle", hidden: "square.dashed", invert: "arrow.left.arrow.right", clock: "clock", stop: "stop.circle", checklist: "checklist", fork: "arrow.triangle.branch", workline: "hourglass" };
@@ -6774,7 +7025,7 @@ else:
   var nsvg = function (s) { return String(s).replace("<svg ", '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" ').replace(/currentColor/g, "#000"); };
   function nativeMenu(items, at) {
     // 上一个系统菜单还没关（连着点了几下 ···，第二下在菜单弹出来之前就到了）：不再叠一个——叠起来的系统菜单会把整个 App 卡住
-    if (NM.hl && Date.now() - (NM.hl.at || 0) < 30000) return { el: null, first: function () {}, unprev: function () {} };
+    if (NM.hl && (NM.hl.checklist || Date.now() - (NM.hl.at || 0) < 30000)) { at.onClose?.(); return { el: null, first: function () {}, unprev: function () {} }; }
     var byId = {}, rev = null;
     var symOf = function (it) {
       if (it.sym) return it.sym;
@@ -6790,6 +7041,11 @@ else:
         // 一排颜色圆点（访达右键的标签）：每个点自己一个 id，选了哪个就跑它的 run
         if (it.dots) return { dots: it.dots.map(function (d, j) { var did = pre + i + "." + j; byId[did] = d; return { id: did, color: d.color, on: !!d.on, title: d.title || "" }; }) };
         var id = pre + i, o = { id: id, title: it.label || "", enabled: !(it.disabled || it.info), checked: !!it.checked }, k = keyOf(it.keys), sy = symOf(it);
+        if (it.dim) o.dim = true;
+        if (it.nested) o.nested = true;
+        if (it.mixed) o.mixed = true;
+        if (it.selectAll) o.all = true;
+        if (it.subset) o.subset = true;
         byId[id] = it;
         if (k) { o.key = k.key; o.mods = k.mods; }
         else if (it.acc && /^[a-z0-9]$/i.test(String(it.acc))) { o.key = String(it.acc).toLowerCase(); o.mods = "none"; } // 菜单开着时按这个字母（不带 ⌘），同 Claude App 会话菜单
@@ -6818,18 +7074,30 @@ else:
     //   量下来原生那边算的高度只比实际少十来像素：固定补 12px，菜单底边和按钮的底边对齐
     if (up && at.side !== "above-right") y -= 12;
     var back = document.activeElement;
-    NM.hl = { byId: byId, pv: null, t: 0, at: Date.now() };
-    nadosNative.call("menu.popup", { items: spec, x: x, y: y, up: up, end: end, x2: x2 }).then(function (id) {
+    NM.hl = { byId: byId, checklist: !!at.stayOpen, pv: null, t: 0, at: Date.now() };
+    if (at.stayOpen && typeof items === "function" && NM.cmds.includes("menu.checklist.state")) {
+      NM.hl.refresh = (labels = false) => {
+        const rows = conv(items, "").filter(row => row.id != null);
+        if (labels) nadosNative.call("menu.checklist.content", {rows}).catch(() => {});
+        else {
+          const states = Object.fromEntries(rows.map(row => [row.id, row.mixed ? -1 : Number(row.checked)]));
+          nadosNative.call("menu.checklist.state", {states}).catch(() => {});
+        }
+      };
+    }
+    const handle = NM.hl;
+    nadosNative.call(at.stayOpen ? "menu.checklist" : "menu.popup", { items: spec, managed: !!NM.hl.refresh, x: x, y: y, up: up, end: end, x2: x2, centerRight: at.side === "right-center", button: at.stayOpen && r ? [r.left, r.top, r.width, r.height] : undefined }).then(function (id) {
+      at.onClose?.();
       var st = NM.hl; NM.hl = null;
       if (st) { clearTimeout(st.t); if (st.pv) { var p0 = st.pv; st.pv = null; p0.preview(false); } }
-      if (back && back.focus && document.contains(back)) back.focus();
+      if (!at.stayOpen && back && back.focus && document.contains(back)) back.focus();
       var it = id && byId[id];
       if (!it || !it.run) return;
       it.run();
       if (it.preview) it.preview(false);
       // 系统的菜单选完就关（同 macOS），不再原地弹出来——关了又开会闪
-    }, function () { NM.hl = null; });
-    return { el: null, first: function () {}, unprev: function () {} };
+    }, function () { NM.hl = null; at.onClose?.(); });
+    return { el: null, refresh: () => { if (NM.hl === handle) handle.refresh?.(true); }, first: function () {}, unprev: function () {} };
   }
   // 选文件（图片……）→ Promise<File[]>（取消了是空的）。App 里用系统的「打开」面板（fs.chooseFiles）：
   //   页面的 <input type=file> 只在点按的那一下里开得出来，系统菜单选完再开已经不算（用户 2026-10-30：「添加图片…」点了没反应）。
@@ -6859,12 +7127,12 @@ else:
     // App 里：系统的菜单——Claude App 风格除外（沉浸式的图形界面：菜单都是自己画的 Claude 的样子，见 claudeapp.css）；
     //   有要在点按那一下里开的项（gesture：选文件……）而 App 还不会自己开「打开」面板（旧版）：这一回用页面自己的菜单
     var needG = !level && !nativePick() && (typeof items === "function" ? items() || [] : items || []).some(function (x) { return x && x.gesture; });
-    if (!level && !needG && NM.ok && window.nadosNative && getv("nativeMenus") !== false && !root.classList.contains("st-os-claude")) return nativeMenu(items, at);
+    if (!level && (!at?.dynamicLabels || NM.cmds.includes("menu.checklist.content")) && (!at?.stayOpen || NM.cmds.includes("menu.checklist.state")) && !needG && NM.ok && window.nadosNative && getv("nativeMenus") !== false && !root.classList.contains("st-os-claude")) return nativeMenu(items, at);
     closeMenus(level);
     var src0 = typeof items === "function" ? items : null, src = src0 ? function () { return (src0() || []).filter(Boolean); } : null; // 空的项（null）不画
     items = src ? src() : (items || []).filter(Boolean);
     var el = document.createElement("div"), sel = -1, back = level ? null : document.activeElement;
-    el.className = "st-menu";
+    el.className = at?.stayOpen ? "st-menu st-menu-compact" : "st-menu";
     el.tabIndex = -1;
     var rows = function () {
       var icons = items.some(function (it) { return it && (it.icon || it.dot); });
@@ -6878,7 +7146,7 @@ else:
         // sub：名字下面一行灰字（说明）；acc：菜单开着时按这个键就是选它（右边一列显示，同 Claude App 会话菜单里的 1 2 P R……）；danger：红字（删除）
         var lab = it.sub ? '<span class="st-mlab st-mlab2"><span>' + esc(it.label || "") + '</span><span class="st-msub">' + esc(it.sub) + "</span></span>" : '<span class="st-mlab">' + esc(it.label || "") + "</span>";
         // dim：灰字（账户菜单最上面那一行：账号）；flush：不留图标那一格（字从最左边开始，同 Claude 的账户菜单）
-        return '<div class="st-mrow' + (off ? " off" : "") + (it.box ? " box" : "") + (it.checked ? " chk" : "") + (it.sub ? " two" : "") + (it.danger ? " dan" : "") + (it.dim ? " dim" : "") + '" data-i="' + i + '"><span class="st-mchk">' + (it.checked ? "✓" : "") + "</span>" + (icons && !it.flush ? '<span class="st-mico">' + ico + "</span>" : "") + lab + val + '<span class="st-mkey">' + esc(it.keys || "") + "</span>" + (it.acc ? '<span class="st-macc">' + esc(it.acc) + "</span>" : "") + (it.items ? '<span class="st-marr">›</span>' : "") + "</div>";
+        return '<div class="st-mrow' + (off ? " off" : "") + (it.nested ? " nested" : "") + (it.box ? " box" : "") + (it.checked ? " chk" : "") + (it.sub ? " two" : "") + (it.danger ? " dan" : "") + (it.dim ? " dim" : "") + '" data-i="' + i + '"><span class="st-mchk">' + (it.mixed ? "−" : it.checked ? "✓" : "") + "</span>" + (icons && !it.flush ? '<span class="st-mico">' + ico + "</span>" : "") + lab + val + '<span class="st-mkey">' + esc(it.keys || "") + "</span>" + (it.acc ? '<span class="st-macc">' + esc(it.acc) + "</span>" : "") + (it.items ? '<span class="st-marr">›</span>' : "") + "</div>";
       }).join("");
     };
     el.innerHTML = rows();
@@ -6894,9 +7162,13 @@ else:
       else if (at.side === "above") { x = r.left; y = r.top - h - 6; } // 输入框下面那排按钮（图形界面）：往上开
       else { x = r.left; y = r.bottom + 4; }
     }
+    if (at.side === "right-center") {
+      x += x + 6 + w <= innerWidth - 4 ? 6 : -w - 6;
+      y -= h / 2;
+    }
     el.style.left = Math.max(4, Math.min(x, innerWidth - w - 4)) + "px";
     el.style.top = Math.max(4, Math.min(y, innerHeight - h - 4)) + "px";
-    var M = { el: el, t0: Date.now() };
+    var M = { el: el, t0: Date.now(), onClose: at.onClose };
     menus.push(M);
     if (menus.length === 1) document.addEventListener("pointerdown", outsideMenu, true);
     // 防误触：按下（右键）就弹出来的菜单，松开的那一下不算选中——刚弹出来 250ms 内的点选只有指针动过（≥4px）或是在菜单里按下的才算
@@ -6915,6 +7187,19 @@ else:
     };
     var hi = function (i, quiet) { sel = i; el.querySelectorAll(".st-mrow").forEach(function (rw) { rw.classList.toggle("on", +rw.dataset.i === i); }); if (!quiet) prev(i); };
     var sub = function (i, focus) { var it = items[i]; if (!ok(i) || !it.items) return false; var m2 = menu(it.items, { el: el.querySelector('[data-i="' + i + '"]'), side: "right" }, level + 1); if (focus) m2.first(); return true; };
+    function redraw() {
+      var tmp = document.createElement("div"), olds = el.children;
+      tmp.innerHTML = rows();
+      if (tmp.children.length !== olds.length) el.innerHTML = tmp.innerHTML;
+      else for (var k = tmp.children.length - 1; k >= 0; k--) { var nw = tmp.children[k], od = olds[k]; od.classList.remove("on"); if (od.outerHTML !== nw.outerHTML) el.replaceChild(nw, od); }
+    }
+    if (at?.dynamicLabels) M.refresh = () => {
+      if (!el.isConnected) return;
+      items = src();
+      redraw();
+      hi(sel, true);
+      el.style.left = Math.max(4, Math.min(x, innerWidth - el.offsetWidth - 4)) + "px";
+    };
     var choose = function (i) {
       if (!ok(i)) return;
       var it = items[i];
@@ -6926,10 +7211,7 @@ else:
         if (src) items = src(); else if (it.radio) items.forEach(function (x) { if (x.radio) x.checked = x === it; }); else it.checked = !it.checked;
         closeMenus(level + 1);
         // 菜单不关、原地更新：只换变了的那几行（整个重画会闪一下）
-        var tmp = document.createElement("div"), olds = el.children;
-        tmp.innerHTML = rows();
-        if (tmp.children.length !== olds.length) el.innerHTML = tmp.innerHTML;
-        else for (var k = tmp.children.length - 1; k >= 0; k--) { var nw = tmp.children[k], od = olds[k]; od.classList.remove("on"); if (od.outerHTML !== nw.outerHTML) el.replaceChild(nw, od); }
+        redraw();
         hi(i, true);
         return;
       }
@@ -7040,8 +7322,10 @@ else:
       { label: "设置…", icon: MIx.gear, keys: "⌘,", run: function () { settings(tw, sectionFor(tw)); } }, // 手机上标题栏收起来了：设置、账号也从这里进
       { label: "账号…", icon: MIx.account || MIx.user, run: function () { settings(tw, "account"); } },
       { sep: true },
-      { label: "新建标签页", icon: ICO.plus, keys: "⌘T", run: function () { (tw.ws.newTabUser || tw.ws.newTab)(); } },
-      { sep: true },
+      ...(titleNewTabAvailable ? [
+        { label: "新建标签页", icon: ICO.plus, keys: "⌘T", run: function () { (tw.ws.newTabUser || tw.ws.newTab)(); } },
+        { sep: true },
+      ] : []),
       { label: "主侧栏", icon: LAY_ICONS.left(true), keys: "⌘B", checked: sideOn, run: function () { if (tw.side) tw.side.toggle(); layBar(tw); } },
       noPanel() ? { label: "状态栏", icon: LAY_ICONS.status(true), keys: "⌘J", checked: !!getv("statusBar"), run: function () { toggleStatus(); layBar(tw); } } : { label: "面板", icon: LAY_ICONS.panel(true), keys: "⌘J", checked: !!L.panel, run: function () { togglePanel(tw); layBar(tw); } },
       { label: "辅助侧栏", icon: LAY_ICONS.right(true), keys: "⌥⌘I", checked: !!L.side, run: function () { toggleSide(tw); layBar(tw); } },
@@ -7232,8 +7516,16 @@ else:
     if (!src || m.followKey === src.key) return;
     if (m.stopFollowing) m.stopFollowing();
     m.followKey = src.key;
+    m.seekUntil = 0;
+    m.lines = null;
+    var previousTop = src.rich ? src.key.scrollTop : 0;
     var raf = 0;
     var unsubscribe = src.onScroll(function () {
+      if (src.rich) {
+        const top = src.key.scrollTop, now = performance.now();
+        if (Math.abs(top - previousTop) >= src.key.clientHeight / 2 || now < m.seekUntil) m.seekUntil = now + 120;
+        previousTop = top;
+      }
       if (raf) return;
       raf = requestAnimationFrame(function () { raf = 0; if (m.isConnected && m.followKey === src.key) paintMini(P, m, false); });
     });
@@ -7256,7 +7548,7 @@ else:
     var fb = prog && prog.page === "file" ? P.el.querySelector(".st-fbody") : null, cm = fb && fb.ed && fb.ed.api && fb.ed.api.view;
     if (cm && fb.ed.api.lineRuns) {
       var api = fb.ed.api, scd = cm.scrollDOM, span3 = function () { return Math.max(1, scd.scrollHeight - scd.clientHeight); };
-      return { key: scd, el: fb, rich: function () { return api.lineRuns(20000); },
+      return { key: scd, el: fb, rich: function () { return api.lineRuns(); },
         lines: function () { return api.text().split("\n"); },
         view: function () { return [scd.scrollTop / Math.max(1, scd.scrollHeight), scd.clientHeight / Math.max(1, scd.scrollHeight)]; },
         frac: function () { return Math.min(1, scd.scrollTop / span3()); },
@@ -7293,7 +7585,7 @@ else:
     }
     // 内容：照屏幕上真实的样子一格格画（每格就是它在屏幕上的颜色、有底色的行先铺底色；guimap.js 的 richRows）——以前按每行开头的字猜颜色，
     // 「- 列表」「2026-…」都当成 diff 的删除行画成红的；读不到的（别的页面）才照旧按字画
-    if (full || !m.lines) {
+    if (!m.lines || (full && !(src.rich && performance.now() < m.seekUntil))) {
       // 文件：内容没变（同一个编辑器、同样多的字、语法树没长）就不重算整篇的颜色（700ms 一次的那一下不能每次都走一遍几千行）
       var sig = src.rich ? src.key && (fbSig(P)) : src.ver ? src.ver() : "";
       if (sig && m.richSig === sig && m.lines) { /* 照旧 */ }
@@ -7331,7 +7623,6 @@ else:
   command("view.left", { title: "切换主侧栏", keys: "⌘B", run: function (tw) { if (tw.side) tw.side.toggle(); } });
   command("view.agents", { title: "显示 Agent", keys: "⇧⌘E", run: function (tw) { showView(tw, "agents"); } });
   command("view.search", { title: "在对话中搜索", keys: "⇧⌘F", run: function (tw) { showView(tw, "search"); } });
-  command("view.extensions", { title: "显示扩展", keys: "⇧⌘X", run: function (tw) { showView(tw, "extensions"); } });
   command("view.layout", { title: "自定义布局…", run: function (tw) { layoutPick(tw); } });
   command("view.overview", { title: "标签页概览", keys: "⇧⌘\\", run: function (tw) { if (window.TSU_OVERVIEW) TSU_OVERVIEW.toggle(tw, true); } });
   command("view.appExpose", { title: "App Exposé（仅显示同类标签页）", keys: "⌥⌘\\", run: function (tw) { if (window.TSU_OVERVIEW) TSU_OVERVIEW.appExpose(tw); } });
@@ -7401,6 +7692,8 @@ else:
 
   applySettings();
   window.STUDIO = {
+    loadedRelease: loadedRelease,
+    goalElapsed: goalElapsed,
     settingsModalOpen: settingsModalOpen,
     layItems: function (tw) { return layItems(tw); }, layConcise: function () { return layConcise(); }, layMenu: function (tw, el) { layMenu(tw, el); }, // 手机上标签栏的那一个按钮：设置、账号、布局（标题栏收起来了）
     islandSync: function () { islandSync(); },
@@ -7414,6 +7707,7 @@ else:
     agentPaneFor: agentPaneFor, // agent 这一级跟着哪个标签页（编辑区当前的不是 agent 时，是最近用的那个）
     todoShown: todoShown, toggleTodo: toggleTodo, toggleTodoDone: toggleTodoDone, tasksOf: tasksOf, todoHead: todoHead, todoRowsHtml: todoRowsHtml, agentMenuItems: agentMenuItems,
     inline: inlineOn, place: place, render: render, renderSoon: renderSoon, statusSoon: statusSoon, types: TYPES, composerAway: composerAway, focusSide: focusSide,
+    primarySidebarChanged: function (tw) { syncAct(tw); layBar(tw); },
     toggle: toggleSide, isOpen: function () { return !!L.side; },
     // 这一页的目标（/goal）现在看得见吗：右侧栏开着（VS Code 风格）、或者在卡片 / 抽屉里（另两种风格）——看不见时 live.js 把它画在输入框上面
     goalShown: function (P) { var h = familyHost(); if (h !== "side") return true; var tw = P && (P.win || (P.side && P.side.win)); return !!(tw ? sideVis(tw) : L.side) && L.sideLevel !== "global"; }, togglePanel: panelOrStatus, panelOpen: function () { return !noPanel() && !!L.panel; }, panelView: panelView, toggleStatus: toggleStatus, newTerm: newTerm,
@@ -7424,7 +7718,7 @@ else:
       if (!side || !window.TSU_CODEX) return;
       return side.viewCX(id, { title: label || id, ...TSU_CODEX.get(id), subagent: true }, source);
     },
-    revealFile, revealLabel, openFile: openFile, fileRenamed: fileRenamed, openPaths: openPaths, fileLinks: fileLinks, fromOSC: fromOSC, fgChanged: fgChanged, osc: osc,
+    openWithItems, revealFile, revealLabel, openFile: openFile, fileRenamed: fileRenamed, openPaths: openPaths, fileLinks: fileLinks, fromOSC: fromOSC, fgChanged: fgChanged, osc: osc,
     askUnsaved: askUnsaved, // 关标签页 / 窗格 / 窗口之前：里面有改了没存的文件就问保存 / 不保存 / 取消（live.js 的 askClose 先走这里）
     renderPanelAll: function () { allWins().forEach(function (w) { try { renderPanel(w); } catch (e) { /* 下一次再画 */ } }); },
     page: page, pages: PAGES, openPage: openPage, openBrowser: openBrowser, addSettings: addSettings, layoutPick: function (tw) { layoutPick(tw); }, menuOpen: function () { return menus.length > 0; }, firstRun: function () { firstRun(true); }, moveActivity: function (to) { moveActivity(to); }, settings: function (tw, sec) { settings(tw, sec || (tw ? sectionFor(tw) : "")); }, sectionFor: sectionFor,
@@ -7433,11 +7727,11 @@ else:
     systemLoad: function () { return LOAD.v; },
     command: command, palette: palette, quickPick: quickPick, menu: menu, pickFiles: pickFiles, ask: ask, pickMac: function (tw) { pickMac(tw); }, openMac: openMac, revealFamily: revealFamily, familyChanged: function () { familyChanged(); }, showPage: showPage, floatPage: floatPage, pickScheme: pickScheme, pickHighlight: pickHighlight, hlHtml: hlHtml, get: getv, setv: setv, settingsReady: function () { return setReady; }, xtermTheme: function (sc, where) { return xtermTheme(sc, where); }, scheme: function () { return schemeOf(); },
     keycaps: function (k) { return keycaps(k); },
-    updateReady: function () { return updateReady; }, checkVersion: function () { checkVersion(true); },
+    applyOfferedUpdate, developmentUpdateLabel, updateReady: function () { return updateReady; }, checkVersion: function () { checkVersion(true); },
     embed: function (name, fn) { EMBEDS[name] = fn; }, // 设置页里一整块交给别的文件画（kind: "embed"）
     settings: function (tw, sec) { settings(tw, sec); }, // 打开设置的某一页（"connectors/claude-code"、"appearance:tabBar"） // 当主机的页面窗口常被挡住（不看的页面平时不查）：它自己按时来查
     about: function (tw) { tw = tw || allWins()[0]; if (tw) settings(tw, "about"); return !!tw; }, // App 菜单「关于 Vibing Studio」（新版原生先问这个）
     needsList: needsList, // 有新版本了（页面的脚本在服务器上变了）：重新载入就用上
-    crumbs: crumbs, paneCrumbs: paneCrumbs, mini: mini, miniModes: MINI_MODES, uiModes: UI_MODES, get osModes() { return osModesNow(); }, applySettings: function () { applySettings(); }, previewSet: previewSet, previewOf: function (k) { return SETP[k]; }, layoutPick: layoutPick, _activityHtml: function () { return activityHtml(); }, menuIcons: function () { return MI; }, toast: function (msg) { toast(msg); }, showView: showView, addView: addView, viewDef: function (id) { return VIEWS[id] || null; }, toolbarMenu: toolbarMenu, tbHidden: tbHidden, icons: ICO, preview: preview, referencedImageUrl: referencedImageUrl, isImagePath: isImagePath,
+    crumbs: crumbs, paneCrumbs: paneCrumbs, mini: mini, miniModes: MINI_MODES, uiModes: UI_MODES, get osModes() { return osModesNow(); }, applySettings: function () { applySettings(); }, previewSet: previewSet, previewOf: function (k) { return SETP[k]; }, layoutPick: layoutPick, _activityHtml: function () { return activityHtml(); }, menuIcons: function () { return MI; }, toast: function (msg) { toast(msg); }, showView: showView, addView: addView, viewDef: function (id) { return VIEWS[id] || null; }, toolbarMenu: toolbarMenu, tbHidden: tbHidden, icons: ICO, preview: preview, referencedImageUrl: referencedImageUrl, replyImageHref, isImagePath: isImagePath,
   };
 })();

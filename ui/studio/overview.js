@@ -205,6 +205,7 @@
     if (tab === hoverTab) return;
     dismissTabPreview();
     if (event.buttons || event.pointerType === "touch" || !tab?._p || cur) return;
+    if (tab._p.program?.page === "web" && (!tab._p.program.arg || tab._p.program.arg === "about:blank")) return;
     hoverTab = tab;
     const P = tab._p, pane = P.el, group = pane.parentElement;
     const rect = tab.getBoundingClientRect();
@@ -212,20 +213,21 @@
     if (!group || !width || !height) return;
     const area = group.getBoundingClientRect();
     const available = Math.min(innerWidth - 8, Math.max(320, Math.min(560, innerWidth * 0.4)));
-    const scale = Math.min(1, available / width, Math.min(340, innerHeight * 0.42) / height) * Math.SQRT1_2;
+    const baseScale = Math.min(1, available / width, Math.min(340, innerHeight * 0.42) / height) * Math.SQRT1_2;
 
-    const left = Math.max(4, Math.min(rect.left, innerWidth - width * scale - 4));
-    let top = rect.bottom <= area.top + 2 ? area.top + 4 :
-      Math.max(area.top, Math.min(rect.bottom + 4, area.bottom - height * scale - 4));
     if (P.tabPinned) {
       hoverName = document.createElement("div");
       hoverName.className = "tov-hover-name";
       hoverName.textContent = titleOf(P);
-      hoverName.style.width = width * scale + "px";
       hoverName.style.visibility = "hidden";
       document.body.append(hoverName);
-      top = Math.max(4, Math.min(top, innerHeight - height * scale - hoverName.offsetHeight - 6));
     }
+    const above = rect.top >= area.bottom - 2;
+    const captionHeight = hoverName?.offsetHeight || 0;
+    const space = (above ? rect.top : innerHeight - rect.bottom) - captionHeight;
+    const scale = Math.min(baseScale, Math.max(0, space) / height);
+    const left = Math.max(0, Math.min(rect.left, innerWidth - width * scale));
+    const top = above ? rect.top - height * scale - captionHeight : rect.bottom;
     function attachCaption(preview) {
       if (!hoverName) return;
       preview.classList.add("tov-captioned");
@@ -409,7 +411,7 @@
       try {
         if (P.drawn && P.reshow && !P.dirty) P.reshow();
         else if (P.renderNow) P.renderNow(); // 页面（历史记录、设置、访达……）：这次还没画过的先画一遍（不然复制出来是黑的一块），画页面不贵
-        else if (P.fit) { P.fit(); if (P.screen) P.screen.scrollTop = P.screen.scrollHeight; }
+        else if (P.fit) { P.fit(); P.stick?.(); }
         else P.renderNow();
       } catch (e) { /* 画不出来：用原来的 */ }
       return true;

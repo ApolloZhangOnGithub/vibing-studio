@@ -16,9 +16,8 @@
 .xv-sbtn svg { width: 15px; height: 15px; }
 .xv-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; outline: 0; padding-bottom: 14px; font: 13px/1.4 var(--xv-font); color: var(--st-fg); scrollbar-width: thin; }
 /* 一组：标题（折叠的箭头、名字、右边个数） */
-.xv-sech { display: flex; align-items: center; gap: 3px; height: 26px; padding: 0 var(--ts-rgap, 8px) 0 6px; font-size: 12px; font-weight: 700; color: var(--st-hi); cursor: pointer; }
+.xv-sech { width: 100%; border: 0; background: none; font-family: inherit; display: flex; align-items: center; gap: 3px; height: 26px; padding: 0 var(--ts-rgap, 8px) 0 6px; font-size: 12px; font-weight: 700; color: var(--st-hi); cursor: pointer; }
 .xv-sech:hover { color: var(--st-hi); }
-.xv-sech.xv-fixed { padding-left: 24px; cursor: default; } /* 不折叠的组（「默认」）：字和能折叠的那几组对齐 */
 .xv-sech svg { flex: none; width: 15px; height: 15px; color: var(--st-dim); }
 .xv-sect { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .xv-fill { flex: 1; min-width: 4px; }

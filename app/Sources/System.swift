@@ -12,9 +12,18 @@ import UniformTypeIdentifiers
 
 @MainActor
 enum SystemInfo {
-  static let commands = ["fs.thumb", "system.status", "system.load", "fs.apps", "fs.openWith", "fs.trash", "fs.tags", "fs.share", "fs.chooseApp", "fs.chooseFolder", "fs.chooseFiles"]
+  static let commands = ["fs.thumb", "system.status", "system.load", "fs.apps", "fs.reveal", "fs.openWith", "fs.trash", "fs.tags", "fs.share", "fs.chooseApp", "fs.chooseFolder", "fs.chooseFiles"]
   private static var thumbs: [String: String] = [:] // path|size|mtime → data URL
   private static var sharing: NSSharingServicePicker?
+
+  private static func openTarget(_ args: [String: Any]) throws -> URL {
+    if let path = args["path"] as? String, !path.isEmpty {
+      return URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
+    }
+    if let text = args["url"] as? String, let url = URL(string: text),
+       ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host != nil { return url }
+    throw BridgeError.args("Expected a file path or web URL")
+  }
 
   static func run(_ cmd: String, _ a: [String: Any]) async throws -> Any? {
     switch cmd {
@@ -61,10 +70,30 @@ enum SystemInfo {
       return out
     case "system.load":
       return SystemLoad.sample()
+    case "fs.reveal":
+      guard let path = a["path"] as? String, !path.isEmpty else { throw BridgeError.args("Expected a file path") }
+      let file = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
+      guard FileManager.default.fileExists(atPath: file.path) else { throw BridgeError.failed("File not found") }
+      if AXIsProcessTrusted(), let script = Bundle.main.url(forResource: "reveal-in-tab", withExtension: "applescript") {
+        let usedTab: Bool = await withCheckedContinuation { continuation in
+          let task = Process(), pipe = Pipe()
+          task.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+          task.arguments = [script.path, file.path]
+          task.standardOutput = pipe
+          task.standardError = FileHandle.nullDevice
+          task.terminationHandler = { proc in
+            let output = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            continuation.resume(returning: proc.terminationStatus == 0 && output.trimmingCharacters(in: .whitespacesAndNewlines) == "selected")
+          }
+          do { try task.run() } catch { continuation.resume(returning: false) }
+        }
+        if usedTab { return ["tab": true] }
+      }
+      NSWorkspace.shared.activateFileViewerSelecting([file])
+      return ["tab": false]
     case "fs.apps":
       // 能打开这个文件的 App（「打开方式」）：默认的在前；[{ name, path, default }]
-      guard let p = a["path"] as? String else { throw BridgeError.args("fs.apps { path }") }
-      let url = URL(fileURLWithPath: (p as NSString).expandingTildeInPath)
+      let url = try openTarget(a)
       let def = NSWorkspace.shared.urlForApplication(toOpen: url)
       var seen = Set<String>(), out: [[String: Any]] = []
       for app in ([def].compactMap { $0 } + NSWorkspace.shared.urlsForApplications(toOpen: url)) where !seen.contains(app.path) {
@@ -76,11 +105,10 @@ enum SystemInfo {
       return out
     case "fs.openWith":
       // 用某个 App 打开（没给就用默认的）
-      guard let p = a["path"] as? String else { throw BridgeError.args("fs.openWith { path, app? }") }
-      let url = URL(fileURLWithPath: (p as NSString).expandingTildeInPath)
+      let url = try openTarget(a)
       if let app = a["app"] as? String, !app.isEmpty {
         _ = try await NSWorkspace.shared.open([url], withApplicationAt: URL(fileURLWithPath: app), configuration: NSWorkspace.OpenConfiguration())
-      } else { NSWorkspace.shared.open(url) }
+      } else if !NSWorkspace.shared.open(url) { throw BridgeError.failed("Could not open the file with its default application") }
       return nil
     case "fs.trash":
       // 移到废纸篓（能从废纸篓放回去，不是删掉）

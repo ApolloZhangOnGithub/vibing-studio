@@ -1647,13 +1647,7 @@
           }
         }
         if (!dirLike && it.kind !== "app") {
-          var apps = info.apps || [], def = apps.filter(function (x) { return x.default; })[0], rest = apps.filter(function (x) { return !x.default; }), sub = [];
-          var appName = function (x) { return String(x.name || "").replace(/\.app$/i, ""); }; // 同访达：不带 .app
-          if (def) sub.push({ label: appName(def) + tr("（默认）", " (default)"), file: def.path, run: function () { openWith(it, def.path); } });
-          if (rest.length) { if (sub.length) sub.push({ sep: true }); rest.forEach(function (x) { sub.push({ label: appName(x), file: x.path, run: function () { openWith(it, x.path); } }); }); }
-          if (!apps.length) sub.push({ label: tr("默认应用", "Default App"), sym: "macwindow", run: function () { openWith(it, ""); } });
-          sub.push({ sep: true });
-          sub.push({ label: tr("其他…", "Other…"), run: function () { chooseApp(it); } });
+          const sub = S.openWithItems(info.apps || [], app => openWith(it, app), () => chooseApp(it));
           L0.push({ label: tr("打开方式", "Open With"), icon: MI.window, sym: "macwindow", items: sub });
         }
         if (it.kind === "app") L0.push(mi(tr("显示包内容", "Show Package Contents"), "", function () { goTo(argOf(it.path)); }, "collapse", "shippingbox"));

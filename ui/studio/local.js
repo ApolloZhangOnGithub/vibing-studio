@@ -201,7 +201,7 @@
     cachedHistory, cacheHistory,
     hostKey: function (key) { return N.remote ? key + ":" + N.mac : key; },
     studioHelper: async function (name) {
-      if (!["agy_sessions.py", "dsh_sessions.py", "dsh_send.py", "studio_session.py"].includes(name)) throw new Error("未知连接器组件");
+      if (!["agy_sessions.py", "dsh_sessions.py", "dsh_send.py", "studio_session.py", "conversation_search.py", "legacy_history.py"].includes(name)) throw new Error("未知连接器组件");
       var host = await ready;
       var dir = !N.remote && window.TSU_UI_LOCAL?.dir;
       if (!dir && !N.remote) {

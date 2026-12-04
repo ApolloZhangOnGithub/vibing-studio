@@ -31,6 +31,12 @@ html.light .divider { background: #cfcfcf; }
 .tpane { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; overflow: clip; } /* clip：输入法选字时那个很宽的透明输入框也不会把整格往左推（hidden 还能被「滚到光标那儿」推走） */
 /* 不在前面的面板：以前蒙一层黑（emoji 和颜色都被压暗、发黑），现在不蒙了——光标在哪个面板就是哪个 */
 .tpane.drop-on::before { content: ""; position: absolute; inset: 0; z-index: 8; pointer-events: none; border: 2px solid #0a84ff; background: rgba(10, 132, 255, 0.1); }
+.tpane[data-input-drop]::before {
+  content: attr(data-input-drop); position: absolute; inset: 0; z-index: 80;
+  display: grid; place-items: center; pointer-events: none;
+  background: rgba(255,255,255,.16); color: var(--st-fg, currentColor);
+  font: 600 16px -apple-system, system-ui, sans-serif;
+}
 .tpane.tl { background: #fff; }
 /* 响铃：面板闪一下（同「终端」的视觉响铃） */
 .tpane.bell::after { content: ""; position: absolute; inset: 0; z-index: 7; pointer-events: none; background: rgba(255, 255, 255, 0.14); animation: tpane-bell 0.4s ease-out forwards; }
@@ -73,7 +79,8 @@ html.termapp .tpane.agentfoot:not(.tl) .term, html.termapp .tpane.agentfoot:not(
 .tpane .term .fig { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
 .tpane .term .thumbs img { display: inline-block; margin: 2px 10px 2px 2px; border-radius: 6px; vertical-align: top; box-shadow: var(--st-imgring, 0 0 0 1px rgba(0, 0, 0, .9), 0 0 0 2px rgba(255, 255, 255, .5)); }
 /* 用户的话：灰底画在最底层（z-index -2），选区（-1）在它之上、文字之下 */
-.tpane .term .ask { position: relative; margin: 0 -10px; padding: 0 10px; color: #fff; } /* 你说的话：同 Claude Code——字纯白（正文是 199 灰），底 55 灰 */
+.tpane .term :is(.ask, .cx-inline-question) { margin-inline: -10px; padding-inline: 10px; }
+.tpane .term .ask { position: relative; color: #fff; } /* 你说的话：同 Claude Code——字纯白（正文是 199 灰），底 55 灰 */
 .tpane.tl .term .ask { color: #000; }
 .tpane .term .ask.q, .tpane.tl .term .ask.q { color: inherit; } /* 还没发出去、排着的：正文的颜色，不高亮（只有发出去的那几句是白的） */
 .tpane .term .ask::before { content: ""; position: absolute; inset: 0; z-index: -2; background: #373737; }
@@ -279,9 +286,12 @@ html.light .about-card { background: rgba(246, 246, 246, 0.97); color: #1d1d1f; 
 @keyframes tdot-blink { 50% { opacity: 0; } }
 .tpane .tdot { display: inline-block; width: calc(var(--ttu-cell, 1ch) * 0.94); height: calc(var(--ttu-cell, 1ch) * 0.94); margin-left: calc(var(--ttu-cell, 1ch) * 0.03); border-radius: 50%; background: currentColor; vertical-align: 0.03em; }
 
-/* 拖标签页：跟着指针的是标签页本身（半透明），原位淡下去 */
-.drag-ghost.tab-ghost { padding: 0; border-radius: 6px; background: transparent !important; box-shadow: 0 6px 18px rgba(0, 0, 0, .35); opacity: .88; overflow: hidden; display: flex; }
-.drag-ghost.tab-ghost > .tab { opacity: 1; flex: 1 1 auto; min-width: 0; margin: 0 !important; background: var(--st-bg2, #1e1e1e) !important; }
+/* Keep the original tab layout while the preview floats above its strip. */
+.termwin .tabs > .tab.drag-tab-preview {
+  position: fixed !important; inset: 0 auto auto 0 !important; margin: 0 !important;
+  min-width: 0 !important; max-width: none !important; box-sizing: border-box;
+  pointer-events: none; z-index: 61; flex: none; overflow: hidden;
+}
 .tab.st-dragsrc { opacity: .35; }
 /* 侧栏树里 Claude Code 会话前面的标志（Claude 自己的，TSU_LOGOS.claude）：等宽的树里占一格；比例字的树里在图标那一格。在答的一明一暗 */
 .ts-ccl { display: inline-block; width: 1ch; height: 1em; vertical-align: -0.14em; font-style: normal; line-height: 0; }
@@ -298,6 +308,7 @@ html.st-reduced .ts-ccl.busy { animation: none; }
 .tpane .term .cc-forki svg { width: .95em; height: .95em; vertical-align: -.14em; }
 /* 看不到的那几问不排版、不画（content-visibility）：几千块的大会话，拆分、挪标签页、合并、换宽度时只排看得见的那一段；
    滚到哪儿哪儿再排（记住排过的高度，滚动条不乱跳）。在跑的那一行、输入框上面那块（.status）照常 */
+.tpane .term .out > .blk:not(.status):empty { display: none; }
 .tpane .term .out > .blk:not(.status) { contain-intrinsic-block-size: auto var(--cv-height, 600px); }
 .tpane .term .out > .blk.cvfar:nth-last-child(n+6):not(.status) { content-visibility: hidden; } /* 离得很远（前后三屏以外）才不画；近处的照常，滚动时不会露出排了一半的行 */
 /* 派蒙的头像（Paimon 的 agent、Paimon 连接器，TSU_LOGOS.paimon）：圆的，跟着旁边的字 / 图标一样大；深浅色底上都清楚（一圈极淡的边） */
@@ -326,6 +337,7 @@ html.st-reduced .ts-pml.s-work { animation: none; }
 /* 「ctrl+x ctrl+s to send now」：send now 能点（iPad 上没有这组键）——同链接，虚线下划线、指上去亮一点 */
 .tpane .vs-sendnow, .tpane .vs-retry, .tpane .vs-unsent-edit, .tpane .vs-unsent-cancel, .tpane .vs-unsent-jump, .tpane .vs-unsent-undo, .tpane .vs-qedit, .tpane .vs-bgnow { cursor: pointer; text-decoration: underline dashed; text-underline-offset: 0.2em; color: inherit; }
 .tpane .vs-sendnow:hover, .tpane .vs-retry:hover, .tpane .vs-unsent-edit:hover, .tpane .vs-unsent-cancel:hover, .tpane .vs-unsent-jump:hover, .tpane .vs-unsent-undo:hover, .tpane .vs-qedit:hover, .tpane .vs-bgnow:hover { filter: brightness(1.5); }
+.tpane .vs-unsent :is(.vs-retry,.vs-unsent-edit,.vs-unsent-cancel) { display:inline-block; text-decoration:none; border-bottom:1px dashed currentColor; line-height:1; }
 .tpane .vs-sendnow-row > span, .tpane .vs-unsent > span { display: inline; }
 /* 搜索里点的那一处：浅黄的底亮一下，3 秒后淡掉 */
 .tpane .screen .st-found { background: rgba(255, 210, 60, 0.38); border-radius: 2px; transition: opacity 0.6s; }
@@ -365,7 +377,7 @@ html.st-reduced .ts-pml.s-work { animation: none; }
   text-decoration: none;
 }
 
-.tpane .ask.cx-prompt { padding-block: 1lh; }
+.tpane .ask.cx-prompt, .tpane .term .cx-inline-question { padding-block: 1lh; }
 
 .tpane .draft-imgref { pointer-events: auto; cursor: pointer; }
 
@@ -402,20 +414,27 @@ html.st-reduced .ts-pml.s-work { animation: none; }
 :is(.tab,.ts-it) .tab-reconnect-dot { background: #df4545; }
 .gv-spin.gv-reconnect { color: #df4545; }
 :is(.tab,.ts-it) .tmux-idle-dot { background: var(--st-fg, currentColor); opacity: .7; }
+html.light, .ttu-light, .tpane.tl { --vs-visited-link: #743fa3; }
+.ts-it .tab-finished-dot.ts-inactive-dot { background: #747474; }
+.tab .tab-notes-dot, :is(.tab,.ts-it) .tab-fresh-dot { background: #c7c7c7; }
 :is(.tab,.ts-it) .tab-idle-dot { background: #39a65b; }
 
 .st-tacts button[data-t="text-filter"] svg { width: 15px; flex: none; }
 
 .tpane .dense-latest { display: block; }
-.tpane .dense-latest:not(.open) { max-height: 5lh; overflow: hidden; }
-.tpane .dense-latest.running-tail:not(.open) { height: 5lh; }
+.tpane .dense-latest:not(.open) { height: 5lh; overflow: hidden; }
+.tpane .pending-tail { display: block; }
+.tpane .out > .blk:has(+ .status > .pending-tail) .dense-latest:last-child:not(.open) {
+  height: auto;
+  min-height: max(0px, calc(5lh - var(--pending-tail-height, 0px)));
+  max-height: 5lh;
+}
 .dense-latest-gui:not(.expanded) { max-height: 5lh; overflow: hidden; }
 
 /* Keep transcript rows at their natural height as history grows. */
 .screen.transcript-at-end, .gv-scroll.transcript-at-end { display: flex; flex-direction: column; }
 .screen.transcript-at-end > *, .gv-scroll.transcript-at-end > * { flex-shrink: 0; }
 .gv-scroll.transcript-at-end > .gv-col { width: 100%; }
-
 .cx-footer-choice { pointer-events: auto; appearance: none; font: inherit; color: inherit; padding: 0; border: 0; background: transparent; cursor: pointer; }
 .tpane .footer-pointer-over, .tpane:has(> .agy-quota-popup:popover-open) .cx-footer-choice[data-quota], .cx-footer-choice:hover { text-decoration: underline; }
 
@@ -486,3 +505,27 @@ html.native-app:not(.linux-app) .tpane.chat-layer .term * {
 .ask:has(> .cx-delivery-time) { position: relative; }
 .cx-delivery-time { position: absolute; right: 1ch; bottom: 0; color: var(--st-dim); font: inherit; }
 .ts-list .ts-ccl.busy { animation: none !important; }
+
+/* Keep the two reserved Markdown cells and the file tab icon’s theme colour. */
+.st-link-icon { display: inline-block; position: relative; width: calc(2 * var(--ttu-cell, 1ch)); height: 1em; vertical-align: middle; }
+.st-link-icon > :is(svg, .st-fi) { position: absolute; inset: 0 auto 0 0; }
+.st-link-icon.st-link-image > .st-ico.st-fi { color: var(--st-blue); }
+.st-link-label { text-decoration: none; }
+/* Plain links paint their underline on the anchor. With an icon, only the label paints it. */
+:is(.tpane .term, .tpane .foot, .st-doc) a:has(> .st-link-label) { background-image: none !important; }
+:is(.tpane .term, .tpane .foot, .st-doc) a > .st-link-label {
+  background: repeating-linear-gradient(to right, currentColor 0 4px, transparent 4px 7px) left bottom / 100% 1px no-repeat;
+  -webkit-box-decoration-break: clone; box-decoration-break: clone;
+}
+:is(.gv-md, .gv-res) a:has(> .st-link-label):hover { text-decoration: none; }
+:is(.gv-md, .gv-res) a:hover > .st-link-label { text-decoration: underline; }
+.st-link-icon > svg, .st-link-icon > .st-ico.st-fi { width: min(1em, 1.65ch); height: min(1em, 1.65ch); margin-block: auto; }
+.st-link-icon > .st-ico.st-fi.st-seti > svg, .st-link-icon > .st-ico.st-fi > svg { width: 100%; height: 100%; margin: 0; overflow: hidden; }
+.gv-md .st-link-icon { margin-inline-end: .25em; }
+a.context-link { background: var(--st-sel, rgba(92,151,238,.32)); }
+
+/* Use the five-row terminal thumbnail size used for sent attachments. */
+.tpane .term studio-attachment-thumb.thumbs:has(img) { height: 6lh; }
+.tpane .term studio-attachment-thumb.thumbs img { height: 5lh; max-width: 100%; object-fit: contain; }
+
+.vs-ignore-error { font: inherit; color: inherit; opacity: .75; background: none; border: 0; padding: 0 .3em; cursor: pointer; text-decoration: underline; }

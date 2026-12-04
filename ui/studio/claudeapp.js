@@ -215,10 +215,11 @@
     if (d && !isNaN(d)) { var t0 = today0(), hm = ("0" + d.getHours()).slice(-2) + ":" + ("0" + d.getMinutes()).slice(-2); when = d.getTime() >= t0 ? tr("今天 ", "Today ") + hm : (d.getMonth() + 1) + "/" + d.getDate() + " " + hm; }
     var sub = [when, UPD.id ? UPD.id.slice(0, 7) : ""].filter(Boolean).join(" · ") || tr("重新载入就用上", "Reload to update");
     return '<div class="ca-upd" data-upd="go" role="button" title="' + esc(tr("重新载入，用上新版本", "Reload to use the new version")) + '"><span class="ca-upd-art">' + UPD_ART + "</span>" +
-      '<span class="ca-upd-tx"><b>' + esc(tr("有新版本", "Update available")) + '</b><span class="ca-upd-sub"><span>' + esc(sub) + "</span>" + (window.TSU_CHANGELOG ? '<span class="ca-upd-dot">·</span><a class="ca-upd-log" data-upd="log">' + esc(tr("更新内容", "What's new")) + "</a>" : "") + "</span></span>" +
+      '<span class="ca-upd-tx"><b>' + esc(S.developmentUpdateLabel() || tr("有新版本", "Update available")) + '</b><span class="ca-upd-sub"><span>' + esc(sub) + "</span>" + (window.TSU_CHANGELOG ? '<span class="ca-upd-dot">·</span><a class="ca-upd-log" data-upd="log">' + esc(tr("更新内容", "What's new")) + "</a>" : "") + "</span></span>" +
       '<button class="ca-upd-x" data-upd="x" title="' + esc(tr("这个版本先不提醒", "Dismiss for this version")) + '">' + IC.close + "</button></div>";
   }
   document.addEventListener("st-update-ready", function () { refresh(null); });
+  document.addEventListener("st-update-label", function () { UPD.asked = false; refresh(null); });
   function paintTop(w) {
     var p = w.ws && w.ws.active, pr = p && p.program, inFinder = !!(pr && pr.page === "explorer" && pr.arg === "agents");
     // 「更多」：收着是 ⌄ 更多，展开了是 ⌃ 收起（箭头转过去、下面那一段滑出来；元素不重建，动画才看得见）
@@ -777,7 +778,7 @@
     // 标签页
     var th = WEB.tabs.map(function (x) {
       var nm = tabName(x);
-      return '<div class="ca-tab' + (x.id === t.id ? " on" : "") + '" data-t="' + esc(x.id) + '" role="tab" title="' + esc(x.url && !/^data:/i.test(x.url) ? nm + "\n" + x.url : nm) + '">' + (x.url ? favHtml(x.url, x.loading) : "") +
+      return '<div class="ca-tab' + (x.id === t.id ? " on" : "") + '" data-t="' + esc(x.id) + '" role="tab"' + (x.url && x.url !== "about:blank" ? ' title="' + esc(/^data:/i.test(x.url) ? nm : nm + "\n" + x.url) + '"' : "") + '>' + (x.url ? favHtml(x.url, x.loading) : "") +
         '<span class="ca-tabt">' + esc(nm) + '</span><button class="ca-tabx" data-w="tabx" title="' + esc(tr("关闭标签页", "Close tab")) + '">' + IC.close + "</button></div>";
     }).join("");
     var strip = web.querySelector(".ca-tabs");
@@ -1160,7 +1161,7 @@
         e.stopPropagation();
         if (up.dataset.upd === "x") { keep("st-claude-upd-x", UPD.id || "any"); return refresh(w, true); }
         if (up.dataset.upd === "log") { if (window.TSU_CHANGELOG) TSU_CHANGELOG.open(w); return; }
-        return location.reload();
+        return S.applyOfferedUpdate();
       }
       // 分段：标题上的 +（在这个连接器上开新会话）、点标题收起 / 展开、「还有 N 个」/「收起」
       var arL = e.target.closest("[data-arch]");

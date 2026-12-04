@@ -58,6 +58,8 @@ if [ "$MODE" = terminal ]; then
   if [ "${RELEASE:-}" != 1 ] && [ "$(dirname "$DEST_APP")/ui" -ef "$UIDIR" ]; then
     plutil -insert VibingSiblingUI -bool YES "$APP/Contents/Info.plist"
   fi
+  DEV_NUMBER=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("devBuild", ""))' "$UIDIR/version.json")
+  if [ -n "$DEV_NUMBER" ]; then plutil -insert VibingDevBuild -integer "$DEV_NUMBER" "$APP/Contents/Info.plist"; fi
   mkdir -p "$APP/Contents/Resources/web"
   rsync -a --exclude '.DS_Store' --exclude 'downloads' --exclude '__pycache__' --exclude '*.py[co]' "$UIDIR/" "$APP/Contents/Resources/web/"
   mkdir -p "$APP/Contents/Resources/bin"
@@ -86,7 +88,7 @@ if [ "$MODE" = terminal ]; then
   fi
 fi
 printf 'APPL????' > "$APP/Contents/PkgInfo"
-cp Resources/bridge.js "$APP/Contents/Resources/bridge.js"
+cp Resources/bridge.js Resources/reveal-in-tab.applescript "$APP/Contents/Resources/"
 
 # ---- 图标：make-icon.swift 画一套 iconset，iconutil 合成 .icns（改了脚本或图才重画）----
 # Paimon Terminal 的图标是 Icon/terminal-logo.png 那张派蒙：画自己带圆角方块的霓虹外框，按外框裁（ICON_SHAPE 是外框的形状，

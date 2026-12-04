@@ -5,7 +5,19 @@ import WebKit
 
 final class WebView: WKWebView {
   var onFiles: (([String], NSPoint) -> Void)? // 路径；落点（页面坐标：左上角为原点）
+  var onFileHover: ((NSPoint?) -> Void)?
   private var mine = false
+  private var lastHover: NSPoint?
+
+  private func pagePoint(_ info: NSDraggingInfo) -> NSPoint {
+    let p = convert(info.draggingLocation, from: nil)
+    return NSPoint(x: p.x, y: isFlipped ? p.y : bounds.height - p.y)
+  }
+  private func updateHover(_ point: NSPoint?) {
+    guard point != lastHover else { return }
+    lastHover = point
+    onFileHover?(point)
+  }
 
   private func files(_ info: NSDraggingInfo) -> [String]? {
     guard onFiles != nil, info.draggingSource == nil else { return nil } // 别的 App 拖来的才管
@@ -14,16 +26,20 @@ final class WebView: WKWebView {
   }
   override func draggingEntered(_ info: NSDraggingInfo) -> NSDragOperation {
     mine = files(info) != nil
-    return mine ? .copy : super.draggingEntered(info)
+    if mine { updateHover(pagePoint(info)); return .copy }
+    return super.draggingEntered(info)
   }
-  override func draggingUpdated(_ info: NSDraggingInfo) -> NSDragOperation { mine ? .copy : super.draggingUpdated(info) }
-  override func draggingExited(_ info: NSDraggingInfo?) { if mine { mine = false } else { super.draggingExited(info) } }
+  override func draggingUpdated(_ info: NSDraggingInfo) -> NSDragOperation {
+    if mine { updateHover(pagePoint(info)); return .copy }
+    return super.draggingUpdated(info)
+  }
+  override func draggingExited(_ info: NSDraggingInfo?) { if mine { mine = false; updateHover(nil) } else { super.draggingExited(info) } }
   override func prepareForDragOperation(_ info: NSDraggingInfo) -> Bool { mine || super.prepareForDragOperation(info) }
   override func performDragOperation(_ info: NSDraggingInfo) -> Bool {
     guard mine, let paths = files(info) else { return super.performDragOperation(info) }
-    let p = convert(info.draggingLocation, from: nil)
-    onFiles?(paths, NSPoint(x: p.x, y: isFlipped ? p.y : bounds.height - p.y))
+    updateHover(nil)
+    onFiles?(paths, pagePoint(info))
     return true
   }
-  override func concludeDragOperation(_ info: NSDraggingInfo?) { if mine { mine = false } else { super.concludeDragOperation(info) } }
+  override func concludeDragOperation(_ info: NSDraggingInfo?) { if mine { mine = false; updateHover(nil) } else { super.concludeDragOperation(info) } }
 }

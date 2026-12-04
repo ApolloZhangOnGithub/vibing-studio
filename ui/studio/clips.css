@@ -119,10 +119,29 @@ html.light .fv { --gv-box: color-mix(in srgb, var(--st-fg) 4%, var(--st-bg)); --
   .fv-list { border-right: 0; }
   .fv-dt { padding: 14px 16px 40px; }
 }
-/* 对话里被标记的那一问：左边一道细橙线（贴着那一问，不占整格；.blk 得是 relative，不然 ::before 会挂到整个 term 上、画成一道通天的大条） */
-.tpane .term .out > .blk.vs-flag { position: relative; }
-.tpane .term .out > .blk.vs-flag::before { content: ""; position: absolute; left: -10px; top: 3px; bottom: 3px; width: 2px; border-radius: 1px; background: rgba(255, 159, 10, 0.75); pointer-events: none; }
-.gv-turn.vs-flag { position: relative; }
-.gv-turn.vs-flag::before { content: ""; position: absolute; left: -12px; top: 4px; bottom: 4px; width: 2px; border-radius: 1px; background: rgba(255, 159, 10, 0.75); pointer-events: none; }
-
 .fv-device { max-width: 34%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; color: var(--st-dim); }
+
+.tpane .term .message-reply { display: block; }
+.tpane .context-message, .tpane .context-message > .gv-bubble {
+  background-color: color-mix(in srgb, var(--st-accent, #438bee) 24%, var(--st-bg, Canvas));
+}
+.tpane :is([data-peer-message], [data-favorite], [data-pending-flag], .message-flagged, .vs-flag, .cx-inline-question[aria-pressed="false"]) {
+  outline: 1px solid var(--message-outline);
+  outline-offset: -1px;
+}
+.tpane :where(.cx-inline-question[aria-pressed="false"]) { --message-outline: var(--st-red); }
+.tpane [data-peer-message] { --message-outline: #579aef; }
+.tpane [data-favorite] { --message-outline: #ed6392; }
+.tpane :is([data-pending-flag], .message-flagged, .vs-flag) { --message-outline: rgba(255, 159, 10, .75); }
+.tpane .cx-inline-question[aria-pressed="false"]:is([data-peer-message], [data-favorite], .message-flagged) {
+  position: relative;
+}
+.tpane .cx-inline-question[aria-pressed="false"]:is([data-peer-message], [data-favorite], .message-flagged)::after {
+  content: ""; position: absolute; inset: 3px; pointer-events: none;
+  outline: 1px solid var(--st-red); outline-offset: -1px;
+}
+/* Retain the secondary marks inside the primary outline when states overlap. */
+.tpane [data-favorite][data-peer-message],
+.tpane :is(.message-flagged,[data-pending-flag])[data-peer-message] { box-shadow: inset 0 0 0 2px #579aef; }
+.tpane :is(.message-flagged,[data-pending-flag])[data-favorite] { box-shadow: inset 0 0 0 2px #ed6392; }
+.tpane :is(.message-flagged,[data-pending-flag])[data-favorite][data-peer-message] { box-shadow: inset 0 0 0 2px #ed6392, inset 0 0 0 3px #579aef; }

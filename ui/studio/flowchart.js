@@ -5,13 +5,18 @@
   function publishZoomRect() {
     if (!window.nadosNative) return;
     const rect = (pinned ? panel : fileImage)?.getBoundingClientRect();
-    nadosNative.call("window.diagramZoomRect", rect ? {...rect.toJSON(), wheelZoom: !pinned && !!fileImage} : {}).catch(() => {});
+    nadosNative.call("window.diagramZoomRect", rect ? {...rect.toJSON(), wheelZoom: !pinned && !!fileImage, trackpadPan: !pinned && !!fileImage?.pan} : {}).catch(() => {});
   }
   window.TSU_FILE_ZOOM = (view, enabled) => {
     if (!enabled && fileImage !== view) return;
     fileImage = enabled ? view : null;
     if (!pinned) publishZoomRect();
   };
+  window.nadosNative?.on("image-pan", e => {
+    if (!pinned && fileImage?.isConnected && fileImage.contains(document.elementFromPoint(e.x, e.y))) {
+      fileImage.pan(e.dx, e.dy, e.began, e.momentum);
+    }
+  });
   window.nadosNative?.on("diagram-magnify", e => {
     if (nativeZoom) return nativeZoom(e);
     if (fileImage?.isConnected && fileImage.contains(document.elementFromPoint(e.x, e.y))) fileImage.magnify(e);

@@ -53,7 +53,7 @@ html.termapp.st-os-vscode :is(.xterm, .st-term, .td-det pre) { font-family: var(
 /* Align origin markers with the root heading's icon slot after its disclosure. */
 .ts-list.ts-dom .ts-origin-pin { left: 19px; width: 16px; height: 16px; align-items: center; justify-content: center; }
 .ts-list.ts-dom .ts-origin-pin :is(svg, img) { width: 15px; height: 15px; }
-.ts-list.ts-dom .ts-status-slot { margin-left: 0; }
+.ts-list.ts-dom .ts-status-slot { margin-left: 1px; }
 .ts-list.ts-dom .ts-origin-pin { left: 2px; }
 /* The first directory icon starts in the connector title column. */
-.ts-list.ts-dom .ts-row[data-dir] .ts-ddis + .ts-dic { margin-left: 7px; }
+.ts-list.ts-dom .ts-row[data-dir] .ts-ddis + .ts-dic { margin-left: 5px; }

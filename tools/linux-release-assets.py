@@ -45,4 +45,7 @@ if __name__ == "__main__":
     else:
         manifest = linux_manifest(builds, output, version, target)
         platform = "linux"
+    release = json.loads((Path(__file__).resolve().parents[1] / "ui/version.json").read_text())
+    if version == release["version"] and release.get("devBuild"):
+        manifest["devBuild"] = release["devBuild"]
     (output / (platform + ".json")).write_text(json.dumps(manifest) + "\n")
