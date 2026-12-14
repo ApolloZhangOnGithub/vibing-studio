@@ -7,6 +7,15 @@
 //   扩展（extension）：真正额外装的东西（现在没有）；TSU_EXT 还在，旧代码问 TSU_EXT.on("claude-code") 的照样回答（转给连接器）
 (function () {
   "use strict";
+  var activePlannerWatches = new Set(), pageUnloading = false;
+  window.addEventListener("pagehide", function () {
+    pageUnloading = true;
+    activePlannerWatches.forEach(function (stop) { try { stop(); } catch (_) {} });
+    activePlannerWatches.clear();
+  });
+  window.addEventListener("pageshow", function () {
+    pageUnloading = false;
+  });
   var en = function () { if (window.TSU_I18N && TSU_I18N.lang) return TSU_I18N.lang() === "en"; try { return (JSON.parse(localStorage.getItem("st-settings") || "{}") || {}).lang === "en"; } catch (e) { return false; } };
   var settings = function () { try { return JSON.parse(localStorage.getItem("st-settings") || "{}") || {}; } catch (e) { return {}; } };
   // Claude 的标志（Claude 自己的那个，不是画出来的星星）：Claude Code 连接器在哪儿都用它——树、标签页、边栏、Finder、连接器设置。
@@ -105,7 +114,7 @@
         addresses: [{ pat: "local.claude:<账号>/<会话>", patEn: "local.claude:<account>/<session>", zh: "打开一段 Claude Code 会话", en: "Open a Claude Code session" }],
       } },
     { id: "codex", name: "Codex", settings: "connectors/codex", icon: "◎", cmd: "codex", desc: "在 Vibing Studio 中使用 Codex，可继续任意会话", descEn: "Work with Codex in Vibing Studio: pick up any session and keep going",
-      publisher: "Vibing Studio", publisherId: "vibing-studio", verified: true, domain: "openai.com", homepage: "https://openai.com/codex/", version: "0.1.0", updated: "2026-09-28", builtin: true, files: ["studio/codex.js"], // 同上：Codex 的官网
+      publisher: "Vibing Studio", publisherId: "vibing-studio", verified: true, domain: "openai.com", homepage: "https://openai.com/codex/", version: "0.1.0", updated: "2026-09-28", builtin: true, files: ["studio/codex-changes.js", "studio/codex.js"], // 同上：Codex 的官网
       logo: '<svg viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg"><path d="' + SQ_D + '" fill="#fff"/><path d="' + SQ_D + '" fill="none" stroke="#000" stroke-opacity=".1" stroke-width=".8"/><g transform="translate(12.4 12.4) scale(1.633)"><path fill="#0d0d0d" d="' + OAI_D + '"/></g></svg>', // 同 ChatGPT App 的图标：白底黑结，结占 62%
       categories: [{ zh: "AI", en: "AI" }, { zh: "聊天", en: "Chat" }],
       links: [{ zh: "Codex 文档", en: "Codex Docs", url: "https://developers.openai.com/codex" }, { zh: "设置文件", en: "Settings File", file: "~/.codex/config.toml" }],
@@ -283,11 +292,24 @@
     if (!ST || !ST.addSettings) return;
     var C = window.TSU_CONNECTORS, local = function () { return !!(window.nadosNative && nadosNative.local); };
       var quote = function (v) { return "'" + String(v).replace(/'/g, "'\\''") + "'"; };
+      // Serialize heavy `--session` history loads across tabs so cold restarts with
+      // multiple large AGY tabs do not starve each other on the JS main thread / bridge.
+      var sessionLoadChain = Promise.resolve();
+      function runSerializedSessionLoad(fn) {
+        var next = sessionLoadChain.then(fn, fn);
+        sessionLoadChain = next.catch(function () {});
+        return next;
+      }
       async function readAgy(args, onDelta, onProgress) {
+        if (args[0] === "--session") return runSerializedSessionLoad(function () { return readAgyNow(args, onDelta, onProgress); });
+        return readAgyNow(args, onDelta, onProgress);
+      }
+      async function readAgyNow(args, onDelta, onProgress) {
         if (!local() || !C.on("agy")) throw new Error("AGY 连接器未启用");
         var cmd = ["python3", await TSU_LOCAL.studioHelper("agy_sessions.py")].concat(args).map(quote).join(" ");
         if (args[0] === "--session" && typeof DecompressionStream !== "undefined") cmd = "VIBING_PACK_HISTORY=2 " + cmd;
-        var controller = new AbortController(), timer = args[0] === "--send" ? null : setTimeout(function () { controller.abort(); }, 45000);
+        var execTimeoutMs = args[0] === "--session" ? 90000 : args[0] === "--send-iterm" ? 20000 : 45000;
+        var controller = new AbortController(), timer = args[0] === "--send" ? null : setTimeout(function () { controller.abort(); }, execTimeoutMs);
         try {
           var carry = "";
           // The relay can reconnect between exec.data and exec.exit. A completed
@@ -321,6 +343,7 @@
             }
           }
           result ||= await execution;
+          clearTimeout(timer);
           if (result.code || !result.out.trim()) {
             var reason = result.err.trim().split(/\r?\n/).pop() || "agy 未返回会话数据";
             console.warn("agy", args[0], result.err);
@@ -331,12 +354,21 @@
           if (!/\/vibing-history-[a-zA-Z0-9_-]+\.gz$/.test(data.historyFile) || !Number.isSafeInteger(data.bytes) || data.bytes <= 0)
             throw new Error("AGY 历史记录格式错误");
           try {
+            const readWithTimeout = function (promise, ms) {
+              return new Promise(function (resolve, reject) {
+                var t = setTimeout(function () { reject(new DOMException("AGY 历史记录读取超时", "AbortError")); }, ms);
+                promise.then(
+                  function (v) { clearTimeout(t); resolve(v); },
+                  function (e) { clearTimeout(t); reject(e); }
+                );
+              });
+            };
             var chunkSize = 512 * 1024, chunks = [], received = 0;
             for (var offset = 0; offset < data.bytes; offset += 3 * chunkSize) {
               var batch = [];
               for (var pos = offset; pos < Math.min(offset + 3 * chunkSize, data.bytes); pos += chunkSize) {
                 let size = Math.min(chunkSize, data.bytes - pos);
-                batch.push(TSU_LOCAL.read(data.historyFile, {offset:pos, max:size}).then(chunk => {
+                batch.push(readWithTimeout(TSU_LOCAL.read(data.historyFile, {offset:pos, max:size}), 90000).then(chunk => {
                   if (chunk.byteLength !== size) throw new Error("AGY 历史记录传输不完整");
                   received += size;
                   onProgress?.(received / data.bytes);
@@ -347,7 +379,7 @@
             }
             const reader = new Blob(chunks).stream().pipeThrough(new DecompressionStream("gzip")).getReader();
             const decoder = new TextDecoder();
-            let carry = "", header, deadline = performance.now() + 5;
+            let carry = "", header, deadline = performance.now() + 16;
             for (;;) {
               const {done, value} = await reader.read();
               carry += decoder.decode(value, {stream: !done});
@@ -359,7 +391,7 @@
                 start = end + 1;
                 if (performance.now() >= deadline) {
                   await new Promise(resolve => setTimeout(resolve, 0));
-                  deadline = performance.now() + 5;
+                  deadline = performance.now() + 16;
                 }
               }
               carry = carry.slice(start);
@@ -375,16 +407,46 @@
         } finally { clearTimeout(timer); }
       }
     var sessions = [], sessionSignature = "", pending, loadedAt = 0, listError = "";
+    var QUOTA_TTL_MS = 900000, QUOTA_RETRY_MS = 180000;
+    var quotaKey = hostKey("tsu-agy-weekly"), quotaNextKey = hostKey("tsu-agy-weekly-next");
     var quotaAttempted = false, quotaState = {}, quotaNext = 0, quotaPending, modelChoices = [], modelRequest;
-    try { quotaState = JSON.parse(localStorage.getItem(hostKey("tsu-agy-weekly")) || "{}"); } catch (_) {}
-    function refreshQuota() {
-      if (quotaPending || Date.now() < quotaNext) return;
-      quotaNext = Date.now() + 60000;
+    try { quotaState = JSON.parse(localStorage.getItem(quotaKey) || "{}"); } catch (_) {}
+    try { quotaNext = Number(localStorage.getItem(quotaNextKey) || 0) || 0; } catch (_) {}
+    window.addEventListener("storage", function (e) {
+      if (e.key === quotaKey && e.newValue) {
+        try {
+          quotaState = JSON.parse(e.newValue);
+          quotaAttempted = true;
+          document.dispatchEvent(new Event("tsu-agy-quota"));
+        } catch (_) {}
+      } else if (e.key === quotaNextKey && e.newValue) {
+        var nxt = Number(e.newValue) || 0;
+        if (nxt > quotaNext) quotaNext = nxt;
+      }
+    });
+    function setSharedQuotaNext(ts) {
+      quotaNext = ts;
+      try { localStorage.setItem(quotaNextKey, String(ts)); } catch (_) {}
+    }
+    function refreshQuota(force) {
+      var now = Date.now();
+      if (!force && document.hidden) return;
+      try {
+        var shared = Number(localStorage.getItem(quotaNextKey) || 0) || 0;
+        if (shared > quotaNext) quotaNext = shared;
+      } catch (_) {}
+      if (quotaPending || (!force && now < quotaNext)) return;
+      setSharedQuotaNext(now + QUOTA_RETRY_MS);
       quotaPending = readAgy(["--weekly"]).then(q => {
         if (!Number.isFinite(q.remaining)) return;
         quotaState = q;
-        quotaNext = Date.now() + 300000;
-        localStorage.setItem(hostKey("tsu-agy-weekly"), JSON.stringify(q));
+        setSharedQuotaNext(Date.now() + QUOTA_TTL_MS);
+        localStorage.setItem(quotaKey, JSON.stringify(q));
+        TSU_LOCAL.recordQuota?.({
+          connector: "agy",
+          account: { email: q.email || "" },
+          quota: { remaining: q.remaining, reset: q.reset || null, buckets: q.buckets || [] },
+        });
       }).catch(() => {}).finally(() => { quotaPending = null; quotaAttempted = true; document.dispatchEvent(new Event("tsu-agy-quota")); });
     }
     var modelsLoadedAt = 0;
@@ -487,7 +549,9 @@
     setInterval(function () {
       if (!TSU_AGY.enabled() || !loadedAt || pending) return;
       const active = sessions.some(s => s.workingSince);
-      if (!document.hidden && document.hasFocus() || active || Date.now() - loadedAt >= 60000 && !document.hidden) refreshAgy();
+      // Even when the user is typing in Terminal.app side-by-side (!document.hasFocus()),
+      // refresh every 10s while visible so restarted `agy resume` terminals reattach promptly.
+      if (!document.hidden && (document.hasFocus() || active || Date.now() - loadedAt >= 10000)) refreshAgy();
     }, 5000);
     window.addEventListener("focus", function () { if (TSU_AGY.enabled() && Date.now() - loadedAt >= 5000) refreshAgy(); });
     function findSession(id) { return sessions.find(function (s) { return s.sessionId === id; }); }
@@ -504,8 +568,8 @@
       try { preferred = JSON.parse(localStorage.getItem(modelKey)); } catch (_) {}
       function quotaChanged() { listeners.forEach(fn => fn("status")); }
       var no = function () { return false; };
-      function attachment(path) {
-        var image = {path, media_type: "image/" + path.split(".").pop().toLowerCase().replace(/^jpg$/, "jpeg")};
+      function attachment(path, mime) {
+        var image = {path, media_type: mime || "image/" + path.split(".").pop().toLowerCase().replace(/^jpg$/, "jpeg")};
         var reading;
         image.load = function (done) {
           if (!reading) reading = TSU_LOCAL.read(path).then(buf => { image.bytes = buf; }, () => { image.missing = true; });
@@ -513,26 +577,67 @@
         };
         return image;
       }
-      function readPrompt(turn, text) {
+      function outboxImage(image) {
+        if (!image?.path || image.data) return image;
+        return Object.assign(attachment(image.path, image.media_type), {tag:image.tag, no:image.no});
+      }
+      function readPrompt(turn, text, images) {
+        if (images?.length) turn.images = images.map(im => attachment(im.path, im.media_type));
+        let reference = 0;
         turn.ask = text.replace(/@("(?:[^"\\\n]|\\.)*")/g, function (match, quoted) {
           var path;
           try { path = JSON.parse(quoted); } catch (_) { return match; }
           if (!/^\/.*\.(?:png|jpe?g|gif|webp)$/i.test(path)) return match;
-          if (!turn.images) { turn.images = []; turn.wireAsk = text; }
-          turn.images.push(attachment(path));
-          return "[Image #" + turn.images.length + "]";
+          turn.wireAsk = text;
+          turn.images ||= [];
+          if (reference >= turn.images.length) turn.images.push(attachment(path));
+          return "[Image #" + (++reference) + "]";
         });
+      }
+      function agyErrorBase(text) {
+        return String(text || "").split(/ · (?=Error ID: )/)[0].trim();
+      }
+      function normalizeAgyErrorText(raw) {
+        return String(raw || "").trim().replace(/\r?\n(?=Error ID: )/g, " · ");
+      }
+      function parseAgyWarningError(raw, isLiveChunk) {
+        var s = String(raw || "");
+        // agy ACP forwards API errors via agent_message_chunk formatted as "\n⚠ %s\n".
+        if (isLiveChunk && /^\r?\n⚠(?:\uFE0F)? ([^\r\n]+(?:\r?\nError ID: [^\r\n]+)?)\r?\n$/.test(s)) {
+          return normalizeAgyErrorText(s.replace(/^\r?\n⚠(?:\uFE0F)? /, ""));
+        }
+        var m = /^\s*⚠(?:\uFE0F)?\s+([\s\S]+?)\s*$/.exec(s);
+        if (!m) return "";
+        var body = normalizeAgyErrorText(m[1]);
+        if (/^[A-Z][A-Z0-9_]{2,}\s*(?:\(code\s+\d+\)|（代码\s*\d+）)\s*[:：]/.test(body)) return body;
+        if (/^(?:API error\b|Agent execution terminated\b|HTTP\s+[45]\d\d\b|request failed:|stream (?:reading error|idle timeout)|transport error\b|rpc error:|context deadline exceeded\b|Error(?:\s+ID)?\s*[:：—])/i.test(body)) return body;
+        return "";
+      }
+      function pushAgyError(turn, text) {
+        if (turn.error) {
+          turn.parts.push({kind:"agyError", text:turn.error, agyErrorId:turn.agyErrorId, at:turn.at});
+          delete turn.agyErrorId;
+          delete turn.error;
+        }
+        turn.agyErrorCount = (turn.agyErrorCount || 0) + 1;
+        turn.agyErrorId = "agy:" + (turn.agyUserStep ?? turn.at ?? "initial") + ":" + turn.agyErrorCount;
+        turn.error = text;
       }
       function addEvent(turn, event, tools) {
         if (turn.error) {
-          turn.parts.push({kind:"agyError", text:turn.error});
+          turn.parts.push({kind:"agyError", text:turn.error, agyErrorId:turn.agyErrorId, at:turn.at});
+          delete turn.agyErrorId;
           delete turn.error;
         }
-        if (event.role === "system_error") { turn.error = event.text; return; }
+        if (event.role === "system_error") {
+          pushAgyError(turn, event.text);
+          return;
+        }
         if (event.role === "tool") {
           var tool = tools.get(event.id);
           if (!tool) {
-            tool = { kind: "tool", id: event.id, name: event.action || "Tool", input: {}, status: "running", t0: Date.parse(event.created_at) || 0 };
+            var toolStart = Number.isFinite(event.start_ms) ? event.start_ms : (Date.parse(event.created_at) || 0);
+            tool = { kind: "tool", id: event.id, step: event.step, name: event.action || "Tool", input: {}, status: "running", t0: toolStart };
             tools.set(event.id, tool);
             turn.parts.push(tool);
           }
@@ -555,16 +660,28 @@
           }
           if (event.action === "ask_question") {
             var questions = Array.isArray(event.questions) ? event.questions.filter(q => q && q.question) : [];
-            tool.ask = {id:id + ":" + event.plannerStep + ":" + event.id, step:event.plannerStep,
-              questions:questions.map(q => ({question:q.question, multiSelect:!!q.is_multi_select,
-                options:(q.options || []).map(o => typeof o === "string" ? {label:o} : o)}))};
-            var result = String(event.output || event.error || "").split(/\r?\n/);
-            while (result.length && /^(?:Created At:|Completed At:|\s*$)/.test(result[0])) result.shift();
-            tool.summary = [questions[0]?.question, result[0]].filter(Boolean).join(" → ");
-            tool.detail = questions.flatMap((q, index) => [
-              "Q" + (index + 1) + ": " + q.question,
-              ...(Array.isArray(q.options) ? q.options.map(option => "  · " + (typeof option === "string" ? option : option.label || JSON.stringify(option))) : [])
-            ]).concat(result);
+            var normQs = questions.map(q => ({
+              question: q.question,
+              multiSelect: !!q.is_multi_select,
+              options: (q.options || []).map(o => typeof o === "string" ? { label: o } : o),
+            }));
+            tool.name = "AskUserQuestion";
+            tool.input = { questions: normQs };
+            tool.ask = { id: id + ":" + event.plannerStep + ":" + event.id, step: event.plannerStep, questions: normQs };
+            if (event.answers && typeof event.answers === "object") {
+              tool.answers = event.answers;
+            } else if (event.output && !event.error) {
+              var parsedAns = {}, mA, rxA = /^A(\d+): ([\s\S]*?)(?=\r?\nA\d+: |$)/gm;
+              while ((mA = rxA.exec(String(event.output)))) {
+                var av = mA[2].trim();
+                if (!av) continue;
+                var qi = Number(mA[1]) - 1;
+                var qt = normQs[qi]?.question || ("Q" + mA[1]);
+                parsedAns[qt] = av;
+              }
+              if (Object.keys(parsedAns).length) tool.answers = parsedAns;
+            }
+            tool.detail = [];
           }
           if (event.action === "invoke_subagent") {
             var children = event.children || [{title: event.taskArgs?.Role || event.title, prompt: event.taskArgs?.Prompt, error: event.error}];
@@ -628,6 +745,7 @@
             tool.summary = [timing, schedule.Prompt && schedule.Prompt.split("\n")[0].slice(0, 64)].filter(Boolean).join(" · ");
             tool.detail = [schedule.Prompt, event.output].filter(Boolean).join("\n").split("\n").filter(Boolean);
           }
+          if (!tool.t0 && !["failed","completed"].includes(event.status)) tool.t0 = Date.now();
           if (event.commandSummary) tool.commandSummary = event.commandSummary;
           if (event.title) tool.input.description = event.title;
           if (event.kind === "execute") { tool.name = "Bash"; tool.input.command = tool.input.description; }
@@ -643,13 +761,23 @@
           }
           tool.agyAction = event.action;
           tool.agyError = event.error;
+          delete turn.stats;
           if (event.status === "failed") { tool.status = "error"; tool.out = "Antigravity 报告工具执行失败"; }
           if (event.status === "completed") tool.status = "done";
           if (event.output) tool.out = tool.name === "web_search" ? event.output.replace(/^(?:(?:Created|Completed) At:[^\n]*\n)+/, "") : event.output;
+          if (event.action === "run_command" && /^Tool is running as a background task with task id:/m.test(event.output || "")) {
+            tool.asyncLaunched = true;
+          }
         } else if (event.role === "thinking") {
+          delete turn.stats;
           turn.parts.push({ kind: "agyThinking", step: event.step, text: event.text, seconds: event.seconds });
           turn.thinking = turn.thinking ? turn.thinking + "\n\n" + event.text : event.text;
         } else if (event.role === "agent_message_chunk") {
+          var chunkErr = parseAgyWarningError(event.text, false);
+          if (chunkErr) {
+            pushAgyError(turn, chunkErr);
+            return;
+          }
           var last = turn.parts[turn.parts.length - 1];
           if (!last || last.kind !== "text") { last = { kind: "text", text: "", whole: true }; turn.parts.push(last); }
           (turn.agyTextSteps || (turn.agyTextSteps = new Set())).add(event.step);
@@ -661,62 +789,494 @@
         }
       }
       var liveThoughts = new WeakMap(), activeThoughts = new WeakSet();
+      var liveTexts = new WeakMap(), activeTexts = new WeakSet();
+      // ACP uses "acp" for every step. A numeric history step can arrive
+      // before the last ACP delta, so step equality alone cannot reconcile it.
+      function savedReply(turn, live) {
+        const text = live.text.trim().replace(/\s+/g, " ");
+        if (!text) return;
+        return turn.parts.findLast(p => {
+          if (p.kind !== "text" || p === live || p.acpLive != null || !p.text) return false;
+          const saved = p.text.trim().replace(/\s+/g, " ");
+          return saved && (saved === text || (text.length >= 16 && saved.startsWith(text)));
+        });
+      }
+      var liveErrors = new WeakMap();
+      var acpErrKey = hostKey("tsu-agy-acp-err:" + id);
+      var stepAcpErrors = new Map();
+      try {
+        var storedAcpErrs = JSON.parse(sessionStorage.getItem(acpErrKey) || "{}");
+        if (storedAcpErrs && typeof storedAcpErrs === "object") {
+          Object.keys(storedAcpErrs).forEach(function (k) {
+            var v = storedAcpErrs[k];
+            if (v && Array.isArray(v.errors) && v.errors.length) stepAcpErrors.set(k, { ask: String(v.ask || ""), errors: v.errors.map(String) });
+          });
+        }
+      } catch (_) {}
+      function saveStepAcpErrors() {
+        try {
+          if (!stepAcpErrors.size) { sessionStorage.removeItem(acpErrKey); return; }
+          while (stepAcpErrors.size > 20) stepAcpErrors.delete(stepAcpErrors.keys().next().value);
+          var out = {};
+          stepAcpErrors.forEach(function (v, k) { out[k] = v; });
+          sessionStorage.setItem(acpErrKey, JSON.stringify(out));
+        } catch (_) {}
+      }
+      function bindStepAcpErrors(turn, errs) {
+        if (!turn || turn.agyUserStep == null || !errs || !errs.length) return;
+        stepAcpErrors.set(String(turn.agyUserStep), { ask: turn.wireAsk || turn.ask || "", errors: errs.slice() });
+        saveStepAcpErrors();
+      }
+      function rememberLiveAcpError(turn, errText) {
+        var clean = normalizeAgyErrorText(errText);
+        if (!clean) return;
+        if (turn.error && / · Error ID: /.test(turn.error) && agyErrorBase(turn.error) === agyErrorBase(clean)) return;
+        var list = liveErrors.get(turn);
+        if (!list) { list = []; liveErrors.set(turn, list); }
+        list.push(clean);
+        pushAgyError(turn, clean);
+        bindStepAcpErrors(turn, list);
+      }
       var pendingTurn = null, optimisticTurns = [], workingSince = 0;
       var acknowledgedStart = 0, displayedStart = 0;
-      var revision = "", followTimer, checking = false;
+      var revision = "", followTimer, checking = false, lastLoadAt = 0, lastForceFullAt = 0, lastStatAt = 0;
       var screenBusy = false, screenReceived = false, nextScreen = 0;
       var observedWorking = false, turnHashes = [], knownPrefix = "", knownSource = "";
       var waitingSince = 0;
+      var terminalDelivery = Promise.resolve();
+      const outboxKey = hostKey("tsu-agy-outbox:" + id);
+      const restoreGraceMs = 12000;
+      let lastHistoryReadAt = 0, outboxSaveFailed = false;
+      function loadOutbox() {
+        try {
+          const saved = JSON.parse(localStorage.getItem(outboxKey) || "[]");
+          if (!Array.isArray(saved)) return [];
+          return saved.filter(item => item && typeof item.text === "string" && Number.isFinite(item.at)).map(item => {
+            return {
+              text: item.text,
+              wire: typeof item.wire === "string" ? item.wire : undefined,
+              images: Array.isArray(item.images) ? item.images.map(outboxImage) : undefined,
+              delivery: "recovering",
+              at: item.at,
+              start: Number.isFinite(item.start) ? item.start : 0,
+              dispatchedAt: Number.isFinite(item.dispatchedAt) ? item.dispatchedAt : 0,
+              seenInTerminal: !!item.seenInTerminal,
+              leftTerminalAt: Number.isFinite(item.leftTerminalAt) ? item.leftTerminalAt : 0,
+              err: typeof item.err === "string" && item.err ? item.err : "",
+              unconfirmed: !!item.unconfirmed,
+              restoredAt: item.err ? 0 : Date.now(),
+            };
+          });
+        } catch (_) { return []; }
+      }
+      function saveOutbox() {
+        try {
+          // A Studio-owned ACP request outlives its WebView. The live page
+          // renders the optimistic turn. A new page only reconciles the saved
+          // copy against history and must never submit it a second time.
+          const unrecorded = terminalOutbox.filter(entry => !entry.accepted);
+          for (const {turn, start} of optimisticTurns) {
+            unrecorded.push({text:turn.ask, wire:turn.wireAsk, images:turn.images, at:turn.at, start});
+          }
+          const keep = unrecorded.map(entry => ({
+            text: entry.text,
+            wire: entry.wire,
+            images: entry.images?.map(im => im && ({
+              no: im.no, tag: im.tag, path: im.path, media_type: im.media_type,
+              data: !im.path && typeof im.data === "string" && im.data.length < 200000 ? im.data : undefined,
+            })).filter(Boolean),
+            at: entry.at,
+            start: entry.start,
+            dispatchedAt: entry.dispatchedAt || 0,
+            seenInTerminal: !!entry.seenInTerminal,
+            leftTerminalAt: entry.leftTerminalAt || 0,
+            err: entry.err || "",
+            unconfirmed: !!entry.unconfirmed,
+          }));
+          if (keep.length) localStorage.setItem(outboxKey, JSON.stringify(keep));
+          else localStorage.removeItem(outboxKey);
+          outboxSaveFailed = false;
+        } catch (_) { outboxSaveFailed = true; }
+      }
+      let terminalOutbox = loadOutbox(), screenQueue = [], screenPendingSeen = new Map();
+      function syncScreenPendingSeen(nextQueue) {
+        const now = Date.now(), counts = new Map();
+        for (const item of (nextQueue || [])) {
+          const k = pendingKey(item);
+          counts.set(k, (counts.get(k) || 0) + 1);
+        }
+        const next = new Map();
+        counts.forEach((n, k) => {
+          const prev = screenPendingSeen.get(k) || [];
+          const list = prev.slice(0, n);
+          while (list.length < n) list.push(now);
+          next.set(k, list);
+        });
+        screenPendingSeen = next;
+      }
+      function pendingKey(text) { return String(text || "").replace(/\s+/g, " ").trim(); }
+      function terminalPending(queue = screenQueue, includeAccepted = false) {
+        const activeEntries = terminalOutbox.filter(entry => !entry.err);
+        const remaining = activeEntries.filter(entry => !entry.accepted).concat(activeEntries.filter(entry => entry.accepted));
+        // AGY clips each terminal preview to the pane width, including inside a
+        // quoted image path. Reserve exact matches before pairing clipped rows
+        // in submission order. Each local submission can own only one preview.
+        const keys = queue.map(pendingKey);
+        const rows = keys.map(key => {
+          const i = remaining.findIndex(entry => entry.wire != null && pendingKey(entry.wire) === key);
+          return i < 0 ? null : remaining.splice(i, 1)[0];
+        });
+        const seenOffset = new Map();
+        keys.forEach((key, index) => {
+          if (rows[index]) return;
+          const clipped = /^(.+?)(?:\.\.\.|…)$/u.exec(key);
+          const i = clipped ? remaining.findIndex(entry => entry.wire != null &&
+            pendingKey(entry.wire).startsWith(clipped[1])) : -1;
+          if (i >= 0) rows[index] = remaining.splice(i, 1)[0];
+          else {
+            const prompt = {};
+            readPrompt(prompt, queue[index]);
+            const nth = seenOffset.get(key) || 0;
+            seenOffset.set(key, nth + 1);
+            const seenAt = (screenPendingSeen.get(key) || [])[nth] || Date.now();
+            rows[index] = {text:prompt.ask, images:prompt.images, delivery:"sending", fromScreen:true, at:seenAt};
+          }
+        });
+        if (includeAccepted) return rows;
+        const failed = terminalOutbox.map((entry, li) => entry.err && !entry.accepted ? {
+          ...entry, local: true, li, first: entry.at, last: entry.dispatchedAt || entry.at,
+        } : null).filter(Boolean);
+        return rows.concat(remaining).filter(entry => !entry.accepted).concat(failed);
+      }
+      function stripLeadRefs(s) {
+        return String(s || "")
+          .replace(/^(?:\s*(?:\[Image #\d+\]|@"(?:[^"\\]|\\.)*"|@\S+\.(?:png|jpe?g|webp|gif|bmp|tiff?)))+\s*/gi, "")
+          .trim();
+      }
+      function matchOutboxTurns(turns, accepted = new Set()) {
+        if (!terminalOutbox.length) return false;
+        let changed = false;
+        const markAccepted = (entry, index) => {
+          accepted.add(index);
+          for (const other of terminalOutbox) if (other !== entry && other.text === entry.text) other.start = Math.max(other.start, index + 1);
+          for (const other of optimisticTurns) if (other.turn.ask === entry.text) other.start = Math.max(other.start, index + 1);
+          entry.accepted = true;
+          delete entry.err;
+          delete entry.unconfirmed;
+          delete entry.restoredAt;
+          changed = true;
+        };
+        const local = new Set(optimisticTurns.map(entry => entry.turn));
+        const turnEligible = (entry, turn, i) =>
+          !local.has(turn) &&
+          (i >= entry.start || (turn.at && turn.at >= entry.at)) &&
+          (entry.start || !turn.at || turn.at >= entry.at - 2000);
+        // Pass 1: exact 1-to-1 prompt match
+        for (const entry of terminalOutbox) {
+          if (entry.accepted) continue;
+          const index = turns.findIndex((turn, i) => turnEligible(entry, turn, i) &&
+            !accepted.has(i) &&
+            (turn.wireAsk || turn.ask) === (entry.wire || entry.text));
+          if (index < 0) continue;
+          markAccepted(entry, index);
+        }
+        // Pass 2: coalesced/merged multi-message turns (AGY joins queued prompts with '\n'
+        // and hoists/renumbers image chips to the top when dequeuing or resending after Esc).
+        const usedLines = new Map();
+        const turnLineCache = new Map();
+        const linesOf = (idx) => {
+          let cached = turnLineCache.get(idx);
+          if (cached) return cached;
+          const t = turns[idx];
+          const raw = String(t.ask || t.wireAsk || "").replace(/\r\n?/g, "\n").split("\n");
+          cached = raw.map(l => stripLeadRefs(l));
+          turnLineCache.set(idx, cached);
+          return cached;
+        };
+        for (const entry of terminalOutbox) {
+          if (entry.accepted) continue;
+          const needleRaw = String(entry.text || entry.wire || "").replace(/\r\n?/g, "\n");
+          const needleLines = needleRaw.split("\n").map(l => stripLeadRefs(l)).filter(Boolean);
+          if (!needleLines.length) continue;
+          let matchedIdx = -1;
+          for (let i = 0; i < turns.length; i++) {
+            const turn = turns[i];
+            if (!turnEligible(entry, turn, i)) continue;
+            const askText = String(turn.ask || turn.wireAsk || "");
+            if (!askText) continue;
+            const hay = linesOf(i);
+            // Allow either multi-line merged turns OR single-line match after image-chip renumbering
+            if (hay.length < needleLines.length) continue;
+            if (hay.length === 1 && accepted.has(i)) continue;
+            let used = usedLines.get(i);
+            let pos = -1;
+            for (let s = 0; s <= hay.length - needleLines.length; s++) {
+              let ok = true;
+              for (let k = 0; k < needleLines.length; k++) {
+                if ((used && used.has(s + k)) || hay[s + k] !== needleLines[k]) { ok = false; break; }
+              }
+              if (ok) { pos = s; break; }
+            }
+            if (pos >= 0) {
+              if (!used) { used = new Set(); usedLines.set(i, used); }
+              for (let k = 0; k < needleLines.length; k++) used.add(pos + k);
+              matchedIdx = i;
+              break;
+            }
+          }
+          if (matchedIdx >= 0) markAccepted(entry, matchedIdx);
+        }
+        const visible = new Set(terminalPending(screenQueue, true));
+        const beforeLen = terminalOutbox.length;
+        terminalOutbox = terminalOutbox.filter(entry => !entry.accepted || visible.has(entry));
+        if (changed || terminalOutbox.length !== beforeLen) {
+          saveOutbox();
+          return true;
+        }
+        return false;
+      }
+      function reconcileOutboxTimers() {
+        if (!terminalOutbox.length) return false;
+        const now = Date.now();
+        const visible = new Set(terminalPending(screenQueue, true));
+        let changed = false;
+        for (const entry of terminalOutbox) {
+          if (entry.accepted || entry.err) continue;
+          if (visible.has(entry)) {
+            if (!entry.seenInTerminal || entry.leftTerminalAt) {
+              entry.seenInTerminal = true;
+              entry.leftTerminalAt = 0;
+              changed = true;
+            }
+            continue;
+          }
+          if (entry.restoredAt) {
+            // The cache and the first disk read may both predate the send.
+            // Only an idle session and a later disk read can establish a gap.
+            if (lastHistoryReadAt < entry.restoredAt + restoreGraceMs || rt.state() === "working") continue;
+            entry.unconfirmed = true;
+            entry.err = "尚未写入会话记录，请检查终端或取回草稿";
+            delete entry.restoredAt;
+            changed = true;
+          } else if (entry.seenInTerminal && entry.leftTerminalAt && now - entry.leftTerminalAt >= 4000) {
+            entry.unconfirmed = true;
+            entry.err = "终端未确认写入此消息，请检查终端或取回草稿";
+            changed = true;
+          } else if (entry.dispatchedAt && !entry.seenInTerminal && now - entry.dispatchedAt >= 12000) {
+            entry.unconfirmed = true;
+            entry.err = "尚未写入会话记录，终端可能未提交此消息";
+            changed = true;
+          }
+        }
+        if (changed) {
+          saveOutbox();
+          listeners.forEach(fn => fn("status"));
+        }
+        return changed;
+      }
+      function removeOutboxFailure(li, at) {
+        const entry = terminalOutbox[li];
+        if (!entry?.err || entry.at !== at) return null;
+        terminalOutbox.splice(li, 1);
+        saveOutbox();
+        listeners.forEach(fn => fn("status"));
+        return entry;
+      }
       function backgroundWaitSince() {
         var explicit = /^Waiting for background terminal\b/i.test(rt.liveStatus || "");
-        var waiting = !rt.stream && (explicit || (rt.state() !== "working" &&
-          rt.tasks.some(task => task.kind === "shell" && task.status === "running")));
+        var waiting = !rt.stream && !rt.interruptedLabel() && (explicit || (!rt.headless() && rt.state() !== "working" &&
+          rt.tasks.some(task => task.kind === "shell" && task.status === "running" && !task.daemon)));
         if (!waiting) waitingSince = 0;
         else if (!waitingSince) waitingSince = Date.now();
         return waitingSince;
       }
       var workingKey = "tsu-agy-working:" + id;
       var restoredWorking = Number(sessionStorage.getItem(workingKey)) > Date.now() - 60000;
-      var plannerWatch, plannerRetry = 0, plannerPaint = 0;
+      var plannerWatch, plannerRetry = 0, plannerPaint = 0, plannerLastTurn = null, lastLiveCmdsAt = 0, lastLiveFrameAt = 0;
+      // A checkpoint starts a new display segment, but AGY keeps reporting the
+      // original user step. Keep that link separate from an actual user message.
+      function continuationAfter(turns) {
+        const prompt = turns.findLast(t => t.agyUserStep != null);
+        return {ask:"", cont:true, parts:[], agyFromStep:prompt?.agyUserStep, agyResumeStep:turns.at(-1).step};
+      }
+      function sameSegment(a, b) {
+        return !!a && !!b && !!a.compact === !!b.compact && !!a.cont === !!b.cont &&
+          a.agyResumeStep === b.agyResumeStep && a.agyFromStep === b.agyFromStep && a.agyUserStep === b.agyUserStep;
+      }
+      function resolveFrameTurn(turns, f) {
+        if (!f) return null;
+        let fallback = null;
+        for (let i = turns.length - 1; i >= 0; i--) {
+          const t = turns[i];
+          if (t.pendingDelivery || t.compact) continue;
+          const start = t.agyResumeStep ?? t.agyUserStep;
+          if (f.step != null && start != null && start >= f.step) continue;
+          const owner = t.agyFromStep ?? t.agyUserStep;
+          if (f.userStep == null || owner === f.userStep) return t;
+          if (owner == null) fallback ||= t;
+          else if (owner < f.userStep) return fallback || t;
+        }
+        return fallback;
+      }
+      function schedulePlannerPaint() {
+        if (plannerPaint) return;
+        plannerPaint = requestAnimationFrame(() => {
+          plannerPaint = 0;
+          const f = rt.plannerFrame;
+          const turn = rt.plannerTurn();
+          if (turn) listeners.forEach(fn => fn("turn", turn));
+          if (plannerLastTurn && plannerLastTurn !== turn && session.turns.includes(plannerLastTurn)) {
+            listeners.forEach(fn => fn("turn", plannerLastTurn));
+          }
+          plannerLastTurn = f ? (turn || null) : null;
+          if ((f?.done || (f?.userStep != null && (turn?.agyFromStep ?? turn?.agyUserStep) !== f.userStep)) && !loading && !checking) follow();
+        });
+      }
+      function syncPlannerThink() {
+        const f = rt.plannerFrame;
+        const liveThink = !!(f && !f.done && !f.answer);
+        const prev = !!rt.plannerThinkAt;
+        rt.plannerThinkAt = liveThink ? (rt.plannerThinkAt || Date.now()) : 0;
+        return prev !== liveThink;
+      }
+      function hasCompletedLastTurn() {
+        var last = session.turns.at(-1);
+        if (last?.cont && !last.parts.length && !last.error) last = session.turns.at(-2);
+        if (!last || last.pendingDelivery || !last.at || !rt.finalAt) return false;
+        if (rt.finalAt < last.at) return false;
+        if (last.parts?.some(p => p.kind === "tool" && p.status === "running")) return false;
+        return !!(last.compact || last.stats || last.answer || last.parts?.some(p => p.kind === "text" && p.text));
+      }
+      function syncHistoryPlannerFrame(liveFrame) {
+        if (!liveFrame || liveFrame.step == null) {
+          var curSess = findSession(id);
+          var noOwner = rt.headless() && !rt.sending && curSess && !curSess.workingSince && curSess.cascadeWorking !== true && curSess.tty === "";
+          var termIdle = !rt.headless() && !rt.sending && rt.hasTerminalFrame && !rt.terminalWorking;
+          var framePersisted = false;
+          if (rt.plannerFrame && (rt.plannerFrame.done || rt.plannerFrame.clearedAt)) {
+            var ft = rt.plannerTurn();
+            var fThought = String(rt.plannerFrame.thought || "").trim();
+            var fAnswer = String(rt.plannerFrame.answer || "").trim();
+            var hasT = !fThought || !!ft?.parts?.some(p => p.kind === "agyThinking" && (p.step === rt.plannerFrame.step || (p.text && (p.text.trim() === fThought || p.text.trim().startsWith(fThought) || fThought.startsWith(p.text.trim())))));
+            var hasA = !fAnswer || !!ft?.agyTextSteps?.has(rt.plannerFrame.step) || !!ft?.parts?.some(p => p.kind === "text" && p.text && (p.text.trim() === fAnswer || p.text.trim().startsWith(fAnswer) || fAnswer.startsWith(p.text.trim())));
+            framePersisted = hasT && hasA;
+          }
+          var expiredClear = !!(rt.plannerFrame?.clearedAt && Date.now() - rt.plannerFrame.clearedAt > 15000);
+          if ((!plannerWatch || noOwner || termIdle || framePersisted || expiredClear) && rt.plannerFrame) {
+            const wasLive = !rt.plannerFrame.done;
+            rt.plannerFrame = null;
+            const thinkChanged = syncPlannerThink();
+            if (wasLive || thinkChanged) listeners.forEach(fn => fn("status"));
+            return true;
+          }
+          return false;
+        }
+        const cur = rt.plannerFrame;
+        const newer = !cur
+          || liveFrame.step > cur.step
+          || (liveFrame.step === cur.step && (
+            (liveFrame.done && !cur.done)
+            || String(liveFrame.thought || "").length > String(cur.thought || "").length
+            || String(liveFrame.answer || "").length > String(cur.answer || "").length
+          ));
+        if (!newer) return false;
+        const wasLive = !!(cur && !cur.done);
+        rt.plannerFrame = {
+          step: liveFrame.step,
+          userStep: liveFrame.userStep,
+          done: !!liveFrame.done,
+          thought: String(liveFrame.thought || ""),
+          answer: String(liveFrame.answer || "")
+        };
+        if (!rt.plannerFrame.done) lastLiveFrameAt = Date.now();
+        const thinkChanged = syncPlannerThink();
+        if ((!wasLive && !rt.plannerFrame.done) || thinkChanged) listeners.forEach(fn => fn("status"));
+        return true;
+      }
       function stopPlanner() {
         const watch = plannerWatch;
         plannerWatch = null;
+        activePlannerWatches.delete(stopPlanner);
         watch?.proc?.kill();
         cancelAnimationFrame(plannerPaint);
         plannerPaint = 0;
         rt.plannerFrame = null;
+        rt.compacting = null;
+        rt.plannerThinkAt = 0;
+        plannerLastTurn = null;
       }
       async function watchPlanner() {
-        if (plannerWatch || !listeners.size || Date.now() < plannerRetry) return;
+        if (pageUnloading || plannerWatch || !listeners.size || Date.now() < plannerRetry) return;
         const watch = plannerWatch = {};
+        activePlannerWatches.add(stopPlanner);
         let buffer = "";
         try {
           const helper = await TSU_LOCAL.studioHelper("agy_sessions.py");
-          if (plannerWatch !== watch) return;
+          if (plannerWatch !== watch || pageUnloading) { if (plannerWatch === watch) stopPlanner(); return; }
           watch.proc = TSU_LOCAL.proc({argv:["python3", helper, "--watch-planner", id]}, (chunk, error) => {
             if (error || plannerWatch !== watch) return;
             const lines = (buffer + chunk).split("\n");
             buffer = lines.pop();
+            let frameDirty = false;
+            const wasLive = !!(rt.plannerFrame && !rt.plannerFrame.done);
             for (const line of lines) {
               if (!line) continue;
-              const update = JSON.parse(line);
-              const prior = rt.plannerFrame?.step === update.step ? rt.plannerFrame : null;
-              rt.plannerFrame = update.step == null ? null : {
-                ...update, thought: update.thought ?? (prior?.thought || "") + (update.thoughtDelta || ""),
-                answer: update.answer ?? (prior?.answer || "") + (update.answerDelta || "")
-              };
+              let update;
+              try { update = JSON.parse(line); } catch (_) { continue; }
+              if ("runningCommands" in update && Array.isArray(update.runningCommands)) {
+                const nextCmds = update.runningCommands;
+                lastLiveCmdsAt = nextCmds.length ? Date.now() : 0;
+                if (JSON.stringify(rt.runningCommands || []) !== JSON.stringify(nextCmds)) {
+                  rt.runningCommands = nextCmds;
+                  listeners.forEach(fn => fn("status"));
+                  ST.familyChanged();
+                }
+              }
+              if ("compacting" in update) {
+                const nextCp = update.compacting && typeof update.compacting === "object"
+                  ? { step: update.compacting.step, since: update.compacting.since || Date.now() }
+                  : null;
+                const hadCp = !!rt.compacting;
+                if (JSON.stringify(rt.compacting || null) !== JSON.stringify(nextCp)) {
+                  rt.compacting = nextCp;
+                  listeners.forEach(fn => fn("status"));
+                  if (hadCp && !nextCp && !loading && !checking) { revision = ""; follow(); }
+                }
+              }
+              if (update.step != null) {
+                const prior = rt.plannerFrame?.step === update.step ? rt.plannerFrame : null;
+                rt.plannerFrame = {
+                  ...update, thought: update.thought ?? (prior?.thought || "") + (update.thoughtDelta || ""),
+                  answer: update.answer ?? (prior?.answer || "") + (update.answerDelta || "")
+                };
+                lastLiveFrameAt = rt.plannerFrame.done ? 0 : Date.now();
+                frameDirty = true;
+              } else if (update.clearFrame) {
+                if (rt.plannerFrame) {
+                  const hasText = !!(String(rt.plannerFrame.thought || "").trim() || String(rt.plannerFrame.answer || "").trim());
+                  if (hasText && !rt.plannerFrame.clearedAt) {
+                    // Keep the completed thought/answer visible until history load persists it.
+                    rt.plannerFrame = { ...rt.plannerFrame, done: true, clearedAt: Date.now() };
+                  } else if (!hasText || Date.now() - (rt.plannerFrame.clearedAt || 0) > 15000) {
+                    rt.plannerFrame = null;
+                  }
+                  lastLiveFrameAt = 0;
+                  frameDirty = true;
+                }
+              }
             }
-            if (!plannerPaint) plannerPaint = requestAnimationFrame(() => {
-              plannerPaint = 0;
-              const turn = session.turns.at(-1);
-              if (turn) listeners.forEach(fn => fn("turn", turn));
-            });
+            const isLive = !!(rt.plannerFrame && !rt.plannerFrame.done);
+            const thinkChanged = syncPlannerThink();
+            if (isLive !== wasLive || thinkChanged) listeners.forEach(fn => fn("status"));
+            if (frameDirty) schedulePlannerPaint();
+            if ((wasLive && !isLive || rt.plannerFrame?.clearedAt) && !loading && !checking) follow();
           }, () => {
-            if (plannerWatch === watch) { plannerWatch = null; plannerRetry = Date.now() + 5000; }
+            if (plannerWatch === watch) { plannerWatch = null; activePlannerWatches.delete(stopPlanner); plannerRetry = Date.now() + 2000; }
           });
           await watch.proc.started;
+          if (plannerWatch !== watch || pageUnloading) { watch.proc.kill(); if (plannerWatch === watch) stopPlanner(); }
         } catch (_) {
-          if (plannerWatch === watch) { plannerWatch = null; plannerRetry = Date.now() + 5000; }
+          if (plannerWatch === watch) { plannerWatch = null; activePlannerWatches.delete(stopPlanner); plannerRetry = Date.now() + 5000; }
         }
       }
       async function updateScreen() {
@@ -733,6 +1293,14 @@
         var status = screen.status || "";
         // An unreadable frame during a terminal repaint has no lifecycle signal.
         var tasks = active ? screen.tasks || [] : rt.recordedTasks || [];
+        if (active && rt.recordedTasks?.length) {
+          var recordedShells = rt.recordedTasks.filter(t => t.kind === "shell");
+          tasks = tasks.map(t => {
+            if (t.kind !== "shell" || t.daemon) return t;
+            var matched = recordedShells.find(r => r.daemon && (r.id === t.id || (r.cmd && t.cmd && (r.cmd === t.cmd || r.cmd.startsWith(t.cmd.replace(/(?:\.{3}|…)+$/, ""))))));
+            return matched ? { ...t, daemon: true } : t;
+          });
+        }
         var schedules = tasks.filter(task => task.kind === "cron"), shells = tasks.filter(task => task.kind === "shell");
         var children = sessions.filter(s => s.subagent && s.subagent.parent === id).map(s => ({
           kind: "agent", id: s.sessionId, type: s.subagent.role || "Subagent", desc: s.title, workflow: s.subagent.workflow,
@@ -749,19 +1317,84 @@
           listeners.forEach(fn => fn("tasks"));
           ST.familyChanged();
         }
+        if (Array.isArray(screen.runningCommands)) {
+          var prevCmds = JSON.stringify(rt.runningCommands || []);
+          var nextCmds = JSON.stringify(screen.runningCommands);
+          if (prevCmds !== nextCmds) {
+            rt.runningCommands = screen.runningCommands;
+            listeners.forEach(fn => fn("status"));
+            ST.familyChanged();
+          }
+        }
         if (active && typeof screen.working !== "boolean" && typeof screen.summaryWorking !== "boolean") return;
+        const nextQueue = active ? screen.pending : [];
+        const queueChanged = Array.isArray(nextQueue) && JSON.stringify(nextQueue) !== JSON.stringify(screenQueue);
+        if (Array.isArray(nextQueue) && (queueChanged || terminalOutbox.length)) {
+          const visible = new Set(terminalPending(nextQueue, true));
+          let outboxChanged = false, leftPending = false;
+          terminalOutbox = terminalOutbox.filter(entry => {
+            if (visible.has(entry)) {
+              if (!entry.seenInTerminal || entry.leftTerminalAt) {
+                entry.seenInTerminal = true;
+                entry.leftTerminalAt = 0;
+                outboxChanged = true;
+              }
+              return true;
+            }
+            if (entry.accepted) { outboxChanged = true; return false; }
+            if (!entry.err && entry.seenInTerminal && !entry.leftTerminalAt) {
+              entry.leftTerminalAt = Date.now();
+              outboxChanged = true;
+              leftPending = true;
+            }
+            return true;
+          });
+          screenQueue = nextQueue;
+          syncScreenPendingSeen(nextQueue);
+          if (outboxChanged) saveOutbox();
+          if (leftPending && !loading && info.path && listeners.size) loading = load();
+          reconcileOutboxTimers();
+        }
         screenReceived = true;
-        var terminalWorking = active && (screen.working ?? screen.summaryWorking) === true;
+        rt.hasTerminalFrame = active && typeof screen.working === "boolean";
+        var summaryFallback = active && typeof screen.working !== "boolean" && screen.summaryWorking === true && !hasCompletedLastTurn();
+        var terminalWorking = active && (rt.hasTerminalFrame ? screen.working === true : summaryFallback);
         if (terminalWorking) {
           if (Number(sessionStorage.getItem(workingKey)) < Date.now() - 15000) sessionStorage.setItem(workingKey, String(Date.now()));
         } else sessionStorage.removeItem(workingKey);
-        if (active && !terminalWorking && current.cascadeWorking === false) rt.historyToolWorking = false;
-        if (rt.terminalWorking === terminalWorking && rt.liveStatus === status && rt.liveFooter === screen.footer) return;
+        if (active && !terminalWorking && (rt.hasTerminalFrame || current.cascadeWorking === false || hasCompletedLastTurn())) {
+          rt.historyToolWorking = false;
+        }
+        if (active && rt.hasTerminalFrame && !terminalWorking) {
+          var nowScr = Date.now();
+          if (rt.plannerFrame && (!rt.plannerFrame.done ? nowScr - lastLiveFrameAt > 5000 : false)) {
+            rt.plannerFrame = null;
+            syncPlannerThink();
+          }
+          if (rt.runningCommands?.length && nowScr - lastLiveCmdsAt > 5000) {
+            rt.runningCommands = [];
+            ST.familyChanged();
+          }
+        }
+        var wasTerminalWorking = rt.terminalWorking;
+        const interrupted = active && (screen.interrupted ?? (!terminalWorking && rt.terminalInterrupted)) || false;
+        const activity = terminalWorking ? status.replace(/^[⠀-⣿]+\s*/u, "").split(/\s*·\s*/).filter(part => part && !/^\d+\/\d+\s+steps?$/i.test(part.trim())).join(" · ").split(/…|\.{3}/)[0].trim() : "";
+        if (rt.activityName !== activity) {
+          rt.activityName = activity;
+          rt.activitySince = activity ? Date.now() : 0;
+        }
+        if (!queueChanged && rt.terminalWorking === terminalWorking && rt.terminalInterrupted === interrupted && rt.liveStatus === status && rt.liveFooter === screen.footer) return;
+        rt.terminalInterrupted = interrupted;
         var activityChanged = rt.terminalWorking !== terminalWorking || (!!rt.liveStatus !== !!status) || (/\bthinking\b/i.test(rt.liveStatus || "") !== /\bthinking\b/i.test(status));
         rt.terminalWorking = terminalWorking;
+        if (wasTerminalWorking && !terminalWorking) revision = "";
         if (active) {
           var thinking = /\bthinking\b/i.test(status);
           rt.thinkingAt = thinking ? rt.thinkingAt || Date.now() : 0;
+          var scrCompacting = terminalWorking && /\bcompacting\b/i.test(status);
+          if (scrCompacting && !rt.compacting) rt.compacting = { since: Date.now(), fromScreen: true };
+          else if (!scrCompacting && rt.compacting?.fromScreen) rt.compacting = null;
+          else if (!terminalWorking && rt.hasTerminalFrame && rt.compacting && (Date.now() - (rt.compacting.since || 0) > 5000)) rt.compacting = null;
         }
         rt.liveStatus = status; rt.liveFooter = screen.footer;
         var latest = session.turns.at(-1);
@@ -774,22 +1407,102 @@
         var stats = await Promise.all([path, full, database, database + "-wal"].map(file => TSU_LOCAL.stat(file).catch(() => null)));
         return stats.map(function (st) { return st ? st.size + ":" + st.mtime : "-"; }).join("/");
       }
+      function settleIdleTools(allIdle) {
+        var settled = [];
+        var turns = session.turns;
+        for (var i = 0; i < turns.length; i++) {
+          var t = turns[i], isLast = i === turns.length - 1;
+          if (isLast && !allIdle) continue;
+          var changed = false;
+          for (var p of (t.parts || [])) {
+            if (p.kind === "tool" && p.status === "running") {
+              p.status = "done";
+              if (p.agyAction === "update_steps" && typeof p.taskHeading === "string") {
+                p.taskHeading = p.taskHeading.replace(/^Update /, "Updated ");
+              }
+              changed = true;
+            }
+          }
+          if (changed) settled.push(t);
+        }
+        return settled;
+      }
+      function emitWorkingClockIfTicked(working) {
+        if (!(working || terminalOutbox.some(entry => !entry.accepted && !entry.err) || screenQueue.length > 0 || rt.schedules?.some(task => task.status === "running") || rt.tasks.some(task => task.kind === "shell" && task.status === "running" && !task.daemon))) {
+          return;
+        }
+        var nowMs = Date.now();
+        var started = working ? rt.workingStartedAt() : 0;
+        var key = started
+          ? ("e:" + Math.floor(Math.max(0, nowMs - started) / 1000))
+          : ("w:" + Math.floor(nowMs / 1000));
+        if (rt.lastWorkingSecond !== key) {
+          rt.lastWorkingSecond = key;
+          listeners.forEach(fn => fn("status"));
+        }
+      }
       async function follow() {
         if (!document.hidden) refreshQuota();
-        if (!info.path || loading || checking || !TSU_AGY.enabled()) return;
+        if (!TSU_AGY.enabled()) return;
+        // Keep the elapsed-second clock ticking smoothly even while an async transcript load is in flight.
+        if (loading || checking) {
+          emitWorkingClockIfTicked(rt.state() === "working");
+          return;
+        }
+        if (!info.path) return;
+        var curSess = findSession(id);
+        var termConfirmedIdle = !rt.headless() && !rt.sending && rt.hasTerminalFrame && !rt.terminalWorking;
+        var noLiveOwner = !rt.sending && !rt.terminalWorking && curSess && !curSess.workingSince && curSess.cascadeWorking !== true;
+        if (rt.historyToolWorking && (noLiveOwner || termConfirmedIdle || (!rt.sending && hasCompletedLastTurn()))) {
+          rt.historyToolWorking = false;
+        }
+        if ((noLiveOwner && rt.headless() && curSess.tty === "") || termConfirmedIdle || (!rt.headless() && noLiveOwner)) {
+          var nowMs = Date.now();
+          var staleMs = termConfirmedIdle ? 5000 : 10000;
+          if (rt.plannerFrame && !rt.plannerFrame.done && nowMs - lastLiveFrameAt > staleMs) {
+            rt.plannerFrame = null;
+            syncPlannerThink();
+          }
+          if (rt.runningCommands?.length && nowMs - lastLiveCmdsAt > staleMs) {
+            rt.runningCommands = [];
+            ST.familyChanged();
+          }
+        }
         var working = rt.state() === "working";
+        if (!working && rt._lastSoftInterruptAt) rt._lastSoftInterruptAt = 0;
         backgroundWaitSince();
+        if (!working) {
+          var settled = settleIdleTools(true);
+          settled.forEach(t => listeners.forEach(fn => fn("turn", t)));
+        }
         if (working !== observedWorking) {
           observedWorking = working;
           listeners.forEach(fn => fn("status"));
         }
-        if (!rt.headless()) watchPlanner(); else if (plannerWatch) stopPlanner();
+        if (!rt.headless() || working) watchPlanner(); else if (plannerWatch) stopPlanner();
         updateScreen();
-        if ((working || rt.schedules?.some(task => task.status === "running") || rt.tasks.some(task => task.kind === "shell" && task.status === "running")) && rt.lastWorkingSecond !== Math.floor(Date.now()/1000)) { rt.lastWorkingSecond = Math.floor(Date.now()/1000); listeners.forEach(fn => fn("status")); }
+        reconcileOutboxTimers();
+        emitWorkingClockIfTicked(working);
         checking = true;
         try {
           var current = await fileRevision(info.path);
-          if (listeners.size && !loading && current !== revision) await (loading = load(current));
+          var nowChk = Date.now();
+          lastStatAt = nowChk;
+          // If the session file/WAL changed while marked headless (e.g. user ran `agy resume`
+          // in Terminal.app), immediately start watchPlanner() and refresh sessions to reattach tty.
+          if (current !== revision && rt.headless()) {
+            watchPlanner();
+            if (!pending && nowChk - loadedAt >= 3000) refreshAgy().then(() => { if (!rt.headless()) { nextScreen = 0; updateScreen(); } });
+          }
+          var staleWorkingPoll = working && lastLoadAt > 0 && (nowChk - lastLoadAt >= 15000);
+          if (staleWorkingPoll && nowChk - lastForceFullAt >= 45000) {
+            knownSource = "";
+            lastForceFullAt = nowChk;
+          }
+          const checkRestored = !working && nowChk - lastLoadAt >= 2000 &&
+            terminalOutbox.some(entry => entry.restoredAt && !entry.err &&
+              nowChk >= entry.restoredAt + restoreGraceMs && lastHistoryReadAt < entry.restoredAt + restoreGraceMs);
+          if (listeners.size && !loading && (current !== revision || staleWorkingPoll || checkRestored)) await (loading = load(current));
         } catch (e) { console.warn("agy transcript refresh", e); }
         finally { checking = false; }
       }
@@ -801,12 +1514,19 @@
       }
       async function load(observedRevision) {
         var changes = null, appended = [];
-        var scope = hostKey("agy-history-branch-v4:" + (window.TSU_UID || 0) + ":" + id);
+        var scope = hostKey("agy-history-branch-v6:" + (window.TSU_UID || 0) + ":" + id);
         async function applyMessages(messages) {
           rt.contextTokens = messages.contextTokens;
           rt.contextLimit = messages.contextLimit;
           rt.finalAt = messages.finalAt || 0;
           rt.recordedTasks = messages.background || [];
+          if (Array.isArray(messages.runningCommands)) {
+            const keepLive = !messages.runningCommands.length && plannerWatch && rt.runningCommands?.length && (Date.now() - lastLiveCmdsAt < 1500);
+            if (!keepLive && JSON.stringify(rt.runningCommands || []) !== JSON.stringify(messages.runningCommands)) {
+              rt.runningCommands = messages.runningCommands;
+              ST.familyChanged();
+            }
+          }
           rt.notificationTasks = messages.notificationTasks || {};
           session.todo.items = (messages.steps || []).filter(step => step?.title).map((step, index) => ({
             id: String(step.id ?? index + 1), subject: step.title,
@@ -825,29 +1545,43 @@
           session.mode = messages.mode;
           session.statusLabel = [display, effort && effort[1]].filter(Boolean).join(" · ");
           let deadline = performance.now() + 5;
-          let tools;
+          // The cached prefix can end at the checkpoint itself.
+          let tools, prevRole = turns.at(-1)?.compact ? "compact" : "";
           for (const message of messages.events) {
-            if (!turn || message.role === "user_message_chunk") {
+            if (!turn || message.role === "user_message_chunk" || message.role === "compact" || prevRole === "compact") {
               var index = turns.length;
               reuse = hashes[index] && hashes[index] === turnHashes[index] && previous[index] && previous[index] !== pendingTurn;
-              turn = reuse ? previous[index] : { ask: "", parts: [] };
+              const resumed = prevRole === "compact" && message.role !== "user_message_chunk" && message.role !== "compact";
+              const continuation = resumed && continuationAfter(turns);
+              if (reuse && (resumed || previous[index].cont)) reuse = sameSegment(previous[index], continuation);
+              if (reuse) turn = previous[index];
+              else if (message.role === "compact") turn = { compact: message.compact || {}, at: message.at || 0, step: message.step, parts: [] };
+              else if (resumed) turn = continuation;
+              else turn = { ask: "", parts: [] };
               turns.push(turn);
               tools = new Map();
             }
-            if (reuse) continue;
+            prevRole = message.role;
+            if (reuse || message.role === "compact") continue;
             if (performance.now() >= deadline) {
               await new Promise(resolve => setTimeout(resolve, 0));
               deadline = performance.now() + 5;
             }
             if (message.role === "user_message_chunk") {
               turn.agyUserStep = message.step;
-              readPrompt(turn, message.text);
+              readPrompt(turn, message.text, message.images);
               var start = Number.isFinite(message.start_ms) ? message.start_ms : Date.parse(message.created_at);
               if (Number.isFinite(start)) turn.at = start;
             }
             else addEvent(turn, message, tools);
           }
+          // Live output can precede the first persisted event after a checkpoint.
+          // Keep its destination outside the hashed history and ahead of queued prompts.
+          if (turns.at(-1)?.compact) turns.push(continuationAfter(turns));
           var matched = new Set();
+          // Restored and newly submitted prompts must not claim the same record.
+          matchOutboxTurns(turns, matched);
+          const liveCount = optimisticTurns.length;
           optimisticTurns = optimisticTurns.filter(function (entry) {
             // Rewind can put the accepted prompt before its original list position.
             // Its recorded creation time still identifies it as a new submission.
@@ -856,16 +1590,25 @@
             if (index < 0) return true;
             matched.add(index);
             if (liveThoughts.has(entry.turn)) liveThoughts.set(turns[index], liveThoughts.get(entry.turn));
+            if (liveTexts.has(entry.turn)) liveTexts.set(turns[index], liveTexts.get(entry.turn));
+            if (liveErrors.has(entry.turn)) {
+              var transferredErrs = liveErrors.get(entry.turn);
+              liveErrors.set(turns[index], transferredErrs);
+              bindStepAcpErrors(turns[index], transferredErrs);
+            }
             if (entry.turn === pendingTurn) pendingTurn = null;
             // Another identical prompt must match a later transcript entry, even on a later poll.
             optimisticTurns.forEach(other => { if (other !== entry && other.turn.ask === entry.turn.ask) other.start = Math.max(other.start, index + 1); });
             return false;
           });
+          if (optimisticTurns.length !== liveCount) saveOutbox();
+          var liveKeepNow = Date.now();
           turns.forEach(function (turn, index) {
             var prior = previous[index];
-            var thought = liveThoughts.get(turn) || (prior?.at === turn.at && prior?.ask === turn.ask && liveThoughts.get(prior));
-            if (!activeThoughts.has(thought) || turn.parts.includes(thought)) return;
-            var saved = thought.text && turn.parts.findLast(p => p.kind === "agyThinking" && p.text &&
+            var thought = liveThoughts.get(turn) || (sameSegment(prior, turn) && prior.at === turn.at && prior.ask === turn.ask && liveThoughts.get(prior));
+            var keepThought = activeThoughts.has(thought) || (thought?._keepUntil > liveKeepNow);
+            if (!keepThought || turn.parts.includes(thought)) return;
+            var saved = !turn.error && thought.text && turn.parts.findLast(p => p.kind === "agyThinking" && p.text &&
               (thought.text.startsWith(p.text) || p.text.startsWith(thought.text)));
             // A recorded tool or reply closes this thought. Older ACP owners can
             // stream several steps as one string; never replace the closed step.
@@ -873,18 +1616,84 @@
             liveThoughts.set(turn, thought);
             if (saved) turn.parts[turn.parts.indexOf(saved)] = thought;
             else {
+              if (turn.error) {
+                turn.parts.push({kind:"agyError", text:turn.error, agyErrorId:turn.agyErrorId, at:turn.at});
+                delete turn.agyErrorId;
+                delete turn.error;
+              }
               var lastText = turn.parts.at(-1)?.kind === "text";
               turn.parts.splice(turn.parts.length - (lastText ? 1 : 0), 0, thought);
             }
           });
+          turns.forEach(function (turn, index) {
+            var prior = previous[index];
+            var livePart = liveTexts.get(turn) || (sameSegment(prior, turn) && prior.at === turn.at && (prior.wireAsk || prior.ask) === (turn.wireAsk || turn.ask) && liveTexts.get(prior));
+            var keepLiveText = activeTexts.has(livePart) || (livePart?._keepUntil > liveKeepNow);
+            if (!keepLiveText || !livePart?.text || turn.parts.includes(livePart)) return;
+            if (savedReply(turn, livePart)) return;
+            var savedText = !turn.error && turn.parts.findLast(p => p.kind === "text" && p.text &&
+              (livePart.text.startsWith(p.text) || p.text.startsWith(livePart.text)));
+            if (savedText && savedText.text.length >= livePart.text.length) return;
+            liveTexts.set(turn, livePart);
+            if (savedText) turn.parts[turn.parts.indexOf(savedText)] = livePart;
+            else {
+              if (turn.error) {
+                turn.parts.push({kind:"agyError", text:turn.error, agyErrorId:turn.agyErrorId, at:turn.at});
+                delete turn.agyErrorId;
+                delete turn.error;
+              }
+              turn.parts.push(livePart);
+            }
+          });
+          var stepErrChanged = false;
+          turns.forEach(function (turn, index) {
+            var prior = previous[index];
+            var samePrior = sameSegment(prior, turn) && prior.at === turn.at && (prior.wireAsk || prior.ask) === (turn.wireAsk || turn.ask);
+            var stepKey = turn.agyUserStep != null ? String(turn.agyUserStep) : "";
+            var savedStep = stepKey ? stepAcpErrors.get(stepKey) : null;
+            if (savedStep && savedStep.ask && savedStep.ask !== (turn.wireAsk || turn.ask || "")) {
+              stepAcpErrors.delete(stepKey);
+              savedStep = null;
+              stepErrChanged = true;
+            }
+            var errs = liveErrors.get(turn) || (samePrior && liveErrors.get(prior)) || (savedStep && savedStep.errors);
+            if (!errs || !errs.length) return;
+            var existing = new Map();
+            var bump = function (t) { var b = agyErrorBase(t); if (b) existing.set(b, (existing.get(b) || 0) + 1); };
+            (turn.parts || []).forEach(function (p) { if (p.kind === "agyError") bump(p.text); });
+            if (turn.error) bump(turn.error);
+            var reusedTurn = turn === prior;
+            var remaining = [];
+            errs.forEach(function (errText) {
+              var base = agyErrorBase(errText);
+              var have = existing.get(base) || 0;
+              if (have > 0) existing.set(base, have - 1);
+              else remaining.push(errText);
+            });
+            if (!remaining.length) {
+              if (!reusedTurn && stepKey && stepAcpErrors.delete(stepKey)) stepErrChanged = true;
+              if (!reusedTurn) liveErrors.delete(turn);
+              return;
+            }
+            liveErrors.set(turn, errs);
+            if (stepKey && !savedStep) {
+              stepAcpErrors.set(stepKey, { ask: turn.wireAsk || turn.ask || "", errors: errs.slice() });
+              stepErrChanged = true;
+            }
+            remaining.forEach(function (errText) { pushAgyError(turn, errText); });
+          });
+          if (stepErrChanged) saveStepAcpErrors();
           optimisticTurns.forEach(entry => turns.push(entry.turn));
           if (turnHashes.length && hashes.length === turns.length && previous.length === turnHashes.length && turns.length >= previous.length &&
+              sameSegment(previous.at(-1), turns[previous.length - 1]) &&
               turnHashes.slice(0, -1).every((h, i) => h === hashes[i])) {
             changes = [];
             var index = previous.length - 1;
             if (index >= 0 && hashes[index] !== turnHashes[index]) {
               var last = previous[index];
+              delete last.agyErrorCount; delete last.agyErrorId;
               delete last.stats; delete last.error; delete last.answer; delete last.thinking;
+              delete last.images; delete last.wireAsk;
               Object.assign(last, turns[index]);
               changes.push(last);
             }
@@ -894,6 +1703,12 @@
           turnHashes = hashes;
           knownPrefix = messages.prefix || "";
           knownSource = messages.notificationTasks ? messages.source || "" : "";
+          var curInfo = findSession(id);
+          var stillWorking = rt.sending || rt.terminalWorking || curInfo?.cascadeWorking === true || !!curInfo?.workingSince || (rt.plannerFrame && !rt.plannerFrame.done) || !!rt.runningCommands?.length;
+          if (!stillWorking && rt.historyToolWorking && curInfo && !curInfo.workingSince && curInfo.cascadeWorking !== true) {
+            rt.historyToolWorking = false;
+          }
+          settleIdleTools(!stillWorking && !rt.historyToolWorking);
         }
         try {
           let before = observedRevision;
@@ -901,13 +1716,18 @@
             cacheChecked = true;
             historyProgress(-1);
             if (info.path) before ||= await fileRevision(info.path);
-            var cached = before ? await TSU_LOCAL.cachedHistory(scope, before).catch(() => []) : [];
+            // Stale-while-revalidate: load cached turns even when .db-wal / transcript changed
+            // since last session, so the UI paints immediately and the follow-up load() sends
+            // --known-prefix / --known-turns to fetch only the tiny delta instead of 20MB+.
+            var cached = await TSU_LOCAL.cachedHistory(scope).catch(() => []);
             var head = cached.shift();
             if (head && cached.length === head.turnHashes?.length) {
+              var exactHit = !!before && head.fileRevision === before;
               await applyMessages({...head, reuseTurns: 0, events: cached.flat()});
-              revision = before;
-              // Reconcile live state after publishing the validated history to ready().
-              queueMicrotask(() => { if (listeners.size && !loading) loading = load(); });
+              if (!exactHit) knownSource = "";
+              revision = exactHit ? before : (head.fileRevision || "");
+              // Reconcile live state (or fetch incremental delta) right after painting cache.
+              queueMicrotask(() => { if (listeners.size && !loading) loading = load(before); });
               return;
             }
           }
@@ -921,26 +1741,72 @@
           if (knownPrefix && turnHashes.length) {
             args.push("--known-prefix", knownPrefix, "--known-turns", String(turnHashes.length - 1), "--known-last", turnHashes.at(-1));
           }
+          const readStartedAt = Date.now();
           var messages = await readAgy(args, null, rt.historyProgress != null ? historyProgress : null);
+          if ("compacting" in messages) {
+            rt.compacting = messages.compacting && typeof messages.compacting === "object"
+              ? { step: messages.compacting.step, since: messages.compacting.since || Date.now() }
+              : (rt.compacting?.fromScreen ? rt.compacting : null);
+          }
           if (!messages.unchanged) rt.historyToolWorking = messages.foregroundToolWorking === true;
           if (messages.unchanged) {
+            var seededFrame = syncHistoryPlannerFrame(messages.plannerFrame);
             revision = before;
+            lastHistoryReadAt = readStartedAt;
+            lastLoadAt = Date.now();
             changes = [];
+            if (matchOutboxTurns(session.turns)) listeners.forEach(fn => fn("status"));
+            reconcileOutboxTimers();
+            if (seededFrame) {
+              var seededTurn = rt.plannerTurn();
+              if (seededTurn) changes.push(seededTurn);
+              if (plannerLastTurn && plannerLastTurn !== seededTurn && session.turns.includes(plannerLastTurn)) changes.push(plannerLastTurn);
+              plannerLastTurn = seededTurn || null;
+            }
             return;
           }
           var oldPrefix = knownPrefix;
           await applyMessages(messages);
-          var {events, ...metadata} = messages;
-          var pages = [];
+          var seededFrame = syncHistoryPlannerFrame(messages.plannerFrame);
+          if ((rt.plannerFrame && !rt.plannerFrame.done) || rt.runningCommands?.length || rt.historyToolWorking) {
+            if (rt.runningCommands?.length) lastLiveCmdsAt = Date.now();
+            watchPlanner();
+            listeners.forEach(fn => fn("status"));
+          }
+          var currentFrameTurn = rt.plannerTurn();
+          if (changes !== null) {
+            if (plannerLastTurn && plannerLastTurn !== currentFrameTurn && session.turns.includes(plannerLastTurn) && !changes.includes(plannerLastTurn)) {
+              changes.push(plannerLastTurn);
+            }
+            if (currentFrameTurn && (seededFrame || currentFrameTurn !== plannerLastTurn) &&
+                !appended.includes(currentFrameTurn) && !changes.includes(currentFrameTurn)) {
+              changes.push(currentFrameTurn);
+            }
+          }
+          plannerLastTurn = rt.plannerFrame ? (currentFrameTurn || null) : null;
+          var {events, plannerFrame: _transientFrame, ...metadata} = messages;
+          var pages = [], prevPageRole = "";
           for (var event of events) {
-            if (!pages.length || event.role === "user_message_chunk") pages.push([]);
+            if (!pages.length || event.role === "user_message_chunk" || event.role === "compact" || prevPageRole === "compact") pages.push([]);
             pages.at(-1).push(event);
+            prevPageRole = event.role;
           }
           metadata.fileRevision = before;
           TSU_LOCAL.cacheHistory(scope, metadata, pages, messages.reuseTurns || 0, oldPrefix).catch(() => {});
           revision = before;
-        } catch (e) { if (!session.turns.length) session.turns = [{ note: e.message, parts: [] }]; }
-        finally { historyProgress(null); loading = null; listeners.forEach(function (f) { try { if (changes === null) f("reset"); else { changes.forEach(t => f("turn", t)); appended.forEach(t => f("append", t)); f("status"); } } catch (e) { console.error(e); } }); }
+          lastHistoryReadAt = readStartedAt;
+          lastLoadAt = Date.now();
+          reconcileOutboxTimers();
+        } catch (e) {
+          console.warn("agy load failed", id, e);
+          knownSource = "";
+          knownPrefix = "";
+          lastLoadAt = Date.now();
+          if (!session.turns.length || (session.turns.length === 1 && session.turns[0]?.studioError)) {
+            session.turns = [{ studioError: e.message, at: Date.now(), parts: [] }];
+          }
+        }
+        finally { historyProgress(null); loading = null; listeners.forEach(function (f) { try { if (changes === null) { f("reset"); f("status"); } else { changes.forEach(t => f("turn", t)); appended.forEach(t => f("append", t)); f("status"); } } catch (e) { console.error(e); } }); }
       }
       async function outboundMessage(message, images) {
         var outbound = message;
@@ -951,6 +1817,7 @@
             if (!extension) throw new Error("不支持的图片格式：" + image.media_type);
             path = TSU_LOCAL.info().home + "/Library/Application Support/Vibing Studio/shots/shot-" + crypto.randomUUID() + "." + extension;
             await TSU_LOCAL.write(path, Uint8Array.from(atob(image.data), ch => ch.charCodeAt(0)));
+            image.path = path;
           }
           outbound = outbound.replace(image.tag, () => "@" + JSON.stringify(path));
         }
@@ -958,6 +1825,16 @@
       }
       var rt = {
         agent: agent, sid: id, label: "Google Antigravity", terminalWorking: restoredWorking, tasks: [], stream: null,
+        plannerTurn: function () { return resolveFrameTurn(session.turns, rt.plannerFrame); },
+        deliverySample: function (includeIdle) {
+          const awaiting = terminalOutbox.filter(entry => !entry.accepted && !entry.err);
+          const pending = awaiting.length + optimisticTurns.length;
+          if (!includeIdle && !pending && !outboxSaveFailed) return null;
+          const oldest = Math.min(awaiting[0]?.at ?? Infinity, optimisticTurns[0]?.turn.at ?? Infinity);
+          return {sid:id, connector:"agy", subscribers:listeners.size, polling:checking, loading:!!loading, lastStatAt,
+            pending, oldestMs:pending ? Math.max(0, Date.now() - oldest) : 0, lastHistoryReadAt,
+            recovering:awaiting.filter(entry => entry.restoredAt).length, outboxSaveFailed};
+        },
         question: function () {
           const part = session.turns.at(-1)?.parts?.find(p => p.status === "running" && p.ask?.questions.length);
           return part?.ask || null;
@@ -1020,7 +1897,16 @@
         state: function () {
           var child = findSession(id)?.subagent;
           if (child) return child.status === "running" ? "working" : "idle";
-          if (findSession(id)?.cascadeWorking === true || rt.historyToolWorking) return "working";
+          if (!rt.headless() && rt.hasTerminalFrame && !rt.terminalWorking) {
+            // Only keep working if watch_planner pushed a fresh live frame/command within 5s.
+            var nowSt = Date.now();
+            if ((rt.plannerFrame && !rt.plannerFrame.done && nowSt - lastLiveFrameAt <= 5000) || (rt.runningCommands?.length && nowSt - lastLiveCmdsAt <= 5000)) return "working";
+            return "idle";
+          }
+          if (rt.compacting || (rt.plannerFrame && !rt.plannerFrame.done) || rt.runningCommands?.length) return "working";
+          if (!rt.headless() && rt.hasTerminalFrame) return rt.terminalWorking ? "working" : "idle";
+          if (rt.interruptedLabel()) return "idle";
+          if ((findSession(id)?.cascadeWorking === true && !hasCompletedLastTurn()) || rt.historyToolWorking) return "working";
           if (!rt.headless()) return rt.sending || rt.terminalWorking ? "working" : "idle";
           var start = workingSince || findSession(id)?.workingSince;
           if (start && rt.finalAt >= start && !pendingTurn) return "idle";
@@ -1063,18 +1949,25 @@
         },
         cwd: function () { return info && info.cwd || ""; },
         todo: function () { return session.todo.items; },
+        pending: terminalPending,
+        cancelUnsent: (li, at) => !!removeOutboxFailure(li, at),
+        editUnsent: function (li, at) {
+          const entry = removeOutboxFailure(li, at);
+          return entry && { text: entry.text, images: entry.images || [] };
+        },
         pendingMsgs: function () {
-          return Math.max(optimisticTurns.filter(entry => entry.followup).length, findSession(id)?.queuedInputs || 0);
+          return Math.max(terminalPending().filter(entry => !entry.err).length, optimisticTurns.filter(entry => entry.followup).length, findSession(id)?.queuedInputs || 0);
         },
         cost: function () { return 0; },
         tail: function () { return ""; },
         headless: function () { return !/^ttys[0-9]+$/.test(findSession(id)?.tty || ""); },
-        thinkSince: function () { return rt.thinkingAt || 0; },
+        thinkSince: function () { return rt.thinkingAt || rt.plannerThinkAt || 0; },
+        interruptedLabel: function () { return rt.terminalInterrupted && !rt.sending && !rt.stream ? "Interrupted" : ""; },
         backgroundWaitSince: backgroundWaitSince,
         backgroundWaitTimeout: function () {
           var next = null;
           for (var task of rt.tasks) {
-            if (task.kind !== "shell" || task.status !== "running") continue;
+            if (task.kind !== "shell" || task.status !== "running" || task.daemon) continue;
             var record = task;
             if (task.clock) {
               var matches = Object.entries(rt.notificationTasks || {}).filter(([id, t]) =>
@@ -1095,24 +1988,56 @@
           return Date.parse(findSession(id)?.subagent?.createdAt) || session.turns.at(-1)?.at;
         },
         sendTerminal: async function (message, images) {
+          if (!rt.headless()) {
+            // Serialize writing to the same terminal, independently of model responses.
+            const entry = {text:message, images, delivery:"sending", at:Date.now(), start:turnHashes.length};
+            const track = images?.length || !isAgyCommand(message);
+            if (track) {
+              terminalOutbox.push(entry);
+              saveOutbox();
+              listeners.forEach(fn => fn("status"));
+            }
+            const delivery = terminalDelivery.then(async () => {
+              const outbound = await outboundMessage(message, images);
+              entry.wire = outbound;
+              if (track) saveOutbox();
+              const args = ["--send-iterm", id, "--message=" + outbound];
+              if (!images?.length && isAgyCommand(outbound)) args.push("--slash-command");
+              const res = await readAgy(args);
+              if (track) {
+                entry.dispatchedAt = Date.now();
+                saveOutbox();
+              }
+              return res;
+            });
+            terminalDelivery = delivery.catch(() => {
+              terminalOutbox = terminalOutbox.filter(row => row !== entry);
+              saveOutbox();
+              listeners.forEach(fn => fn("status"));
+            });
+            return delivery;
+          }
           var followup = rt.sending || rt.state() === "working";
           var localTurn;
           if (!followup) { rt.sending = true; waitingSince = 0; }
-          if (rt.headless()) {
-            var at = Date.now();
-            localTurn = {ask:message, at:at, parts:[], pendingDelivery:true};
-            if (images?.length) localTurn.images = images.map(im => im.path && !im.data ? attachment(im.path) : im);
-            optimisticTurns.push({turn:localTurn, followup, start:session.turns.length - optimisticTurns.length});
-            if (!followup) workingSince = at;
-            pendingTurn = localTurn;
-            session.turns.push(localTurn);
-            listeners.forEach(fn => fn("append", localTurn));
-            listeners.forEach(fn => fn("status"));
-          }
+          var at = Date.now();
+          localTurn = {ask:message, at:at, parts:[], pendingDelivery:true};
+          if (images?.length) localTurn.images = images.map(outboxImage);
+          optimisticTurns.push({turn:localTurn, followup, start:turnHashes.length});
+          saveOutbox();
+          if (!followup) workingSince = at;
+          pendingTurn = localTurn;
+          session.turns.push(localTurn);
+          listeners.forEach(fn => fn("append", localTurn));
+          listeners.forEach(fn => fn("status"));
           try {
             var outbound = await outboundMessage(message, images);
-            if (localTurn) localTurn.wireAsk = outbound;
-            var chunks = new Map(), liveThought, latestThought;
+            localTurn.wireAsk = outbound;
+            if (images?.length) {
+              localTurn.images = images.map(outboxImage);
+              saveOutbox();
+            }
+            var chunks = new Map(), liveThought, latestThought, latestText;
             var args = ["--send", id, "--message=" + outbound];
             if (!images?.length && isAgyCommand(outbound)) args.push("--slash-command");
             if (preferred && rt.headless()) args.push("--model", preferred.id);
@@ -1135,37 +2060,96 @@
                   liveThought.streaming = false;
                   liveThought = null;
                 }
+                if (!event.thinking && !event.delta) {
+                  if (latestText) { latestText.acpLive = false; activeTexts.delete(latestText); latestText = null; }
+                  chunks.delete(event.step || "acp");
+                }
                 listeners.forEach(fn => fn("status"));
                 if (!event.delta && !event.thinking) return;
               }
               if (event.delta) rt.streamingText = true;
-              var turn = session.turns.findLast(t => t.ask === message && (t === localTurn || !optimisticTurns.some(e => e.turn === t)));
-              if (!turn || turn.ask !== message) return;
+              var turn = session.turns.findLast(t => (t.wireAsk === outbound || t.ask === message) && (t === localTurn || !optimisticTurns.some(e => e.turn === t)));
+              if (!turn && localTurn && session.turns.includes(localTurn)) turn = localTurn;
+              if (!turn) return;
+              if (turn.agyUserStep != null) turn = resolveFrameTurn(session.turns, {userStep:turn.agyUserStep}) || turn;
               if (event.thinking) {
                 if (!liveThought) {
                   activeThoughts.delete(latestThought);
                   latestThought = liveThought = {kind:"agyThinking", text:"", streaming:true};
                   activeThoughts.add(liveThought);
+                  if (latestText) { latestText.acpLive = false; activeTexts.delete(latestText); latestText = null; }
                   chunks.delete(event.step);
                 }
                 liveThoughts.set(turn, liveThought);
                 var delta = event.delta || "";
                 liveThought.text = delta.startsWith(liveThought.text) ? delta : liveThought.text + delta;
-                var stored = turn.parts.findLast(p => p !== liveThought && p.kind === "agyThinking" && !p.streaming && liveThought.text && p.text &&
+                var stored = !turn.error && turn.parts.findLast(p => p !== liveThought && p.kind === "agyThinking" && !p.streaming && liveThought.text && p.text &&
                   (p.text.startsWith(liveThought.text) || liveThought.text.startsWith(p.text)));
                 if (stored && turn.parts.at(-1) === stored && stored.text.length < liveThought.text.length && !turn.parts.includes(liveThought)) turn.parts[turn.parts.indexOf(stored)] = liveThought;
-                else if (!stored && !turn.parts.includes(liveThought)) turn.parts.push(liveThought);
+                else if (!stored && !turn.parts.includes(liveThought)) {
+                  if (turn.error) {
+                    turn.parts.push({kind:"agyError", text:turn.error, agyErrorId:turn.agyErrorId, at:turn.at});
+                    delete turn.agyErrorId;
+                    delete turn.error;
+                  }
+                  turn.parts.push(liveThought);
+                }
                 listeners.forEach(fn => fn("turn", turn));
                 return;
               }
-              if (turn.agyTextSteps?.has(event.step) || (event.step === "acp" && turn.answer)) return;
-              var part = chunks.get(event.step);
-              if (!part) {
-                part = {kind:"text", text:"", whole:true, phase:"final"};
-                chunks.set(event.step, part);
+              if (!event.delta || turn.agyTextSteps?.has(event.step)) return;
+              var warnErr = parseAgyWarningError(event.delta, true);
+              if (warnErr) {
+                if (liveThought) { liveThought.streaming = false; liveThought = null; }
+                if (latestText) { latestText.acpLive = false; activeTexts.delete(latestText); latestText = null; }
+                chunks.delete(event.step);
+                rememberLiveAcpError(turn, warnErr);
+                listeners.forEach(fn => fn("turn", turn));
+                listeners.forEach(fn => fn("status"));
+                return;
               }
-              if (!turn.parts.includes(part)) turn.parts.push(part);
+              var part = chunks.get(event.step);
+              if (!part && turn.error && !/\S/.test(event.delta)) return;
+              if (!part) {
+                part = {kind:"text", text:"", whole:true, phase:"final", acpLive:true};
+                chunks.set(event.step, part);
+                if (latestText) { latestText.acpLive = false; activeTexts.delete(latestText); }
+                latestText = part;
+                activeTexts.add(part);
+              }
               part.text += event.delta;
+              liveTexts.set(turn, part);
+              if (savedReply(turn, part)) {
+                const duplicate = turn.parts.indexOf(part);
+                if (duplicate >= 0) {
+                  turn.parts.splice(duplicate, 1);
+                  listeners.forEach(fn => fn("turn", turn));
+                }
+                return;
+              }
+              if (!turn.parts.includes(part)) {
+                if (turn.error) {
+                  turn.parts.push({kind:"agyError", text:turn.error, agyErrorId:turn.agyErrorId, at:turn.at});
+                  delete turn.agyErrorId;
+                  delete turn.error;
+                }
+                turn.parts.push(part);
+              }
+              var mergedErr = part.acpLive && parseAgyWarningError(part.text, false);
+              if (mergedErr) {
+                var pi = turn.parts.indexOf(part);
+                if (pi >= 0) turn.parts.splice(pi, 1);
+                part.acpLive = false;
+                activeTexts.delete(part);
+                if (liveTexts.get(turn) === part) liveTexts.delete(turn);
+                if (latestText === part) latestText = null;
+                chunks.delete(event.step);
+                if (liveThought) { liveThought.streaming = false; liveThought = null; }
+                rememberLiveAcpError(turn, mergedErr);
+                listeners.forEach(fn => fn("turn", turn));
+                listeners.forEach(fn => fn("status"));
+                return;
+              }
               listeners.forEach(fn => fn("turn", turn));
             });
             if (localTurn?.pendingDelivery && !result?.queued) {
@@ -1181,19 +2165,25 @@
           }
           catch (error) {
             if (localTurn) {
+              const before = optimisticTurns.length;
               optimisticTurns = optimisticTurns.filter(entry => entry.turn !== localTurn);
+              if (optimisticTurns.length !== before) saveOutbox();
               session.turns = session.turns.filter(t => t !== localTurn);
               if (pendingTurn === localTurn) pendingTurn = null;
               listeners.forEach(fn => fn("reset"));
             }
             throw error;
           } finally {
+            var keepUntil = Date.now() + 15000;
+            if (latestThought) latestThought._keepUntil = keepUntil;
             activeThoughts.delete(latestThought);
+            if (latestText) { latestText.acpLive = false; latestText._keepUntil = keepUntil; activeTexts.delete(latestText); }
             if (!followup) {
               // The connector can acknowledge a prompt before its worker finishes.
               acknowledgedStart = findSession(id)?.workingSince || 0;
               displayedStart = workingSince || acknowledgedStart;
               rt.sending = false;
+              rt.interrupting = false;
               rt.thinkingAt = 0;
               rt.streamingText = false;
               workingSince = 0;
@@ -1204,7 +2194,78 @@
           }
         }, send: no, sendNow: no, interrupt: function () {
           if (!rt.canInterrupt()) return false;
-          readAgy(["--interrupt", id]).catch(error => {
+          var now = Date.now();
+          if (rt.interrupting && now - (rt._interruptAt || 0) < 1200) return true;
+          var force = !!rt._lastSoftInterruptAt && (now - rt._lastSoftInterruptAt >= 1200) && (now - rt._lastSoftInterruptAt <= 25000);
+          rt.interrupting = true;
+          rt._interruptAt = now;
+          rt._lastSoftInterruptAt = force ? 0 : now;
+          clearTimeout(rt._interruptTimer);
+          rt._interruptTimer = setTimeout(function () {
+            if (rt.interrupting) { rt.interrupting = false; listeners.forEach(fn => fn("status")); }
+          }, 12000);
+          listeners.forEach(fn => fn("status"));
+          var pollOnce = function () {
+            refreshAgy().then(function () {
+              if (!loading) loading = load();
+              updateScreen();
+              if (rt.state() !== "working" && rt.interrupting) {
+                rt.interrupting = false;
+                rt._lastSoftInterruptAt = 0;
+                clearTimeout(rt._interruptTimer);
+                listeners.forEach(fn => fn("status"));
+              }
+            }).catch(function () {});
+          };
+          var iArgs = force ? ["--interrupt", id, "--force"] : ["--interrupt", id];
+          readAgy(iArgs).then(function (res) {
+            if (res && res.idle) {
+              rt.interrupting = false;
+              rt._lastSoftInterruptAt = 0;
+              clearTimeout(rt._interruptTimer);
+              rt.plannerFrame = null;
+              rt.plannerThinkAt = 0;
+              rt.runningCommands = [];
+              rt.historyToolWorking = false;
+              rt.terminalWorking = false;
+              rt.thinkingAt = 0;
+              rt.streamingText = false;
+              rt._stall = null;
+              if (!rt.sending || (workingSince && Date.now() - workingSince > 8000)) {
+                rt.sending = false;
+                workingSince = 0;
+                acknowledgedStart = 0;
+                displayedStart = 0;
+                pendingTurn = null;
+              }
+              listeners.forEach(fn => fn("status"));
+              ST.familyChanged();
+              pollOnce();
+              var enUi = !!(window.TSU_I18N && TSU_I18N.lang && TSU_I18N.lang() === "en");
+              listeners.forEach(fn => fn("notice", enUi ? "Session is already idle; status synced" : "会话已空闲，已同步状态"));
+              return;
+            }
+            if (res && res.interrupted === false) {
+              rt.interrupting = false;
+              clearTimeout(rt._interruptTimer);
+              listeners.forEach(fn => fn("status"));
+              var enUi2 = !!(window.TSU_I18N && TSU_I18N.lang && TSU_I18N.lang() === "en");
+              listeners.forEach(fn => fn("notice", enUi2 ? "No active AGY turn to interrupt" : "未找到可中断的 AGY 活动回合"));
+              return;
+            }
+            if (res && (res.forced || res.background)) {
+              var enUi3 = !!(window.TSU_I18N && TSU_I18N.lang && TSU_I18N.lang() === "en");
+              listeners.forEach(fn => fn("notice", res.forced
+                ? (enUi3 ? "Force interrupt signal sent" : "已发送强制中断信号")
+                : (enUi3 ? "Interrupt signal sent to background session" : "已向后台会话发送中断信号")));
+            }
+            pollOnce();
+            setTimeout(function () { if (rt.state() === "working") pollOnce(); }, 500);
+            setTimeout(function () { if (rt.state() === "working") pollOnce(); }, 1600);
+          }, function (error) {
+            rt.interrupting = false;
+            clearTimeout(rt._interruptTimer);
+            listeners.forEach(fn => fn("status"));
             listeners.forEach(fn => fn("notice", String(error.message || error)));
           });
           return true;
@@ -1268,6 +2329,10 @@
           // 它装的钩子、MCP 服务器、插件、技能……（eco.js）：就在它自己这一页里
           if (c.id === "agy" && local() && !nadosNative.remote && fd && fd.found && C.on("agy"))
             out.push({ key: "agy.sessions", kind: "info", label: "查看会话", value: "左侧 Agents → Google Antigravity" });
+          if (c.id === "codex" && local() && !nadosNative.remote && fd?.found) {
+            if (window.TSU_CODEX_APP_ACCESS) out.push(...TSU_CODEX_APP_ACCESS.fields());
+            if (nadosNative.platform !== "windows" && window.TSU_CODEX_DAEMON) out.push(...TSU_CODEX_DAEMON.fields());
+          }
           if (c.id === "dsh" && local() && !nadosNative.remote && window.TSU_UI_LOCAL)
             out.push({ key: "dsh.sendSetup", must: true, label: "桌面会话发送", kind: "button", text: "连接桌面端", act: "dsh-install",
               desc: dshSetupStatus || "将 Studio 随附的发送连接器安装到 DSH 桌面和后台配置。请先保存工作并退出 DSH，再点击连接。" });
@@ -1277,8 +2342,16 @@
         // 不放「重新检测」：检测是自动的（打开 App、隔一会儿、打开这一页时都会查）
         return out;
       },
-      change: function (k, v) { var id = String(k).replace(/\.on$/, ""); if (id !== k) C.set(id, !!v); },
+      change: function (k, v) {
+        if (k === "codex.appAccess" || k === "codex.appAccessSeconds" || k === "codex.appAccessNotify")
+          return TSU_CODEX_APP_ACCESS.change(k, v);
+        if (k === "codex.autoUpdate") return TSU_CODEX_DAEMON.setAutoUpdate(v);
+        var id = String(k).replace(/\.on$/, "");
+        if (id !== k) C.set(id, !!v);
+      },
       action: async function (what) {
+        if (what === "codex-read") return TSU_CODEX_DAEMON.read();
+        if (what === "codex-restart") return TSU_CODEX_DAEMON.restart();
         if (what === "dsh-install") {
           if (dshInstalling) return;
           dshInstalling = true;

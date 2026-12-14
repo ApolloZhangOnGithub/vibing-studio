@@ -27,6 +27,10 @@
 
   // 菜单栏中间空着的那段（.sp）当标题栏：按下拖窗口、双击同标题栏。菜单栏收起来（窗口全屏、调度中心、启动台）时不算
   var lastRegions = "", rq = 0;
+  let watchedTabs;
+  const watchedItems = new Set();
+  const tabsChanges = new MutationObserver(regionsSoon);
+  const tabsResize = new ResizeObserver(regionsSoon);
   function regions() {
     rq = 0;
     var out = [], mb = document.getElementById("menubar"), desk = document.getElementById("desktop");
@@ -34,7 +38,36 @@
     // 只算按钮之间的空白：左边红黄绿和边栏按钮（.ts-btn）的右边，到右边第一个按钮（◐ 等）的左边——按钮自己要能点
     if (root.classList.contains("termapp")) {
       var bar = document.querySelector("#win .bar");
-      if (bar && !root.classList.contains("native-full")) {
+      const tabs = root.classList.contains("st-focus") && document.querySelector("#win .tgroup.on .gtabs");
+      if (watchedTabs !== tabs) {
+        tabsChanges.disconnect();
+        tabsResize.disconnect();
+        watchedItems.clear();
+        if (watchedTabs) watchedTabs.removeEventListener("scroll", regionsSoon);
+        if (tabs) {
+          tabsChanges.observe(tabs, {childList:true, subtree:true, attributes:true, characterData:true});
+          tabsResize.observe(tabs);
+          tabs.addEventListener("scroll", regionsSoon, {passive:true});
+        }
+        watchedTabs = tabs;
+      }
+      if (tabs && !document.querySelector("#win .tov-groups")) {
+        const r = tabs.getBoundingClientRect();
+        let left = Math.max(0, r.left);
+        const right = Math.min(innerWidth, r.right);
+        for (const item of watchedItems) {
+          if (item.parentElement !== tabs) { tabsResize.unobserve(item); watchedItems.delete(item); }
+        }
+        const occupied = Array.from(tabs.children, child => {
+          if (!watchedItems.has(child)) { tabsResize.observe(child); watchedItems.add(child); }
+          return child.getBoundingClientRect();
+        }).filter(box => box.width && box.right > left && box.left < right).sort((a,b) => a.left - b.left);
+        for (const box of occupied) {
+          if (box.left > left) out.push({x:left, y:r.top, w:box.left-left, h:r.height});
+          left = Math.max(left, box.right);
+        }
+        if (right > left) out.push({x:left, y:r.top, w:right-left, h:r.height});
+      } else if (!tabs && bar && !root.classList.contains("native-full")) {
         // 按钮、地址栏之间的空白都能拖（地址栏在正中，把空白分成左右两段）
         var br = bar.getBoundingClientRect(), x = br.left + (inset || 70) + 10, spans = [];
         // 能点的都不算拖动区：按钮、地址栏、右上角的布局开关（.st-lay 是一组按钮）、以后加的控件标 data-nodrag 就行
@@ -64,6 +97,7 @@
   }
   function regionsSoon() { if (!rq) rq = requestAnimationFrame(regions); }
   window.addEventListener("resize", regionsSoon);
+  document.addEventListener("studio-focus-group", regions);
   // Paimon Terminal：标题栏里的按钮是后加的（边栏按钮）、会显示 / 隐藏：变了就重算拖动区
   if (root.classList.contains("termapp")) document.addEventListener("DOMContentLoaded", function () {
     var bar = document.querySelector("#win .bar");

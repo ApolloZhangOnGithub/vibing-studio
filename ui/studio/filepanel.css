@@ -52,9 +52,8 @@ html.light .fp {
 .fp-chev { flex: none; display: inline-flex; width: 12px; color: var(--fp-faint); font-style: normal; transition: transform .12s ease; }
 .fp-chev svg { width: 12px; height: 12px; }
 .fp-chev.open { transform: rotate(90deg); }
-.fp-ico { flex: none; display: inline-flex; color: var(--fp-dim); font-style: normal; }
+.fp-ico { flex: none; display: inline-flex; color: var(--st-blue); font-style: normal; }
 .fp-ico svg { width: 15px; height: 15px; }
-.fp-row.on .fp-ico { color: var(--fp-fg); }
 .fp-nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .fp-nm b, .fp-dir b { color: var(--fp-acc); font-weight: 600; }
 /* 按名字筛出来的：文件名，后面淡的是它在哪个文件夹 */

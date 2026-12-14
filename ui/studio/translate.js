@@ -84,8 +84,25 @@
       });
     }, function () { return {}; });
   }
+  var bc = null;
+  try {
+    if (typeof BroadcastChannel === "function") {
+      bc = new BroadcastChannel("tsu-translate");
+      bc.onmessage = function (ev) {
+        var list = ev && ev.data && ev.data.put;
+        if (!Array.isArray(list) || !list.length) return;
+        var hit = 0;
+        list.forEach(function (x) {
+          if (!x || !x.k) return;
+          if (!MEM.has(x.k) || MEM.get(x.k) !== x.o) { MEM.set(x.k, x.o); FLY.delete(x.k); LMISS.delete(x.k); RETRY.delete(x.k); hit++; }
+        });
+        if (hit) changed();
+      };
+    }
+  } catch (e) { bc = null; }
   function localPut(list) { // [{ k, o }]
     if (!list.length) return;
+    if (bc) try { bc.postMessage({ put: list }); } catch (e) {}
     db().then(function (d) {
       var now = Date.now();
       if (!d) { var m = ls(); list.forEach(function (x) { m[x.k] = { o: x.o, t: now }; }); lsSave(); return; }
@@ -138,7 +155,8 @@
     if (!src || !needs(src, to)) return s;
     var k = keyOf(to, src);
     if (MEM.has(k)) return MEM.get(k) || s;
-    if (FLY.has(k) || PEND.has(k) || (LMISS.has(k) && !netOK(k))) return s; // 在队里 / 路上，或者试满了还没到点：先照原文
+    if (FLY.has(k) || PEND.has(k)) { promote(k, ctx, "task"); return s; }
+    if (LMISS.has(k) && !netOK(k)) return s; // 在队里 / 路上，或者试满了还没到点：先照原文
     PEND.set(k, { k: k, src: src, to: to, ctx: ctx ? String(ctx) : "" });
     if (!timer) timer = setTimeout(flush, WAIT);
     return s;
@@ -170,11 +188,11 @@
     all.forEach(function (x) { FLY.add(x.k); });
     lookLocal(all).then(function (miss) { enqueue(miss, "task"); });
   }
-  var stats = { warm: 0, local: 0, server: 0, model: 0, requests: 0, failed: 0, limited: 0, last: "" }; // 看缓存有没有用（测试、调试用）：warm = 起来时从本机读进内存的条数；limited = 被限流几次；last = 上一次出错
+  var stats = { foregroundBatches: 0, backgroundBatches: 0, warm: 0, local: 0, server: 0, model: 0, requests: 0, failed: 0, limited: 0, last: "" }; // 看缓存有没有用（测试、调试用）：warm = 起来时从本机读进内存的条数；limited = 被限流几次；last = 上一次出错
   // ---- 发请求：两条队（任务标题、回复），同一种语言的不管哪个 agent 的都进同一批；同时在路上的最多：回复 2 个、任务 1 个——
   //   有在路上的时候新来的在队里攒着，回来了一起发（以前一个 agent 一批、来一条发一条：任务标题多是一条一个请求，几个 agent 一起跑，
   //   服务器每分钟 20 次一会儿就满，满了这一页的翻译整个停一分钟、到点又一起发、又满）。任务标题两批之间至少隔 2 秒。
-  //   回复先发；同一条队里新的先发（刚说完的那几段先翻，旧的历史排在后面）。
+  //   每次取批时重算前台，当前会话先翻最新内容，后台按入队顺序。
   //   限流（429）：照服务器给的 retryAfter 等，东西都还在队里，到点接着发；余额不足、没登录：停 10 分钟，也还在队里。
   //   出错（5xx、超时、断网）：这一批 4 秒、12 秒、36 秒后再试，满 4 次放下（5 分钟后用到时再要）
   var QUEUE = { task: new Map(), reply: new Map() }, INFL = { task: 0, reply: 0 }, MAXF = { task: 1, reply: 2 }, LAST = { task: 0, reply: 0 }, TASK_GAP = 2000, seqN = 0, pumpT = 0, pumpAt = 0;
@@ -185,6 +203,15 @@
   }
   function pumpLater(t) { if (pumpT && pumpAt <= t) return; clearTimeout(pumpT); pumpAt = t; pumpT = setTimeout(function () { pumpT = 0; pumpAt = 0; pump(); }, Math.max(0, t - Date.now())); }
   function pauseFor(ms) { pauseTill = Math.max(pauseTill, Date.now() + ms); pumpLater(pauseTill); }
+  function activeContext() {
+    return window.TSU_TERM?.front()?.ws?.active?.program?.agentId || "";
+  }
+  // A cache key may have been requested by more than one tab.
+  function promote(k, ctx, kind) {
+    if (!ctx || ctx !== activeContext()) return;
+    const entry = QUEUE[kind].get(k) || (kind === "reply" ? RPEND : PEND).get(k);
+    if (entry) entry.ctx = ctx;
+  }
   function pump() {
     var now = Date.now();
     if (now < pauseTill) return pumpLater(pauseTill);
@@ -195,16 +222,24 @@
         var ready = [], next = Infinity;
         q.forEach(function (x) { if (x.after <= now) ready.push(x); else next = Math.min(next, x.after); });
         if (!ready.length) { pumpLater(next); return; }
-        ready.sort(function (a, b) { return b.seq - a.seq; });
+        const active = activeContext();
+        const foreground = x => !x.ctx || x.ctx === active;
+        ready.sort((a, b) => Number(foreground(b)) - Number(foreground(a)) ||
+          (foreground(a) ? b.seq - a.seq : a.seq - b.seq));
+        const front = foreground(ready[0]);
+        // Leave a reply slot available for the next foreground message.
+        if (!front && INFL[kind]) return;
         var to = ready[0].to, batch = [], chars = 0;
         for (var i = 0; i < ready.length; i++) {
           var x = ready[i];
+          if (foreground(x) !== front) break;
           if (x.to !== to || x.passage !== ready[0].passage) continue;
           if (kind === "reply" ? batch.length >= R_BATCH || (batch.length && chars + x.src.length > R_CHARS) : batch.length >= BATCH) break;
           batch.push(x); chars += x.src.length;
         }
         batch.forEach(function (x) { q.delete(x.k); });
         LAST[kind] = now;
+        if (front) stats.foregroundBatches++; else stats.backgroundBatches++;
         post(batch, kind);
       }
     });
@@ -345,7 +380,8 @@
       var k = keyOf("r" + to, src);
       if (MEM.has(k)) { var v = MEM.get(k); out.push(v ? b.pre + v : b.raw); return; }
       miss = true;
-      if (FLY.has(k) || RPEND.has(k) || (LMISS.has(k) && !netOK(k))) return; // 在队里 / 路上，或者试满了还没到点：等译文到了、到点再来
+      if (FLY.has(k) || RPEND.has(k)) { promote(k, ctx, "reply"); return; }
+      if (LMISS.has(k) && !netOK(k)) return; // 在队里 / 路上，或者试满了还没到点：等译文到了、到点再来
       RPEND.set(k, { k: k, passage: passage, src: src, to: to, ctx: ctx ? String(ctx) : "" });
       if (!rtimer) rtimer = setTimeout(rflush, WAIT);
     });
@@ -356,9 +392,10 @@
   function thought(source, ctx, streaming, only) {
     if (!rTarget()) return {body:source, ready:0};
     if (!translateThoughtInChunks) {
-      if (streaming) return {body:source, ready:0};
+      if (streaming) return {body:source, ready:0, pending:false};
       var complete = reply(source, ctx);
-      return {body:complete || (only && replyPending(source) ? "…" : source), ready:complete ? 1 : 0};
+      // 思维链在流式阶段已经展示过原文，翻译期间继续保留原文而非替换为「…」，等译文就绪后原地平滑切换。
+      return {body:complete || source, ready:complete ? 1 : 0, pending:!complete && replyPending(source)};
     }
     var offset = 0, ready = 0, body = "";
     // Commit paragraph boundaries and complete sentences. Never submit a growing suffix.

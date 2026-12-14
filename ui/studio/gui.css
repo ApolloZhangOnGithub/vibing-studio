@@ -138,6 +138,7 @@ html.light .gv-computer-title { color: rgb(32,80,165); }
 .gv-sub > .gv-md { font-size: 13px; }
 .gv-ch { color: var(--st-fg); margin: 0 0 6px; }
 .gv-ch.err { color: var(--st-red); }
+.gv-diff + .gv-edit { margin-top: 1lh; }
 pre.gv-cmd { margin: 0; background: var(--gv-box); border: 1px solid var(--st-line); border-radius: 6px; padding: 5px 9px; font: 12.5px/1.5 var(--gv-mono); color: var(--st-fg); white-space: pre-wrap; overflow-wrap: anywhere; }
 .gv-ps { color: var(--st-dim); user-select: none; -webkit-user-select: none; }
 pre.gv-out { margin: 8px 1px 0; max-height: 320px; overflow: auto; font: 12px/1.5 var(--gv-mono); color: color-mix(in srgb, var(--st-fg) 82%, var(--st-dim)); white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -330,6 +331,7 @@ html.st-reduced .gv-spin > .gv-logo { animation: none; }
 .gv-apin { opacity: .7; margin-left: 4px; }
 
 .gv .gv-wait, .gv .gv-wait > .gv-dim { color: var(--st-yellow, #9a7200); }
+.gv .gv-needs, .gv .gv-needs > .gv-dim { color: #6eaaff; }
 .gv .gv-mode { color: rgb(175, 165, 0); cursor: default; }
 .gv .gv-mode:hover { background: none; }
 .gv .gv-mode[hidden] { display: none; }

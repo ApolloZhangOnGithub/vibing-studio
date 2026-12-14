@@ -267,7 +267,7 @@
       case "amem": {
         var first = lines[0] || "", act = (/^amem\s+([a-z_]+)/i.exec(first) || [])[1] || "", tok = /~\s*(\d+)\s*tok/.exec(raw), n = tok ? +tok[1] : 0;
         var verb = /^(archive|sweep)$/i.test(act) ? "Archived" : /^manage$/i.test(act) ? "Managed" : /^revert$/i.test(act) ? "Reverted" : /^fetch$/i.test(act) ? "Fetched" : /^mark_/i.test(act) ? "Marked" : "";
-        out(verb && n ? verb + " " + (n >= 1000 ? (n / 1000).toFixed(1) + "K" : n) + " tokens" : first.replace(/^amem\s+\w+:\s*/, ""), lines.slice(1));
+        out(verb && n ? verb + " " + (window.TSU_FMT_TOK ? TSU_FMT_TOK(n) : (n >= 1000 ? (n / 1000).toFixed(1) + "K" : n)) + " tokens" : first.replace(/^amem\s+\w+:\s*/, ""), lines.slice(1));
         break;
       }
       case "mouth": break;

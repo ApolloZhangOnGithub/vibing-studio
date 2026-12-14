@@ -112,6 +112,18 @@ final class WebHost: NSObject, WKNavigationDelegate, WKUIDelegate, UIScrollViewD
 
   func js(_ code: String) { web.evaluateJavaScript(code, completionHandler: nil) }
 
+  func submit(_ text: String, to session: String, completion: @escaping (Bool) -> Void) {
+    web.callAsyncJavaScript(
+      "return (await window.VSN?.send(text, session)) === true",
+      arguments: ["text": text, "session": session], in: nil, in: .page
+    ) { result in
+      switch result {
+      case .success(let accepted): completion(accepted as? Bool == true)
+      case .failure: completion(false)
+      }
+    }
+  }
+
   // 键盘上面那一条「⌃ ⌄ 完成」（网页输入框自带的上一项 / 下一项）：iPhone 上本来就挤，去掉（它的那一层换成一个不带这条的子类）
   func hideInputAccessory() {
     guard let content = web.scrollView.subviews.first(where: { String(describing: type(of: $0)).hasPrefix("WKContent") }) else { return }

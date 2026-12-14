@@ -68,11 +68,11 @@ enum AppUpdate {
   ]
 
   // 退出时（applicationWillTerminate）：有比现在新的就起脚本换
-  static func swapAtQuit() {
+  @discardableResult static func swapAtQuit() -> Bool {
     let new = dir + "/Vibing Studio.app", app = target
-    guard build(ofApp: new) > currentBuild else { return }
+    guard build(ofApp: new) > currentBuild else { return false }
     let pf = dir + "/swap.pid"
-    if let s = try? String(contentsOfFile: pf, encoding: .utf8), let p = Int32(s.trimmingCharacters(in: .whitespacesAndNewlines)), p > 0, kill(p, 0) == 0 { return } // 页面的脚本在等
+    if let s = try? String(contentsOfFile: pf, encoding: .utf8), let p = Int32(s.trimmingCharacters(in: .whitespacesAndNewlines)), p > 0, kill(p, 0) == 0 { return false } // 页面的脚本在等
     let prev = (dir as NSString).deletingLastPathComponent + "/previous"
     // 自动测试（假的家目录）：不真的打开 App（打开的会是没有测试环境变量的那一份），记一笔；也不动程序坞
     let open = testing ? "echo \"$APP\" > \(q(dir + "/relaunched.txt"))" : "open \"$APP\""
@@ -88,7 +88,7 @@ enum AppUpdate {
       "[ $RELAUNCH = 1 ] || exit 0",
       open,
     ]
-    run(sh.joined(separator: "\n") + "\n", name: "swap-at-quit.sh")
+    return run(sh.joined(separator: "\n") + "\n", name: "swap-at-quit.sh")
   }
 
   // 打开时：自己是备份里、废纸篓里的那一份（程序坞上的图标跟着旧的走了）——「应用程序」里那一份比这份新或一样：退出这份、打开那份（顺手把程序坞改过来）；
@@ -106,18 +106,17 @@ enum AppUpdate {
     ]
     if mine > there { sh += installLines.filter { !$0.contains("mv \"$NEW\"") } } // 这份更新：装进去（这份本身留着，下面一起收拾）
     sh += tidyLines + ["open \"$APP\""]
-    run(sh.joined(separator: "\n") + "\n", name: "relocate.sh")
-    return true
+    return run(sh.joined(separator: "\n") + "\n", name: "relocate.sh")
   }
 
   // 脚本单独起一个会话（setsid）：App 退了它还在
-  private static func run(_ sh: String, name: String) {
+  private static func run(_ sh: String, name: String) -> Bool {
     try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
     let script = dir + "/" + name
-    guard (try? sh.write(toFile: script, atomically: true, encoding: .utf8)) != nil else { return }
+    guard (try? sh.write(toFile: script, atomically: true, encoding: .utf8)) != nil else { return false }
     let p = Process()
     p.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
     p.arguments = ["-e", "use POSIX qw(setsid); exit 0 if fork; setsid(); open STDIN, '</dev/null'; open STDOUT, '>/dev/null'; open STDERR, '>&STDOUT'; exec '/bin/sh', $ARGV[0]", script]
-    do { try p.run(); p.waitUntilExit() } catch { return }
+    do { try p.run(); p.waitUntilExit(); return p.terminationStatus == 0 } catch { return false }
   }
 }

@@ -23,7 +23,7 @@
   //   另设的：环境变量 PI_CODING_AGENT_SESSION_DIR > agent 目录里 settings.json 的 sessionDir——这一个目录里直接放 .jsonl，不再按目录分；
   //     相对路径从启动 pi 的那个目录算（这边在知道的几个项目目录里各找一遍）。另设以前的会话还在默认的地方：两处都扫
   //   环境变量常写在 shell 的配置里（App 起的命令拿不到）：问一次你的登录 shell；settings.json 只读 sessionDir 这一项 ----
-  var DIRS = { agent: "", custom: "", rel: false, at: 0, env: null };
+  var DIRS = { agent: "", custom: "", rel: false, at: 0, env: null, defaultThinking: "" };
   try { var envK = JSON.parse(localStorage.getItem("tsu-pi-env") || "null"); if (envK && typeof envK === "object") DIRS.env0 = envK; } catch (e) { /* 坏了就重新问 */ }
   var expand = function (x) { x = String(x || "").trim(); return x === "~" ? home() : x.indexOf("~/") === 0 ? home() + x.slice(1) : x; };
   var agentDir = function () { return DIRS.agent || home() + "/.pi/agent"; };
@@ -43,12 +43,41 @@
     });
     return envP;
   }
+  var MODEL_WINDOWS = (function () { try { var o = JSON.parse(localStorage.getItem("tsu-pi-windows") || "{}"); return o && typeof o === "object" ? o : {}; } catch (e) { return {}; } })();
+  function ingestModelsJson(j) {
+    var provs = j && j.providers && typeof j.providers === "object" ? j.providers : null;
+    if (!provs) return false;
+    var changed = false;
+    Object.keys(provs).forEach(function (pk) {
+      var ms = provs[pk] && Array.isArray(provs[pk].models) ? provs[pk].models : [];
+      ms.forEach(function (m) {
+        var w = Number(m && m.contextWindow) || 0;
+        if (!m || !m.id || w <= 0) return;
+        var k1 = pk + "/" + m.id, k2 = String(m.id);
+        if (MODEL_WINDOWS[k1] !== w) { MODEL_WINDOWS[k1] = w; changed = true; }
+        if (MODEL_WINDOWS[k2] !== w) { MODEL_WINDOWS[k2] = w; changed = true; }
+      });
+    });
+    if (changed) {
+      try { localStorage.setItem("tsu-pi-windows", JSON.stringify(MODEL_WINDOWS)); } catch (e) {}
+      Object.keys(rts).forEach(function (k) { try { rts[k].fire("status"); } catch (e) {} });
+    }
+    return changed;
+  }
+  function loadModelsJson(dir) {
+    var d = dir || agentDir();
+    if (!d || !LOC.read) return Promise.resolve(false);
+    return LOC.read(d + "/models.json").then(function (b) {
+      try { return ingestModelsJson(JSON.parse(dec(b))); } catch (e) { return false; }
+    }, function () { return false; });
+  }
   function dirs() {
     if (DIRS.at && Date.now() - DIRS.at < 60000) return Promise.resolve(DIRS);
     return shellEnv().then(function (env) {
       DIRS.agent = env.agent ? expand(env.agent) : "";
-      if (env.sess) return env.sess;
-      return LOC.read(agentDir() + "/settings.json").then(function (b) { var j = null; try { j = JSON.parse(dec(b)); } catch (e) { j = null; } return j && typeof j.sessionDir === "string" ? j.sessionDir : ""; }, function () { return ""; });
+      var readSettings = LOC.read(agentDir() + "/settings.json").then(function (b) { var j = null; try { j = JSON.parse(dec(b)); } catch (e) { j = null; } if (j && typeof j.defaultThinkingLevel === "string") DIRS.defaultThinking = j.defaultThinkingLevel; return env.sess || (j && typeof j.sessionDir === "string" ? j.sessionDir : ""); }, function () { return env.sess || ""; });
+      var readModels = loadModelsJson(agentDir());
+      return Promise.all([readSettings, readModels]).then(function (res) { return res[0]; });
     }).then(function (sd) {
       var c = expand(sd).replace(/\/+$/, "");
       DIRS.custom = c; DIRS.rel = !!c && c.charAt(0) !== "/"; DIRS.at = Date.now();
@@ -99,7 +128,7 @@
   try { LIST = (JSON.parse(localStorage.getItem("tsu-pi-list") || "[]") || []).filter(function (x) { return x && x.id; }); LIST.forEach(function (x) { byId[x.id] = x; }); } catch (e) { LIST = []; }
   var keptList = "", keepList = function () {
     try {
-      var j = JSON.stringify(LIST.map(function (x) { return { id: x.id, conn: x.conn, path: x.path, size: x.size, mtime: x.mtime, cwd: x.cwd, model: x.model, title: x.title, dimTitle: x.dimTitle, named: x.named, last: String(x.last || "").slice(0, 400) }; }));
+      var j = JSON.stringify(LIST.map(function (x) { return { id: x.id, conn: x.conn, path: x.path, size: x.size, mtime: x.mtime, cwd: x.cwd, model: x.model, thinkingLevel: x.thinkingLevel || "", title: x.title, dimTitle: x.dimTitle, named: x.named, last: String(x.last || "").slice(0, 400) }; }));
       if (j !== keptList) { keptList = j; localStorage.setItem("tsu-pi-list", j); }
     } catch (e) { /* 满了就不记 */ }
   };
@@ -114,28 +143,98 @@
     ls.forEach(function (l) { if (!l || l.length < 8) return; try { out.push(JSON.parse(l)); } catch (e) { /* 半行、坏行 */ } });
     return out;
   }
-  // 开头：目录（会话头的 cwd）、id、第一句你说的话、模型；结尾：最近的名字（session_info）、最后一句它说的话。读到的记着（大小没变不再读）
+  // 检测本机正在运行的 pi 进程及其工作目录（终端里的交互式 pi 即使停在输入提示符下也能在侧栏「运行中/已打开」里显示）
+  var piAlive = false, piCwds = {}, piAliveAt = 0, piAliveP = null;
+  function checkPiAlive(force) {
+    if (!LOC.exec) return Promise.resolve(piAlive);
+    if (!force && Date.now() - piAliveAt < 4500) return Promise.resolve(piAlive);
+    if (piAliveP) return piAliveP;
+    var cmd = "pids=$(ps -axo pid=,args= | awk '$2 ~ /(^|\\/)pi$/ {print $1}'); if [ -z \"$pids\" ]; then echo NONE; else echo ALIVE; lsof -a -d cwd -Fn -p $(echo $pids | tr ' ' ',') 2>/dev/null | sed -n 's/^n//p'; fi";
+    piAliveP = execT(cmd, 3000).then(function (r) {
+      var lines = String(r && r.out || "").split("\n").map(function (l) { return l.trim(); }).filter(Boolean);
+      piAlive = lines[0] === "ALIVE";
+      var cwds = {};
+      lines.slice(1).forEach(function (d) { if (d.charAt(0) === "/") cwds[d.replace(/\/+$/, "") || "/"] = 1; });
+      piCwds = cwds;
+      piAliveAt = Date.now();
+      piAliveP = null;
+      return piAlive;
+    }, function () { piAliveAt = Date.now(); piAliveP = null; return piAlive; });
+    return piAliveP;
+  }
+  function isMidTurnEntry(e) {
+    var m = e && e.type === "message" && e.message;
+    if (!m) return false;
+    return m.role === "user" || m.role === "toolResult" || (m.role === "assistant" && m.stopReason === "toolUse");
+  }
+  // 大文件里 session_info 可能在中间（超过开头 96KB 又早于末尾 64KB）：用 grep 快速捞最后一条 session_info
+  function grepSessionName(path) {
+    if (!LOC.exec || !path) return Promise.resolve("");
+    var q = "'" + String(path).replace(/'/g, "'\\''") + "'";
+    return execT('grep -aE \'"type"[[:space:]]*:[[:space:]]*"session_info"\' ' + q + ' 2>/dev/null | tail -n 1', 2000).then(function (r) {
+      var line = String(r && r.out || "").trim();
+      if (!line) return "";
+      try { var e = JSON.parse(line); return e && e.type === "session_info" && e.name ? String(e.name) : ""; } catch (err) { return ""; }
+    }, function () { return ""; });
+  }
+  function syncKnownName(sid, path, name) {
+    var nm = String(name || "").trim();
+    if (!nm) return;
+    var clipped = clip(nm, 80);
+    if (path && heads[path] && heads[path].name !== nm) {
+      heads[path].name = nm;
+      saveHeads();
+    }
+    var changed = false;
+    var item = byId[sid];
+    if (item && (item.title !== clipped || !item.named)) {
+      item.title = clipped;
+      item.dimTitle = false;
+      item.named = true;
+      changed = true;
+    }
+    if (changed) {
+      keepList();
+      document.dispatchEvent(new Event("tsu-pi"));
+    }
+  }
+  // 开头：目录（会话头的 cwd）、id、第一句你说的话、模型；结尾：最近的名字（session_info）、最后一句它说的话、是否停在一问中间。读到的记着（大小没变不再读）
   function readMeta(f) {
     var h = heads[f.path];
-    if (h && h.size === f.size && h.v === 1) return Promise.resolve(h);
-    var o = { v: 1, size: f.size, id: "", cwd: "", title: "", name: "", model: "", last: "" };
+    if (h && h.size === f.size && h.v === 4) return Promise.resolve(h);
+    var prevName = (h && h.name) || "";
+    var o = { v: 4, size: f.size, id: "", cwd: "", title: "", name: prevName, model: "", thinkingLevel: "", last: "", midTurn: false };
+    var sawSessionInfo = false;
     return LOC.read(f.path, { offset: 0, max: Math.min(f.size, 96 << 10) }).then(function (b) {
+      var lastMsgEntry = null;
       entriesIn(dec(b), false, f.size > (96 << 10)).forEach(function (e) {
         if (e.type === "session") { if (e.id) o.id = String(e.id); if (e.cwd) o.cwd = String(e.cwd); return; }
-        if (e.type === "session_info") { o.name = e.name ? String(e.name) : ""; return; }
+        if (e.type === "session_info") { sawSessionInfo = true; o.name = e.name ? String(e.name) : ""; return; }
+        if (e.type === "thinking_level_change" && e.thinkingLevel) { o.thinkingLevel = String(e.thinkingLevel); return; }
         var m = e.type === "message" && e.message;
         if (!m) return;
+        lastMsgEntry = e;
         if (m.role === "user" && !o.title) { var t = textOf(m.content).trim(); if (t) o.title = clip(t, 80); }
         if (m.role === "assistant" && m.model) o.model = m.model;
       });
-      if (f.size <= (96 << 10)) return null;
+      if (f.size <= (96 << 10)) { o.midTurn = isMidTurnEntry(lastMsgEntry); return null; }
       return LOC.read(f.path, { offset: Math.max(0, f.size - (64 << 10)), max: 64 << 10 }).then(function (b2) {
+        var tailMsg = null;
         entriesIn(dec(b2), true, false).forEach(function (e) {
-          if (e.type === "session_info") o.name = e.name ? String(e.name) : "";
+          if (e.type === "session_info") { sawSessionInfo = true; o.name = e.name ? String(e.name) : ""; }
+          if (e.type === "thinking_level_change" && e.thinkingLevel) o.thinkingLevel = String(e.thinkingLevel);
           var m = e.type === "message" && e.message;
-          if (m && m.role === "assistant") { if (m.model) o.model = m.model; var t = textOf((m.content || []).filter(function (b) { return b && b.type === "text"; })).trim(); if (t) o.last = t; }
+          if (m) {
+            tailMsg = e;
+            if (m.role === "assistant") { if (m.model) o.model = m.model; var t = textOf((m.content || []).filter(function (b) { return b && b.type === "text"; })).trim(); if (t) o.last = t; }
+          }
         });
-      }, function () {});
+        o.midTurn = isMidTurnEntry(tailMsg);
+      }, function () {}).then(function () {
+        if (!sawSessionInfo && !o.name && f.size > (160 << 10)) {
+          return grepSessionName(f.path).then(function (nm) { if (nm) o.name = nm; });
+        }
+      });
     }).then(function () {
       if (!o.last && f.size <= (96 << 10)) { /* 小文件：最后一句已经在上面那一段里 */ }
       heads[f.path] = o;
@@ -170,18 +269,24 @@
     }).then(function () {
       files.sort(function (a, b) { return b.mtime - a.mtime; });
       files = files.slice(0, 300);
-      return Promise.all(files.map(function (f) { return readMeta(f).then(function (h) { return lastOfSmall(f, h); }).then(function (h) { f.head = h; }); }));
+      return Promise.all([checkPiAlive(force)].concat(files.map(function (f) { return readMeta(f).then(function (h) { return lastOfSmall(f, h); }).then(function (h) { f.head = h; }); })));
     }).then(function () {
       saveHeads();
-      var out = [], seen = {};
+      var out = [], seen = {}, matchedCwd = {};
       files.forEach(function (f) {
         var h = f.head || {}, id = h.id || idOfFile(f.name);
         if (!id || seen[id]) return;
         seen[id] = 1;
-        var tt = titleOf(h, f), x = { id: id, conn: "pi", path: f.path, size: f.size, mtime: f.mtime, cwd: h.cwd || "", model: h.model || "", title: tt.t || id.slice(0, 8), dimTitle: !!tt.dim, named: !!h.name, last: clip(h.last || "", 160) };
-        var rt = rts["pi:" + id];
+        var tt = titleOf(h, f), cwdNorm = String(h.cwd || "").replace(/\/+$/, "") || "";
+        var x = { id: id, conn: "pi", path: f.path, size: f.size, mtime: f.mtime, cwd: h.cwd || "", model: h.model || "", thinkingLevel: h.thinkingLevel || "", title: tt.t || id.slice(0, 8), dimTitle: !!tt.dim, named: !!h.name, last: clip(h.last || "", 160) };
+        var rt = rts["pi:" + id], age = Date.now() - (f.mtime || 0);
         if (rt && rt.busyNow && rt.busyNow()) x.live = { kind: "pi", status: "busy", since: f.mtime };
-        else if (Date.now() - f.mtime < 20000) x.live = { kind: "pi", status: "busy", since: f.mtime }; // 刚写过：多半正在别处（终端里的 pi）跑着
+        else if (age < 20000 || (h.midTurn && (age < 180000 || (piAlive && age < 3600000)))) x.live = { kind: "pi", status: "busy", since: f.mtime }; // 刚写过或停在一问中间且 pi 仍在跑（如长命令 / 长思考）
+        else if (piAlive && cwdNorm && piCwds[cwdNorm] && !matchedCwd[cwdNorm]) {
+          // 终端里正开着该目录的交互式 pi（即使当前空闲停在输入提示符）：按最新修改的会话标为已打开
+          matchedCwd[cwdNorm] = 1;
+          x.live = { kind: "pi", status: "idle", since: f.mtime };
+        }
         out.push(x);
       });
       LIST = out; byId = {};
@@ -267,7 +372,11 @@
     rt.todo = function () { return sess.todo.items; };
     rt.state = function () { return busy ? "working" : "idle"; };
     rt.busyNow = function () { return busy; };
-    rt.ctx = function () { var w = sess.window || 200000; return { tokens: sess.ctx, window: w, pct: sess.ctx / w * 100 }; };
+    rt.ctx = function () {
+      var m = rt.model ? rt.model() : null;
+      var w = (m && m.window) || sess.window || 0;
+      return { tokens: sess.ctx, window: w, pct: w > 0 ? sess.ctx / w * 100 : 0 };
+    };
     rt.home = rt.cwd = function () { return info.cwd || ""; };
     rt.cost = function () { return sess.cost || 0; };
     rt.tail = function () { return info.last || ""; };
@@ -305,10 +414,10 @@
     function feedEntry(e) {
       var at = ts(e.timestamp);
       if (e.type === "session") { if (e.cwd) info.cwd = e.cwd; return null; }
-      if (e.type === "session_info") { if (e.name) { sess.title = agent.name = String(e.name); emit("config"); } return null; }
+      if (e.type === "session_info") { if (e.name) { var nm = String(e.name); sess.title = agent.name = nm; info.title = clip(nm, 80); info.named = true; syncKnownName(sid, info.path, nm); emit("config"); } return null; }
       if (e.type === "model_change") { if (e.modelId) agent.model = e.modelId; if (e.provider) agent.provider = e.provider; return null; }
       if (e.type === "thinking_level_change") { agent.effort = effortSel || e.thinkingLevel || ""; return null; }
-      if (e.type === "compaction") { finishTurn(); cur = null; var c = { compact: { summary: String(e.summary || "").trim(), pre: e.tokensBefore || 0, post: 0, msgs: 0, trigger: "" }, at: at }; turns.push(c); return c; }
+      if (e.type === "compaction") { finishTurn(); cur = null; sess.ctx = Number(e.tokensAfter) || 0; var c = { compact: { summary: String(e.summary || "").trim(), pre: e.tokensBefore || 0, post: Number(e.tokensAfter) || 0, msgs: 0, trigger: "" }, at: at }; turns.push(c); return c; }
       if (e.type === "branch_summary") { finishTurn(); cur = null; var bs = { compact: { summary: String(e.summary || "").trim(), pre: 0, post: 0, msgs: 0, trigger: "branch" }, at: at }; turns.push(bs); return bs; }
       if (e.type === "custom_message") { if (!e.display) return null; var cm = { note: clip(textOf(e.content), 2000), at: at }; turns.push(cm); return cm; }
       if (e.type !== "message" || !e.message) return null;
@@ -323,9 +432,11 @@
         if (m.model) agent.model = m.model;
         if (m.provider) agent.provider = m.provider;
         var u = m.usage || {};
-        if (u.input || u.cacheRead || u.output) sess.ctx = (u.input || 0) + (u.cacheRead || 0) + (u.cacheWrite || 0) + (u.output || 0);
+        var uTot = Number(u.totalTokens) || ((u.input || 0) + (u.cacheRead || 0) + (u.cacheWrite || 0) + (u.output || 0));
+        if (uTot > 0) sess.ctx = uTot;
         if (u.cost && u.cost.total) sess.cost = (sess.cost || 0) + u.cost.total;
         var t = ensureTurn(mat);
+        if (t.stats && t.stats.auto && (!m.stopReason || m.stopReason === "toolUse" || m.stopReason === "pending")) { delete t.stats; t.done = false; }
         (Array.isArray(m.content) ? m.content : []).forEach(function (bl) {
           if (!bl) return;
           if (bl.type === "text" && String(bl.text || "").trim()) t.parts.push({ kind: "text", text: String(bl.text), whole: true, at: mat });
@@ -346,7 +457,7 @@
         var pp = byCall[m.toolCallId];
         if (!pp) return null;
         result(pp, m);
-        if (pp.turn) pp.turn.last = mat;
+        if (pp.turn) { pp.turn.last = mat; if (pp.turn.stats && pp.turn.stats.auto && !pp.turn.done) delete pp.turn.stats; }
         return pp.turn;
       }
       return null; // system（系统提示、工具清单）、custom（不显示的）、别的
@@ -363,14 +474,19 @@
       var head = all.filter(function (e) { return e.type === "session"; })[0];
       if (head) feedEntry(head);
       branch().forEach(feedEntry);
-      finishTurn();
-      // 记录里停在半截的工具调用（没有结果）：不在跑就画成做完了
-      if (!busy && !(Date.now() - (sess.updated || 0) < 60000)) turns.forEach(function (t) { (t.parts || []).forEach(function (q) { if (q.kind === "tool" && q.status === "running") q.status = "done"; }); });
+      var stillRunning = busy || externalActive();
+      if (!stillRunning) {
+        finishTurn();
+        // 记录里停在半截的工具调用（没有结果）：不在跑就画成做完了
+        turns.forEach(function (t) { (t.parts || []).forEach(function (q) { if (q.kind === "tool" && q.status === "running") q.status = "done"; }); });
+      } else if (cur && cur.stats && cur.stats.auto && !cur.done) {
+        delete cur.stats;
+      }
     }
     function addEntry(e) { all.push(e); if (e.id) { byEntry[e.id] = e; leaf = e.id; lastEntry = e; } else if (e.type === "session") lastEntry = lastEntry || e; }
     function withPath() {
       if (info.path) return Promise.resolve(info.path);
-      return scan(true).then(function () { var x = byId[sid]; if (!x) throw new Error(info.fresh ? "" : "找不到 pi 会话：" + sid); Object.assign(info, x); info.fresh = false; sess.title = agent.name = x.title || sess.title; agent.model = x.model || agent.model; return info.path; });
+      return scan(true).then(function () { var x = byId[sid]; if (!x) throw new Error(info.fresh ? "" : "找不到 pi 会话：" + sid); Object.assign(info, x); info.fresh = false; sess.title = agent.name = x.title || sess.title; agent.model = x.model || agent.model; if (!effortSel && (x.thinkingLevel || DIRS.defaultThinking)) agent.effort = x.thinkingLevel || DIRS.defaultThinking; return info.path; });
     }
     var gen = 0, loadingNow = false, pollBusy = false, pollAgain = false;
     function linesOf(buf, dropHead) {
@@ -441,16 +557,29 @@
       if (v === busy) return;
       busy = v;
       if (v) tickOn();
-      if (v) rt.stream = { t0: Date.now(), turn: cur && !cur.stats ? cur : { parts: [] }, outTokens: 0, thinking: false, firstAt: Date.now(), verb: "Working", answer: "", ctl: { abort: function () { rt.interrupt(); } } };
-      else { rt.stream = null; finishTurn(); if (cur) emit("turn", cur); }
+      if (v) {
+        if (cur && cur.stats && cur.stats.auto && !cur.done) { delete cur.stats; emit("turn", cur); }
+        rt.stream = { t0: (cur && cur.at) || sess.updated || Date.now(), turn: cur && !cur.stats ? cur : { parts: [] }, outTokens: 0, thinking: false, firstAt: (cur && cur.at) || sess.updated || Date.now(), verb: "Working", answer: "", ctl: { abort: function () { rt.interrupt(); } } };
+      } else {
+        rt.stream = null;
+        if (!midTurn()) finishTurn();
+        if (cur) emit("turn", cur);
+      }
       emit("status"); emit("state");
     }
     function midTurn() {
-      var m = lastEntry && lastEntry.type === "message" && lastEntry.message;
-      if (!m) return false;
-      return m.role === "user" || m.role === "toolResult" || (m.role === "assistant" && m.stopReason === "toolUse");
+      return isMidTurnEntry(lastEntry);
     }
-    function liveBusy() { if (proc && proc.alive()) return; setBusy((midTurn() && Date.now() - (sess.updated || 0) < 60000) || Date.now() - sentAt < 10000); }
+    function externalActive() {
+      if (!midTurn()) return false;
+      var age = Date.now() - (sess.updated || 0);
+      return age < 180000 || (piAlive && age < 3600000);
+    }
+    function liveBusy() {
+      if (proc && proc.alive()) return;
+      if (midTurn()) checkPiAlive(false);
+      setBusy(externalActive() || Date.now() - sentAt < 10000);
+    }
     rt.elsewhere = function () { return !(proc && proc.alive()) && busy; };
     rt.canInject = function () { return true; };
     rt.canInterrupt = function () { return !!(proc && proc.alive()); };
@@ -458,8 +587,12 @@
     // 模型：真在用的是记录里最近一条回答的；这边选的（--model，下一句起）记在这台设备上
     var modelSel = piModels()[sid] || "", effortKey = "tsu-pi-effort:" + sid;
     var effortSel = localStorage.getItem(effortKey) || "";
-    if (effortSel) agent.effort = effortSel;
+    agent.effort = effortSel || info.thinkingLevel || DIRS.defaultThinking || "high";
+    if (!effortSel && !info.thinkingLevel && !DIRS.defaultThinking) {
+      dirs().then(function () { if (!effortSel && DIRS.defaultThinking && agent.effort !== DIRS.defaultThinking) { agent.effort = DIRS.defaultThinking; emit("config"); emit("status"); } });
+    }
     rt.efforts = function () { return ["off", "minimal", "low", "medium", "high", "xhigh", "max"]; };
+    rt.currentEffort = function () { return effortSel || agent.effort || info.thinkingLevel || DIRS.defaultThinking || "high"; };
     rt.setEffort = function (level) {
       if (!rt.efforts().includes(level)) return false;
       agent.effort = effortSel = level;
@@ -469,8 +602,42 @@
     var bare = function (x) { return String(x || "").split("/").pop(); };
     rt.model = function () {
       var real = agent.model ? (agent.provider ? agent.provider + "/" : "") + agent.model : "", pending = !!modelSel && !!real && bare(modelSel) !== bare(real), id = pending ? modelSel : real || modelSel;
-      var c = catOf(id), w = c && c.window || sess.window || 200000;
+      var w = windowOf(id) || sess.window || 0;
       return { id: id, name: pending ? tr(bare(id) + " · 下一句起") : bare(id) || "pi", window: w, pending: pending };
+    };
+    rt.quotaLabel = function () {
+      var q = quotaForProvider(piProviderOf(agent, modelSel));
+      return (q && q.label) || "";
+    };
+    rt.quotaBuckets = function () {
+      var q = quotaForProvider(piProviderOf(agent, modelSel));
+      return (q && q.buckets) || [];
+    };
+    rt.quotaConnector = function () {
+      var prov = piProviderOf(agent, modelSel);
+      if (prov === "anthropic" || prov === "claude") return "claude";
+      if (prov === "google-antigravity" || prov === "antigravity" || prov === "agy") return "agy";
+      if (prov === "openai-codex" || prov === "codex") return "codex";
+      return "pi";
+    };
+    rt.quotaDetails = function () {
+      var q = quotaForProvider(piProviderOf(agent, modelSel));
+      return (q && q.details) || [];
+    };
+    rt.footerFields = function () {
+      var bits = [];
+      var c = rt.ctx();
+      if (c && c.tokens > 0) {
+        if (c.window > 0) {
+          var pct = c.pct >= 10 ? Math.round(c.pct) : Math.round(c.pct * 10) / 10;
+          bits.push("Context " + pct + "% used");
+        } else {
+          bits.push("Context " + (window.TSU_FMT_TOK ? TSU_FMT_TOK(c.tokens) : c.tokens));
+        }
+      }
+      var ql = rt.quotaLabel();
+      if (ql) bits.push(ql);
+      return bits.concat([rt.model().name, rt.currentEffort()]).filter(Boolean);
     };
     // 可选的：pi 自己列出来的（pi --offline --list-models：配好了登录的提供方的模型；五分钟问一次）；列表里没有的（这段会话在用的、选过的）放在后面
     rt.models = function () {
@@ -584,6 +751,103 @@
       return Promise.resolve({ groups: [{ title: "Needs input", items: needs }, { title: "Working", items: working }, { title: "Completed", items: done }].filter(function (g) { return g.items.length; }), running: working.length - (busy ? 1 : 0) });
     };
   }
+  // ---- 各模型服务商额度/余额共享缓存（同一服务商全窗口复用同一份缓存与在途请求，120s 节流、出错退避 5 分钟，复用已有连接器缓存避免重复查询触发风控）----
+  var PI_QUOTA_KEY = "tsu-pi-quota-cache-v1";
+  var PI_QUOTA = (function () { try { return JSON.parse(localStorage.getItem(PI_QUOTA_KEY) || "{}") || {}; } catch (e) { return {}; } })();
+  var piQuotaInFlight = {};
+  function savePiQuota() { try { localStorage.setItem(PI_QUOTA_KEY, JSON.stringify(PI_QUOTA)); } catch (e) {} }
+  function fmtCurrency(amount, cur) {
+    var n = Number(amount);
+    if (!Number.isFinite(n)) return String(amount || "");
+    try { return new Intl.NumberFormat("zh-CN", { style: "currency", currency: cur || "CNY" }).format(n); }
+    catch (e) { return (cur ? cur + " " : "") + n.toFixed(2); }
+  }
+  function piProviderOf(agent, modelSel) {
+    var raw = (modelSel && modelSel.indexOf("/") > 0 ? modelSel.split("/")[0] : "") || agent.provider || (catOf(agent.model || modelSel || "") || {}).provider || "";
+    return String(raw).toLowerCase();
+  }
+  function notifyPiStatus() { Object.keys(rts).forEach(function (k) { try { rts[k].fire("status"); } catch (e) {} }); }
+  function refreshProviderQuota(prov) {
+    if (!prov || !LOC.exec) return;
+    if (prov === "openai-codex" || prov === "codex") {
+      if (window.TSU_CODEX_USAGE && !piQuotaInFlight.codex) {
+        var c0 = PI_QUOTA.codex;
+        if (c0 && Date.now() - (c0.at || 0) < 90000) return;
+        piQuotaInFlight.codex = Promise.resolve(window.TSU_CODEX_USAGE()).then(function (snap) {
+          var bs = snap && snap.buckets || [];
+          var main = bs.find(function (b) { return b.name === "weekly"; }) || bs[0];
+          PI_QUOTA.codex = { at: Date.now(), label: main ? main.name + " " + Math.round(main.remaining * 100) + "% left" : "", buckets: bs };
+          savePiQuota();
+          notifyPiStatus();
+        }).catch(function () { PI_QUOTA.codex = Object.assign(PI_QUOTA.codex || {}, { at: Date.now() }); }).finally(function () { delete piQuotaInFlight.codex; });
+      }
+      return;
+    }
+    if (prov !== "deepseek" && prov !== "openrouter") return;
+    var cached = PI_QUOTA[prov];
+    var ttl = cached && cached.err ? 300000 : 120000;
+    if (cached && Date.now() - (cached.at || 0) < ttl) return;
+    if (piQuotaInFlight[prov]) return;
+    var py = prov === "deepseek"
+      ? "import json,pathlib,urllib.request; p=pathlib.Path(" + JSON.stringify(agentDir() + "/auth.json") + "); k=(json.loads(p.read_text()).get('deepseek') or {}).get('key') or ''; req=urllib.request.Request('https://api.deepseek.com/user/balance',headers={'Authorization':'Bearer '+k,'Accept':'application/json'}); print(urllib.request.urlopen(req,timeout=8).read().decode()) if k else print('{}')"
+      : "import json,pathlib,urllib.request; p=pathlib.Path(" + JSON.stringify(agentDir() + "/auth.json") + "); k=(json.loads(p.read_text()).get('openrouter') or {}).get('key') or ''; req=urllib.request.Request('https://openrouter.ai/api/v1/credits',headers={'Authorization':'Bearer '+k,'Accept':'application/json'}); print(urllib.request.urlopen(req,timeout=8).read().decode()) if k else print('{}')";
+    piQuotaInFlight[prov] = execT("python3 -c " + shq(py), 10000).then(function (r) {
+      var data = null;
+      try { data = JSON.parse(String(r && r.out || "").trim() || "{}"); } catch (e) { data = null; }
+      if (prov === "deepseek" && data && Array.isArray(data.balance_infos) && data.balance_infos.length) {
+        var label = data.balance_infos.map(function (b) { return fmtCurrency(b.total_balance, b.currency); }).join(" / ");
+        var details = [];
+        data.balance_infos.forEach(function (b) {
+          details.push(["DeepSeek · 总余额 (" + b.currency + ")", fmtCurrency(b.total_balance, b.currency)]);
+          if (Number(b.topped_up_balance) > 0) details.push(["充值余额", fmtCurrency(b.topped_up_balance, b.currency)]);
+          if (Number(b.granted_balance) > 0) details.push(["赠送余额", fmtCurrency(b.granted_balance, b.currency)]);
+        });
+        PI_QUOTA.deepseek = { at: Date.now(), label: label, details: details, err: false };
+        savePiQuota();
+        if (LOC.recordQuota) LOC.recordQuota({ connector: "pi", account: { provider: "deepseek" }, quota: { label: label, balances: data.balance_infos } }).catch(function () {});
+        notifyPiStatus();
+      } else if (prov === "openrouter" && data && data.data && Number.isFinite(Number(data.data.total_credits))) {
+        var rem = Math.max(0, Number(data.data.total_credits) - Number(data.data.total_usage || 0));
+        var orLabel = fmtCurrency(rem, "USD");
+        PI_QUOTA.openrouter = { at: Date.now(), label: orLabel, details: [["OpenRouter · 剩余额度", orLabel], ["已用", fmtCurrency(data.data.total_usage || 0, "USD")]], err: false };
+        savePiQuota();
+        notifyPiStatus();
+      } else {
+        PI_QUOTA[prov] = Object.assign(PI_QUOTA[prov] || {}, { at: Date.now(), err: true });
+      }
+    }, function () {
+      PI_QUOTA[prov] = Object.assign(PI_QUOTA[prov] || {}, { at: Date.now(), err: true });
+    }).finally(function () { delete piQuotaInFlight[prov]; });
+  }
+  function quotaForProvider(prov) {
+    if (!prov) return null;
+    if (prov === "anthropic" || prov === "claude") {
+      var cl = window.TSU_CLAUDE && TSU_CLAUDE.limits ? TSU_CLAUDE.limits() : null;
+      if (cl && cl.buckets && cl.buckets.length) {
+        var cm = cl.buckets.find(function (b) { return /7d|week/i.test(b.name); }) || cl.buckets[0];
+        return { label: cm.name + " " + Math.round(cm.remaining * 100) + "% left", buckets: cl.buckets };
+      }
+      return null;
+    }
+    if (prov === "google-antigravity" || prov === "antigravity" || prov === "agy") {
+      var aq = window.TSU_AGY && TSU_AGY.quota ? TSU_AGY.quota().data : null;
+      if (aq && aq.buckets && aq.buckets.length) {
+        var am = aq.buckets.find(function (b) { return b.name === "weekly"; }) || aq.buckets[0];
+        return { label: am.name + " " + Math.round(am.remaining * 100) + "% left", buckets: aq.buckets };
+      }
+      return null;
+    }
+    if (prov === "openai-codex" || prov === "codex") {
+      refreshProviderQuota("openai-codex");
+      return PI_QUOTA.codex || null;
+    }
+    if (prov === "deepseek" || prov === "openrouter") {
+      refreshProviderQuota(prov);
+      return PI_QUOTA[prov] || null;
+    }
+    return null;
+  }
+
   // ---- 模型目录：pi --offline --list-models（不连网、不花钱：只列配好了登录的提供方的模型），五分钟问一次；记在这台设备上（下次一打开就有）。
   //   输出是一张表：表头「provider  model  context  max-out  thinking  images」，列之间至少两个空格 ----
   var PICAT = { at: 0, busy: false, list: null };
@@ -602,10 +866,22 @@
     PICAT.busy = true; PICAT.at = Date.now();
     execT("pi --offline --list-models 2>/dev/null", 30000).then(function (r) {
       var rows = parseModels(r && r.out);
-      if (rows) { PICAT.list = rows; try { localStorage.setItem("tsu-pi-models", JSON.stringify(rows)); } catch (e) { /* 满了 */ } }
+      if (rows) {
+        PICAT.list = rows;
+        try { localStorage.setItem("tsu-pi-models", JSON.stringify(rows)); } catch (e) { /* 满了 */ }
+        Object.keys(rts).forEach(function (k) { try { rts[k].fire("status"); } catch (e) {} });
+      }
     }, function () {}).then(function () { PICAT.busy = false; });
   }
   var catOf = function (id) { var b = String(id || "").split("/").pop(); return (PICAT.list || []).filter(function (m) { return m.id === id || m.model === b; })[0] || null; };
+  function windowOf(id) {
+    var raw = String(id || "").trim(), b = raw.split("/").pop();
+    if (raw && MODEL_WINDOWS[raw] > 0) return MODEL_WINDOWS[raw];
+    if (b && MODEL_WINDOWS[b] > 0) return MODEL_WINDOWS[b];
+    var c = catOf(raw);
+    if (c && c.window > 0) return c.window;
+    return 0;
+  }
   // ---- 改名：同 pi 的 /name——在记录最后（现在这一支的末尾：最后写进来的那一条）接一条 session_info（session-format.md）。
   //   pi 正写着这个文件时不写：这边起的 pi 在跑、文件 15 秒内写过、最后一行还没写完，都先不改（说一声等它停下）；
   //   写之前再看一眼大小没变（读完到写之间它写了：这一次不改）。只追加一行，不动前面的任何内容 ----
@@ -682,6 +958,9 @@
   if (CON && CON.provide) CON.provide("pi", { newSession: newSession });
   window.TSU_PI = on() ? API : null;
   if (CON) CON.watch(function (id, v) { if (id !== "pi") return; window.TSU_PI = v ? API : null; if (v) scan(true); else { LIST = []; document.dispatchEvent(new Event("tsu-pi")); } });
-  if (on()) setTimeout(function () { scan(true); piCatalog(); }, 1500);
+  if (on()) {
+    (LOC.ready || Promise.resolve()).then(function () { loadModelsJson(); });
+    setTimeout(function () { scan(true); piCatalog(); }, 1500);
+  }
   setInterval(function () { if (on() && !document.hidden) scan(); }, 10000);
 })();

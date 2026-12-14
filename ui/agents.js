@@ -13,7 +13,24 @@
   var REACT = false;
 
   // ---- 小工具（界面也用：TSU_AGENTS.fmt）----
-  var fmtK = function (n) { return n >= 1e6 ? (n / 1e6).toFixed(1) + "m" : n >= 1e3 ? (n / 1e3).toFixed(1) + "k" : String(n || 0); };
+  var fmtK = function (n) {
+    n = +n || 0;
+    var sign = n < 0 ? "-" : "", a = Math.abs(n);
+    if (!a) return "0";
+    if (a < 1000) return sign + String(Math.round(a));
+    var units = [[1e12, "T"], [1e9, "B"], [1e6, "M"], [1e3, "K"]];
+    for (var i = 0; i < units.length; i++) {
+      var base = units[i][0], sym = units[i][1];
+      if (a >= base * 0.1 && a < base * 100) {
+        var v = a / base, dec = v < 10 ? 2 : 1, f = v.toFixed(dec);
+        if (Number(f) >= 100 && i > 0) return sign + "0.10" + units[i - 1][1];
+        if (dec === 2 && Number(f) >= 10) f = v.toFixed(1);
+        return sign + f + sym;
+      }
+    }
+    return sign + Math.round(a / 1e12) + "T";
+  };
+  window.TSU_FMT_TOK = fmtK;
   var fmtDur = function (ms) { var s = Math.round(ms / 1000), h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60); return (h ? h + "h " : "") + (h || m ? m + "m " : "") + (s % 60) + "s"; };
   var money = function (micro) { var y = (micro || 0) / 1e6; return (y < 0 ? "-¥" : "¥") + (Math.abs(y) < 1 && y !== 0 ? Math.abs(y).toFixed(4) : Math.abs(y).toFixed(2)); };
   var plural = function (n, w) { return n + " " + w + (n === 1 ? "" : "s"); };
@@ -2906,6 +2923,24 @@
     archived: function () { return Object.keys(agents).map(function (k) { return agents[k]; }).filter(function (a) { return a.archived && !a.deleted; }).sort(function (a, b) { return (b.archivedAt || 0) - (a.archivedAt || 0); }); },
     // 别的 agent（Claude Code 的会话，claude.js）：同一个界面画，运行时是它们自己的（id 是 cc:<会话 id>）
     registerExternal: function (id, rt) { externals[id] = rt; },
+    // Looking at the cache must not resolve a closed session and reload it.
+    registeredExternal: id => externals[id],
+    releaseExternal: function (rt) {
+      // A newly created thread may still have its temporary ID as an alias.
+      for (const id in externals) if (externals[id] === rt) delete externals[id];
+    },
+    externalUsage: function () {
+      const stats = {sessions:0, turns:0, indexedTurns:0, detachedTurns:0};
+      for (const rt of new Set(Object.values(externals))) {
+        if (!rt.retainedHistory) continue;
+        const history = rt.retainedHistory();
+        stats.sessions++;
+        stats.turns += history.turns;
+        stats.indexedTurns += history.indexedTurns;
+        if (!history.subscribers) stats.detachedTurns += history.turns + history.indexedTurns;
+      }
+      return stats;
+    },
     setExternalResolver: function (fn, prefix) { extResolve[prefix || "cc"] = fn; }, // 连接器按自己的前缀登记（cc、cx……）
     me: function () { return me; }, refreshMe: refreshMe, adminCommand: adminCommand, models: models, modelOf: modelOf, providerOf: providerOf,
     elsewhere: function (id) { return elsewhere(id); }, // 正在别的设备上跑：{ device（名字）, until }；否则 null
@@ -2953,7 +2988,7 @@
       },
       // 短的（子 Agent 报告那一行）：1h 25m、4m 5s、12s；460k、1.2M
       durS: function (ms) { var s = Math.max(0, Math.round((+ms || 0) / 1000)), h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60); return h ? h + "h " + m + "m" : m ? m + "m" + (m < 10 && s % 60 ? " " + s % 60 + "s" : "") : s + "s"; },
-      kS: function (n) { n = +n || 0; return n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1).replace(/\.0$/, "") + "M" : n >= 1e3 ? (n / 1e3).toFixed(n >= 1e5 ? 0 : 1).replace(/\.0$/, "") + "k" : String(n); } },
+      kS: fmtK },
     flush: flush,
     validName: validName,
   };

@@ -1622,7 +1622,7 @@
   var LP_CATS = { win: "开发者工具", ide: "开发者工具", finder: "工具", "export": "工具", settings: "工具", safari: "信息与阅读", missioncontrol: "效率" };
   function toggleLaunchpad() { if (lp) closeLaunchpad(); else openLaunchpad(); }
   function openLaunchpad() {
-    if (lp || mobile()) return;
+    if (lp || mobile() || document.documentElement.classList.contains("termapp")) return;
     closeAll();
     closeMC();
     var el = document.createElement("div");
@@ -1735,6 +1735,7 @@
   var slideDone = null;
   // 切桌面：整页往一边滑（旧桌面的窗口滑出去，新桌面的从另一边滑进来），只动 transform
   function switchSpace(to, animate) {
+    if (document.documentElement.classList.contains("termapp")) return;
     to = Math.max(0, Math.min(spaceN - 1, to));
     if (to === curSpace) return spaceHud();
     if (slideDone) slideDone();
@@ -1812,7 +1813,7 @@
   // 窗口只加 transform（translate + scale），里面的内容不重排、不重画；点一个窗口 = 到前台并退出，Esc / 点空白退出
   var mc = null;
   function openMC(onlyApp) {
-    if (mc || mobile()) return;
+    if (mc || mobile() || document.documentElement.classList.contains("termapp")) return;
     closeAll();
     closeLaunchpad();
     if (deskAside) restoreDesk();
@@ -2002,6 +2003,7 @@
   // 两指左右滑 = 切桌面（html 上 overscroll-behavior 已是 none，Chrome 不会当成前进后退）。三、四指手势 macOS 自己拿走了，网页收不到 ----
   var wheel = { pinch: 0, x: 0, done: false, t: 0 };
   desk.addEventListener("wheel", function (e) {
+    if (document.documentElement.classList.contains("termapp")) return;
     var bare = e.target === desk || e.target === wall || !!mc && !e.target.closest("#dock");
     if (e.ctrlKey) {
       if (!bare) return;
@@ -2019,6 +2021,7 @@
   // ---- 热角：指针在左上角停 0.3 秒 = 调度中心（指针移出页面就作罢）----
   var hotT = 0;
   document.addEventListener("pointermove", function (e) {
+    if (document.documentElement.classList.contains("termapp")) return;
     var corner = e.clientX <= 3 && e.clientY <= 3 && e.pointerType === "mouse";
     if (corner && !hotT && !mc) hotT = setTimeout(function () { hotT = 0; openMC(); }, 300);
     else if (!corner && hotT) { clearTimeout(hotT); hotT = 0; }
@@ -2501,6 +2504,7 @@
     if (dset.clickWallpaper === "always" || dset.stageManager) showDesktop();
   });
   function showDesktop() {
+    if (document.documentElement.classList.contains("termapp")) return;
     var vw = window.innerWidth, ws = winsIn(curSpace).filter(function (w) { return !w.inStrip && w.state !== "full"; });
     if (!ws.length) return;
     closeAll();
@@ -2545,6 +2549,7 @@
     return { x: x, w: w, top: a.top + 12, h: a.height - 24, right: x + w + 26, a: a };
   }
   function setStage(on) {
+    if (document.documentElement.classList.contains("termapp")) return;
     on = !!on && !mobile();
     if (on === stageOn) return;
     stageOn = on;

@@ -285,6 +285,7 @@
       st.active = p; selPath = p;
       save(); paintTabs();
       if (mode === "tree") paintTree();
+      window.TSU_BROWSER?.recordFile?.(p, baseOf(p));
       if (doc && doc.path === p && doc.kind === "text") { if (line) goLine(line - 1, true); return; }
       show(p, line);
     }

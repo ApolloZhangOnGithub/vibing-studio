@@ -109,7 +109,7 @@
 
   // ---- 写成给人看的 ----
   var num = function (n) { return Number(n || 0).toLocaleString(en() ? "en-US" : "zh-CN"); };
-  var big = function (n) { n = Number(n || 0); return n >= 1e9 ? (n / 1e9).toFixed(n >= 1e11 ? 0 : n >= 1e10 ? 1 : 2) + "B" : n >= 1e6 ? (n / 1e6).toFixed(n >= 1e8 ? 0 : n >= 1e7 ? 1 : 2) + "M" : n >= 1e4 ? (n / 1e3).toFixed(n >= 1e5 ? 0 : 1) + "K" : num(n); };
+  var big = function (n) { return window.TSU_FMT_TOK ? TSU_FMT_TOK(n) : num(n); };
   var dur = function (ms) { var m = Math.round((ms || 0) / 60000), h = Math.floor(m / 60); m %= 60; return h ? t(h + " 小时 " + m + " 分", h + " h " + m + " min") : t(m + " 分钟", m + " min"); };
   var size = function (b) { b = Number(b || 0); return b >= 1 << 30 ? (b / (1 << 30)).toFixed(2) + " GB" : b >= 1 << 20 ? (b / (1 << 20)).toFixed(1) + " MB" : b >= 1024 ? Math.round(b / 1024) + " KB" : b + " B"; };
   var when = function (iso) {

@@ -34,31 +34,74 @@
   root.style.setProperty("--st-fs", Math.max(10, Math.min(18, fs0 - 1)) + "px");
   root.style.setProperty("--st-fk", String(fs0 / 12));
   root.classList.add("boot");
-  // Keep the last local window as a non-interactive cover until its actual panes are restored.
+  // Keep a one-shot flush snapshot as a non-interactive cover until the exact same layout is restored.
   var query = new URLSearchParams(location.search), native = window.nadosNative;
-  var previewKey = native?.local && !query.has("mac") && Number.isInteger(window.TSU_UID)
-    ? "studio-window-preview:" + TSU_UID + ":" + (query.get("win") || "1") : "";
-  if (previewKey && !query.has("fresh") && !query.has("open")) {
+  var winId = Math.max(1, parseInt(query.get("win") || "1", 10) || 1);
+  var wsuf = winId > 1 ? ":" + winId : "";
+  var previewPrefix = native?.local && !query.has("mac") && Number.isInteger(window.TSU_UID)
+    ? "studio-window-preview:" + TSU_UID + ":" : "";
+  var previewKey = previewPrefix ? previewPrefix + winId : "";
+  var lastCaptured = null;
+  function hashLayout(raw) {
+    if (!raw) return "";
+    var h = 2166136261;
+    for (var i = 0; i < raw.length; i++) {
+      h ^= raw.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return (h >>> 0).toString(36) + ":" + raw.length;
+  }
+  function currentLayoutSig() {
     try {
-      var previous = JSON.parse(localStorage.getItem(previewKey));
-      if (previous && previous.light === light && Math.abs(previous.width-innerWidth) < 24 && Math.abs(previous.height-innerHeight) < 24 &&
-          /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(previous.image)) {
-        root.classList.add("boot-preview");
-        root.style.setProperty("--boot-preview", 'url("' + previous.image + '")');
-        performance.mark("studio-window-preview");
-      }
-    } catch (_) {}
+      var rk = "tsu-window-layout" + wsuf;
+      var raw = sessionStorage.getItem(rk);
+      if (raw && (query.has("fresh") || query.has("open")) && sessionStorage.getItem(rk + "-url") !== location.href) raw = null;
+      if (!raw) raw = localStorage.getItem("tsu-termwins" + wsuf);
+      return hashLayout(raw || "");
+    } catch (_) { return ""; }
+  }
+  function removePreview() {
+    lastCaptured = null;
+    if (!previewKey) return;
+    try { localStorage.removeItem(previewKey); } catch (_) {}
+  }
+  if (previewKey) {
+    if (query.has("fresh") || query.has("open") || query.has("standby")) {
+      removePreview();
+    } else {
+      try {
+        var rawPreview = localStorage.getItem(previewKey);
+        var previous = rawPreview ? JSON.parse(rawPreview) : null;
+        var curLayout = previous ? currentLayoutSig() : "";
+        var age = previous && typeof previous.at === "number" ? Date.now() - previous.at : Infinity;
+        if (previous && previous.v === 2 && previous.light === light &&
+            previous.layout && previous.layout === curLayout &&
+            age >= -60000 && age < 24 * 3600 * 1000 &&
+            Math.abs(previous.width - innerWidth) < 24 && Math.abs(previous.height - innerHeight) < 24 &&
+            /^data:image\/jpeg;base64,[A-Za-z0-9+/=]+$/.test(previous.image)) {
+          root.classList.add("boot-preview");
+          root.style.setProperty("--boot-preview", 'url("' + previous.image + '")');
+          performance.mark("studio-window-preview");
+        } else if (rawPreview !== null) {
+          removePreview();
+        }
+      } catch (_) { removePreview(); }
+    }
   }
   function uncover() {
     root.classList.remove("boot-preview");
     root.style.removeProperty("--boot-preview");
+    removePreview();
   }
   function revealWorkspace() {
     if (!root.classList.contains("boot-preview")) return;
     var pane = window.TSU_TERM?.front()?.ws?.active;
-    if (!pane?.program?.agentId || !pane.out || pane.out.querySelector(".ask, .blk .say")) return uncover();
+    var isGui = !!pane?.program?.gui;
+    var target = isGui ? pane?.el : pane?.out;
+    var readySel = isGui ? ".gv-bubble, .gv-body, .gv-turn" : ".ask, .blk .say";
+    if (!pane?.program?.agentId || !target || target.querySelector(readySel)) return uncover();
     var observer = new MutationObserver(function () {
-      if (pane.out.querySelector(".ask, .blk .say")) finish();
+      if (target.querySelector(readySel)) finish();
     });
     function finish() {
       observer.disconnect(); clearTimeout(timer);
@@ -67,35 +110,61 @@
       uncover();
     }
     var timer = setTimeout(finish, 1200);
-    observer.observe(pane.out, {subtree:true, childList:true});
+    observer.observe(target, {subtree:true, childList:true});
     window.addEventListener("pointerdown", finish, true);
     window.addEventListener("keydown", finish, true);
   }
-  var savingPreview, previewTimer;
+  var savingPreview;
   function capture() {
-    if (!previewKey || !done || root.classList.contains("boot-preview") || !document.querySelector(".tpane") || document.querySelector('input[type=password]')) return;
-    if (savingPreview) return savingPreview;
+    if (!previewKey || !done || root.classList.contains("boot-preview") || document.hidden ||
+        query.has("standby") || window.TSU_WIN?.standby || !document.querySelector(".tpane") ||
+        document.querySelector('input[type=password], .ts-ql.on, .st-lb.on')) {
+      removePreview();
+      return;
+    }
     var width = innerWidth, height = innerHeight, lightNow = root.classList.contains("light");
-    savingPreview = native.call("page.snapshot", {width:Math.min(width, 1200)}).then(function (image) {
-      if (image && image.length < 550000 && width === innerWidth && height === innerHeight) {
-        localStorage.setItem(previewKey, JSON.stringify({width, height, light:lightNow, image}));
+    var layout = currentLayoutSig();
+    if (!layout) { removePreview(); return; }
+    if (lastCaptured && Date.now() - lastCaptured.at < 1500 &&
+        lastCaptured.layout === layout && lastCaptured.width === width &&
+        lastCaptured.height === height && lastCaptured.light === lightNow) {
+      return Promise.resolve();
+    }
+    if (savingPreview) return savingPreview;
+    // Clear any stale screenshot before snapshotting so timeouts or quota/size limits fall back to solid boot background.
+    removePreview();
+    var dpr = Math.max(1, window.devicePixelRatio || 1);
+    var snapW = Math.max(320, Math.min(width, Math.round(1280 / dpr)));
+    savingPreview = native.call("page.snapshot", {width: snapW, quality: 0.72}).then(function (image) {
+      if (image && image.length < 550000 && width === innerWidth && height === innerHeight &&
+          lightNow === root.classList.contains("light") && layout === currentLayoutSig() &&
+          !document.hidden && !window.TSU_WIN?.standby) {
+        var at = Date.now();
+        localStorage.setItem(previewKey, JSON.stringify({v: 2, at: at, layout: layout, width: width, height: height, light: lightNow, image: image}));
+        lastCaptured = {at: at, layout: layout, width: width, height: height, light: lightNow};
+      } else {
+        removePreview();
       }
-    }).catch(function () {}).finally(function () { savingPreview = null; });
+    }).catch(function () { removePreview(); }).finally(function () { savingPreview = null; });
     return savingPreview;
   }
-  function queuePreview() {
-    clearTimeout(previewTimer);
-    previewTimer = setTimeout(capture, 1200);
+  function invalidate(rawLayout) {
+    if (!lastCaptured) return;
+    if (hashLayout(rawLayout || "") !== lastCaptured.layout) removePreview();
   }
-  if (previewKey) {
-    // Capture tab changes once idle. Focusing or editing a composer needs no snapshot.
-    document.addEventListener("click", function (e) {
-      if (e.target.closest?.(".tab, .ts-tab")) queuePreview();
-    }, {passive:true});
-    function cancelPreview() { clearTimeout(previewTimer); }
-    for (const event of ["beforeinput", "compositionstart", "wheel", "touchmove"])
-      document.addEventListener(event, cancelPreview, {capture:true, passive:true});
-    window.addEventListener("blur", queuePreview);
+  function purgeLegacyPreviews() {
+    if (!previewPrefix) return;
+    try {
+      var stale = [];
+      for (var i = 0; i < localStorage.length; i++) {
+        var k = localStorage.key(i);
+        if (!k || k.indexOf(previewPrefix) !== 0) continue;
+        if (k === previewKey && lastCaptured) continue;
+        var raw = localStorage.getItem(k);
+        if (!raw || raw.indexOf('"v":2,') < 0) stale.push(k);
+      }
+      stale.forEach(function (k) { try { localStorage.removeItem(k); } catch (_) {} });
+    } catch (_) {}
   }
   var hex = function (c) { var m = /^rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)$/.exec(c || ""); if (!m || (m[4] !== undefined && +m[4] < 0.5)) return null; return "#" + [m[1], m[2], m[3]].map(function (x) { return ("0" + (+x).toString(16)).slice(-2); }).join(""); };
   var lastSent = "", tm = 0, done = false;
@@ -120,6 +189,7 @@
   new MutationObserver(function () { clearTimeout(tm); tm = setTimeout(save, 400); }).observe(root, { attributes: true, attributeFilter: ["class", "style"] });
   window.TSU_BOOT = {
     capture: capture,
+    invalidate: invalidate,
     // 布局恢复后，下一次绘制直接显示可交互的窗口。
     done: function () {
       if (done) return;
@@ -127,7 +197,7 @@
       root.classList.remove("boot");
       root.style.removeProperty("--boot-bg");
       revealWorkspace();
-      if (previewKey) queuePreview();
+      if (previewPrefix) setTimeout(purgeLegacyPreviews, 3000);
       performance.mark("studio-workspace-ready");
     },
   };
@@ -242,6 +312,8 @@
 <script defer src="studio/claude.js"></script>
 <script defer src="studio/tabtime.js"></script><!-- 标签页的时间（beta）：前台、可见、后台工作、休眠各多久 -->
 <script defer src="studio/ccinfo.js"></script><!-- Claude Code 会话的详情（右键「详情」、辅助侧栏「详情」） -->
+<script defer src="studio/codex-changes.js"></script>
+<script defer src="studio/codex-daemon.js"></script>
 <script defer src="studio/codex.js"></script>
 <script defer src="studio/pi.js"></script>
 <script defer src="studio/teyvat.js"></script>

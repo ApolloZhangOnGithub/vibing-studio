@@ -56,14 +56,12 @@
   window.VSN = {
     open: function (id) { if (id && T() && T().agent) T().agent(String(id)); setTimeout(function () { pushState(true); }, 60); },
     // 说一句：同在这一格的输入框里敲完按回车（/ 命令、排队、图片这些都照原来的走）
-    send: function (text) {
+    send: function (text, session) {
       var P = active();
-      if (!P || !P.program || !P.program.key || !P.ta || !aidOf(P)) return false;
-      P.ta.value = String(text || "");
-      if (P.program.inputChanged) try { P.program.inputChanged(); } catch (e) { /* 没有也行 */ }
-      P.program.key({ type: "keydown", key: "Enter", code: "Enter", shiftKey: false, metaKey: false, ctrlKey: false, altKey: false, isComposing: false, repeat: false, target: P.ta, preventDefault: function () {}, stopPropagation: function () {} });
+      if (!aidOf(P) || !P.program.submitFromNative) return false;
+      var accepted = P.program.submitFromNative(text, session || aidOf(P));
       setTimeout(function () { pushState(true); }, 80);
-      return true;
+      return accepted;
     },
     stop: function () { var rt = rtOf(aidOf(active())); if (rt && rt.interrupt) rt.interrupt(); },
     newSession: function () { if (window.TSU_CLAUDE && TSU_CLAUDE.newSession) { var i = window.TSU_LOCAL && TSU_LOCAL.info ? TSU_LOCAL.info() : null; TSU_CLAUDE.newSession((i && i.home) || ""); } },

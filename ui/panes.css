@@ -31,12 +31,18 @@ html.light .divider { background: #cfcfcf; }
 .tpane { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; overflow: clip; } /* clip：输入法选字时那个很宽的透明输入框也不会把整格往左推（hidden 还能被「滚到光标那儿」推走） */
 /* 不在前面的面板：以前蒙一层黑（emoji 和颜色都被压暗、发黑），现在不蒙了——光标在哪个面板就是哪个 */
 .tpane.drop-on::before { content: ""; position: absolute; inset: 0; z-index: 8; pointer-events: none; border: 2px solid #0a84ff; background: rgba(10, 132, 255, 0.1); }
-.tpane[data-input-drop]::before {
-  content: attr(data-input-drop); position: absolute; inset: 0; z-index: 80;
-  display: grid; place-items: center; pointer-events: none;
-  background: rgba(255,255,255,.16); color: var(--st-fg, currentColor);
+.input-drop-overlay {
+  position: absolute; inset: 0; z-index: 80; display: grid; place-items: center;
+  pointer-events: none; background: rgba(255,255,255,.12);
+}
+.tpane.tl > .input-drop-overlay { background: rgba(120,120,120,.09); }
+.input-drop-label {
+  display: inline-flex; align-items: center; gap: 8px; padding: 8px 12px;
+  background: var(--st-bg, Canvas); color: var(--st-fg, CanvasText);
+  border: 1px solid var(--st-line, GrayText); border-radius: 8px;
   font: 600 16px -apple-system, system-ui, sans-serif;
 }
+.input-drop-label svg { flex: none; }
 .tpane.tl { background: #fff; }
 /* 响铃：面板闪一下（同「终端」的视觉响铃） */
 .tpane.bell::after { content: ""; position: absolute; inset: 0; z-index: 7; pointer-events: none; background: rgba(255, 255, 255, 0.14); animation: tpane-bell 0.4s ease-out forwards; }
@@ -75,7 +81,10 @@ html.termapp .tpane.agentfoot:not(.tl) .term, html.termapp .tpane.agentfoot:not(
 .tpane .foot { flex: none; cursor: text; padding: 0 0 8px; z-index: 4; } /* 在对话区的上下遮挡条之上：输入栏上沿那一行的临时提示（flash）不被盖住 */
 .tpane .term .blk, .tpane .term .fig, .tpane .term .ask, .tpane .term .agl { display: block; } /* .agl：「n background agents launched」那一块 */
 .tpane .term .emoji-cell { font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif; }
-.tpane .term .han-run { display: inline-block; letter-spacing: calc(2 * var(--ttu-cell, 1ch) - 1em); }
+.tpane .term .han-run { display: inline-block; letter-spacing: var(--ttu-han-ls, calc(2 * var(--ttu-cell, 1ch) - 1em)); }
+.tpane .term span[style*="font-weight:bold"]:not(.han-run), .tpane .foot span[style*="font-weight:bold"]:not(.han-run) { letter-spacing: var(--ttu-bold-ls, 0px); }
+.tpane .term span[style*="font-weight:bold"] .han-run, .tpane .term .han-run[style*="font-weight:bold"] { letter-spacing: var(--ttu-bold-han-ls, calc(2 * var(--ttu-cell, 1ch) - 1em)); }
+.tpane .term span[style*="display:inline-block"]:not(.han-run), .tpane .foot span[style*="display:inline-block"]:not(.han-run) { letter-spacing: 0; }
 .tpane .term .fig { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
 .tpane .term .thumbs img { display: inline-block; margin: 2px 10px 2px 2px; border-radius: 6px; vertical-align: top; box-shadow: var(--st-imgring, 0 0 0 1px rgba(0, 0, 0, .9), 0 0 0 2px rgba(255, 255, 255, .5)); }
 /* 用户的话：灰底画在最底层（z-index -2），选区（-1）在它之上、文字之下 */
@@ -129,8 +138,15 @@ html.light .menu { background: rgba(246, 246, 246, 0.95); color: #1d1d1f; }
 .tpane .grip { display: none; } /* 不要右上角那个 ⠿：拖面板用 ⌥⌘ 拖面板任何地方，或者拖标签页 */
 .tpane .grip:hover { background: rgba(127, 127, 127, 0.25); opacity: 1; }
 .drop-hint { position: fixed; z-index: 60; pointer-events: none; background: rgba(10, 132, 255, 0.22); border: 2px solid #0a84ff; border-radius: 6px; box-sizing: border-box; transition: all 0.08s; }
-.drag-ghost { position: fixed; z-index: 61; pointer-events: none; padding: 3px 10px; border-radius: 12px; font: 12px -apple-system, "PingFang SC", sans-serif;
-  background: rgba(30, 30, 34, 0.92); color: #eee; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35); white-space: nowrap; }
+.drag-ghost { position: fixed; z-index: 61; pointer-events: none; padding: 4px 10px; border-radius: 10px; font: 12px/1.3 -apple-system, "PingFang SC", sans-serif;
+  background: rgba(30, 30, 34, 0.94); color: #eee; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35); white-space: nowrap;
+  display: inline-flex; align-items: center; gap: 6px; max-width: min(300px, calc(100vw - 16px)); transition: background 0.12s, box-shadow 0.12s; }
+.drag-ghost .dg-txt { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.drag-ghost .dg-badge { display: none; align-items: center; gap: 3px; padding: 1px 6px; border-radius: 6px; font-size: 11px; font-weight: 500;
+  background: rgba(255, 255, 255, 0.22); color: #fff; flex: none; }
+.drag-ghost .dg-badge svg { width: 11px; height: 11px; display: block; }
+.drag-ghost.tearoff { background: rgba(10, 132, 255, 0.96); color: #fff; box-shadow: 0 6px 20px rgba(10, 132, 255, 0.42), 0 0 0 1px rgba(255, 255, 255, 0.25); }
+.drag-ghost.tearoff .dg-badge { display: inline-flex; }
 .drop-hint[hidden], .drag-ghost[hidden] { display: none; }
 body.dragging iframe { pointer-events: none; }
 body.dragging { cursor: grabbing !important; user-select: none !important; -webkit-user-select: none !important; }
@@ -284,13 +300,22 @@ html.light .about-card { background: rgba(246, 246, 246, 0.97); color: #1d1d1f; 
 /* 状态点（live.js 的 DOT）：TTU 给的一格宽的框里画一个实心圆，颜色跟着所在的字（绿 / 红 / 灰）；同 Claude Code 的 ⏺ */
 .tpane .tdot.blink { animation: tdot-blink 1.2s steps(1, end) infinite; } /* 在跑的工具：灰点一闪一闪（同 Claude Code 的 ToolUseLoader：亮 600ms、灭 600ms） */
 @keyframes tdot-blink { 50% { opacity: 0; } }
-.tpane .tdot { display: inline-block; width: calc(var(--ttu-cell, 1ch) * 0.94); height: calc(var(--ttu-cell, 1ch) * 0.94); margin-left: calc(var(--ttu-cell, 1ch) * 0.03); border-radius: 50%; background: currentColor; vertical-align: 0.03em; }
+.tpane .tdot {
+  --tdot: calc(var(--ttu-cell, 1ch) * 0.94);
+  --tdot: round(nearest, calc(var(--ttu-cell, 1ch) * 0.94), 1px);
+  display: inline-block; width: var(--tdot); height: var(--tdot);
+  margin-left: calc((var(--ttu-cell, 1ch) - var(--tdot)) / 2);
+  border-radius: 50%; background: currentColor; vertical-align: 0.03em;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='8'/%3E%3C/svg%3E") center / 100% 100% no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='8'/%3E%3C/svg%3E") center / 100% 100% no-repeat;
+}
 
 /* Keep the original tab layout while the preview floats above its strip. */
 .termwin .tabs > .tab.drag-tab-preview {
   position: fixed !important; inset: 0 auto auto 0 !important; margin: 0 !important;
   min-width: 0 !important; max-width: none !important; box-sizing: border-box;
   pointer-events: none; z-index: 61; flex: none; overflow: hidden;
+  outline: 1px solid var(--st-line, currentColor); outline-offset: -1px;
 }
 .tab.st-dragsrc { opacity: .35; }
 /* 侧栏树里 Claude Code 会话前面的标志（Claude 自己的，TSU_LOGOS.claude）：等宽的树里占一格；比例字的树里在图标那一格。在答的一明一暗 */
@@ -335,8 +360,8 @@ html.st-reduced .ts-pml.s-work { animation: none; }
 .tpane .term .grp.live .hot.hitem:hover { filter: brightness(1.6); }
 .tpane.tl .term .grp.live .hot.hitem:hover { filter: brightness(0.55); }
 /* 「ctrl+x ctrl+s to send now」：send now 能点（iPad 上没有这组键）——同链接，虚线下划线、指上去亮一点 */
-.tpane .vs-sendnow, .tpane .vs-retry, .tpane .vs-unsent-edit, .tpane .vs-unsent-cancel, .tpane .vs-unsent-jump, .tpane .vs-unsent-undo, .tpane .vs-qedit, .tpane .vs-bgnow { cursor: pointer; text-decoration: underline dashed; text-underline-offset: 0.2em; color: inherit; }
-.tpane .vs-sendnow:hover, .tpane .vs-retry:hover, .tpane .vs-unsent-edit:hover, .tpane .vs-unsent-cancel:hover, .tpane .vs-unsent-jump:hover, .tpane .vs-unsent-undo:hover, .tpane .vs-qedit:hover, .tpane .vs-bgnow:hover { filter: brightness(1.5); }
+.tpane .vs-sendnow, .tpane .vs-retry, .tpane .vs-unsent-edit, .tpane .vs-unsent-cancel, .tpane .vs-unsent-jump, .tpane .vs-unsent-dismiss, .tpane .vs-unsent-clear, .tpane .vs-unsent-undo, .tpane .vs-qedit, .tpane .vs-bgnow { cursor: pointer; text-decoration: underline dashed; text-underline-offset: 0.2em; color: inherit; }
+.tpane .vs-sendnow:hover, .tpane .vs-retry:hover, .tpane .vs-unsent-edit:hover, .tpane .vs-unsent-cancel:hover, .tpane .vs-unsent-jump:hover, .tpane .vs-unsent-dismiss:hover, .tpane .vs-unsent-clear:hover, .tpane .vs-unsent-undo:hover, .tpane .vs-qedit:hover, .tpane .vs-bgnow:hover { filter: brightness(1.5); }
 .tpane .vs-unsent :is(.vs-retry,.vs-unsent-edit,.vs-unsent-cancel) { display:inline-block; text-decoration:none; border-bottom:1px dashed currentColor; line-height:1; }
 .tpane .vs-sendnow-row > span, .tpane .vs-unsent > span { display: inline; }
 /* 搜索里点的那一处：浅黄的底亮一下，3 秒后淡掉 */
@@ -358,8 +383,8 @@ html.st-reduced .ts-pml.s-work { animation: none; }
 
 :is(.tab,.ts-it) .tab-finished-dot { order: 2; display: inline-block; flex: none; width: 7px; height: 7px; border-radius: 50%; background: #388cff; }
 
-.tpane .term .cx-imgref { color: #48aaff; }
-.tpane.tl .term .cx-imgref { color: #0063b5; }
+.tpane .term .cx-imgref, .tpane .st-citeref { color: #48aaff; }
+.tpane.tl .term .cx-imgref, .tpane.tl .st-citeref { color: #0063b5; }
 
 .tpane .term .cx-turn a[href^="http"], .st-doc a[href^="http"]:not(.st-doc-refs a) { color: #80aefa; }
 .tpane.tl .term .cx-turn a[href^="http"], .st-doc.ttu-light a[href^="http"]:not(.st-doc-refs a) { color: #2050a5; }
@@ -377,10 +402,11 @@ html.st-reduced .ts-pml.s-work { animation: none; }
   text-decoration: none;
 }
 
-.tpane .ask.cx-prompt { padding-block: 1lh; }
+:root { --codex-prompt-padding-lines: 0; } /* 1 adds a blank line above and below each prompt. */
+.tpane .ask.cx-prompt { padding-block: calc(var(--codex-prompt-padding-lines) * 1lh); }
 .tpane .term .cx-inline-question { padding-block: .5lh; }
 
-.tpane .draft-imgref { pointer-events: auto; cursor: pointer; }
+.tpane .draft-imgref, .tpane .draft-citeref { pointer-events: auto; cursor: pointer; }
 
 .tpane .term .grp .hot, .gv-sum, .dsh-statbar button { -webkit-user-select: none; user-select: none; }
 .dsh-statbar { display: inline-flex; align-items: baseline; gap: .35em; width: 100%; overflow: hidden; }
@@ -411,12 +437,15 @@ html.st-reduced .ts-pml.s-work { animation: none; }
 .dsh-stat-detail span:last-child { text-align: right; }
 .dsh-stat-detail > div:first-child span { border-bottom: 1px solid color-mix(in srgb,currentColor 20%,transparent); padding-bottom: 3px; margin-bottom: 3px; opacity: 1; }
 :is(.tab,.ts-it) .tab-working-dot { background: #d77757; } /* Working 的 TUI 基色 */
+:is(.tab,.ts-it) .tab-needs-dot { background: #6eaaff; } /* 阻塞性等待用户输入，与 awaiting input 蓝色一致 */
 :is(.tab,.ts-it) .tab-schedule-dot { background: #e6ad19; }
-:is(.tab,.ts-it) .tab-reconnect-dot { background: #df4545; }
-.gv-spin.gv-reconnect { color: #df4545; }
+:is(.tab,.ts-it) .tab-studio-err-dot { background: var(--st-err-studio-dot, #df4545); }
+:is(.tab,.ts-it) .tab-reconnect-dot { background: var(--st-err-agent-dot, #df4545); }
+.gv-spin.gv-reconnect { color: var(--st-err-agent-dot, #df4545); }
 :is(.tab,.ts-it) .tmux-idle-dot { background: var(--st-fg, currentColor); opacity: .7; }
-html.light, .ttu-light, .tpane.tl { --vs-visited-link: #743fa3; }
+html.light, .ttu-light, .tpane.tl { --vs-visited-link: #743fa3; --vs-related-link: #00766a; }
 .ts-it .tab-finished-dot.ts-inactive-dot { background: #747474; }
+:is(.tab,.ts-it) .tab-finished-dot.ts-readonly-dot { background: transparent; box-sizing: border-box; border: 1.5px solid #747474; }
 .tab .tab-notes-dot, :is(.tab,.ts-it) .tab-fresh-dot { background: #c7c7c7; }
 :is(.tab,.ts-it) .tab-idle-dot { background: #39a65b; }
 
@@ -435,9 +464,25 @@ html.light, .ttu-light, .tpane.tl { --vs-visited-link: #743fa3; }
 /* Keep transcript rows at their natural height as history grows. */
 .screen.transcript-at-end, .gv-scroll.transcript-at-end { display: flex; flex-direction: column; }
 .screen.transcript-at-end > *, .gv-scroll.transcript-at-end > * { flex-shrink: 0; }
+.tpane.chat-layer > .screen.transcript-at-end.partial-history > .page { margin-block-start: auto; }
 .gv-scroll.transcript-at-end > .gv-col { width: 100%; }
+/* An empty first flex item has a synthetic baseline. Keep both halves on a
+   single terminal row as the activity text appears and disappears. */
+.foot .composer-status { display: inline-flex; justify-content: space-between; vertical-align: top; height: 1lh; }
 .cx-footer-choice { pointer-events: auto; appearance: none; font: inherit; color: inherit; padding: 0; border: 0; background: transparent; cursor: pointer; }
-.tpane .footer-pointer-over, .tpane:has(> .agy-quota-popup:popover-open) .cx-footer-choice[data-quota], .cx-footer-choice:hover { text-decoration: underline; }
+.tpane .footer-pointer-over, .tpane:has(> .agy-quota-popup:popover-open) .cx-footer-choice[data-quota],
+.cx-footer-choice:hover, .st-stat-group [data-stat]:is(:hover,[aria-expanded="true"]) { text-decoration: underline; }
+.agent-footer-progress:popover-open { display: grid; grid-template-columns: minmax(0, 1fr) max-content; align-items: baseline; box-sizing: border-box; width: max-content; max-width: min(48em, calc(100vw - 8px)); }
+.agent-footer-progress > .st-dim:not(:empty) { margin-inline-start: .9em; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.agent-footer-progress.can-toggle-tr { cursor: pointer; }
+.st-footer-popover.cx-effort-tier:popover-open { display: flex; gap: .6em; max-width: calc(100vw - 8px); box-sizing: border-box; padding: .55em; overflow: auto; }
+.cx-effort-tier > div { min-width: 9.5em; }
+.cx-effort-tier > div + div { border-left: 1px solid #8884; padding-left: .6em; }
+.cx-effort-tier .st-dim { padding: .25em .65em .45em; font-size: .92em; }
+.cx-effort-tier button { display: flex; align-items: center; width: 100%; color: inherit; font: inherit; padding: .35em .6em; border: 0; background: none; border-radius: 5px; cursor: pointer; }
+.cx-effort-tier.pointer-choice button:focus { outline: none; }
+.cx-effort-tier button:hover, .cx-effort-tier:not(.pointer-choice) button:focus-visible { background: #8882; }
+.cx-effort-tier button[aria-checked="true"]::after { content: ""; margin: 0 .3em 0 auto; width: .35em; height: .7em; border: solid var(--st-blue, #2878db); border-width: 0 .13em .13em 0; transform: translateY(-.1em) rotate(45deg); }
 
 /* Diagram overlays use the source link for preview and a window-centred viewer for zoom. */
 .vs-flow-panel { position:fixed; z-index:99999; width:max-content; height:max-content; max-width:calc(100vw - 8px); padding:6px; box-sizing:border-box; background:white; color:#222b37; border:1px solid #949ba366; border-radius:8px; box-shadow:0 4px 18px #0002; overflow:hidden; pointer-events:none }
@@ -478,9 +523,28 @@ a[href*="#vs-flow:"]:focus:not(:focus-visible) { outline:none }
 .gv .gv-bubble.vs-queue-row { padding-inline-start: 2em; }
 .gv-bubble .vs-queue-icon { top: calc(7px + .5lh); }
 
-.agent-footer-tasks .st-todoi { font: inherit; min-height: 0; padding: 0; line-height: inherit; }
-.agent-footer-tasks .st-todoi { align-items: center; cursor: default; }
-[data-footer-choice="#agent-tasks"], [data-footer-choice="#agent-goal"] { cursor: default; }
+.st-footer-popover :is(.st-todo, .st-todoi, .st-bg-cmd, .st-cmd-text, .st-bg-text, .st-cut, .st-bg-time) { font-family: inherit; font-size: inherit; line-height: inherit; }
+.st-footer-popover.agent-footer-tasks .st-todoi, .st-footer-popover.agent-footer-bg .st-todoi, .st-footer-popover.agent-footer-cmd .st-todoi { font: inherit; min-height: 0; padding: 0; line-height: inherit; align-items: center; cursor: default; }
+.st-footer-popover.agent-footer-cmd .st-todoi.st-cmd-row, .st-footer-popover.agent-footer-bg .st-todoi.st-bg-row { align-items: flex-start; }
+.st-footer-popover.agent-footer-cmd .st-cmd-text, .st-footer-popover.agent-footer-bg .st-bg-text { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.st-footer-popover.agent-footer-bg .st-bg-text.st-bg-raw { max-height: 12em; overflow: auto; }
+.st-footer-popover.agent-footer-cmd .st-bg-cmd, .st-footer-popover.agent-footer-bg .st-bg-cmd { margin: 2px 0 0 calc(1.1em + 6px); font: inherit; color: var(--st-dim); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 12em; overflow: auto; }
+.st-footer-popover.agent-footer-bg .st-bg-cmd-row { display: flex; align-items: flex-start; margin: 2px 0 0 0; }
+.st-footer-popover.agent-footer-bg .st-bg-cmd-row.has-ico { margin-left: calc(1.1em + 6px); }
+.st-footer-popover.agent-footer-bg .st-bg-cmd-row > .st-bg-cmd { flex: 1; min-width: 0; margin: 0; }
+.st-footer-popover.agent-footer-bg .st-bg-meta { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; margin-left: 0.9em; }
+.st-footer-popover.agent-footer-bg .st-bg-meta > .st-bg-time { margin-left: 0; }
+.st-footer-popover.agent-footer-bg .st-bg-item + .st-bg-item { margin-top: 8px; }
+.st-footer-popover.agent-footer-bg .st-bg-row:not(:has(.st-tg)) + .st-bg-cmd,
+.st-footer-popover.agent-footer-cmd .st-todoi:not(:has(.st-tg)) + .st-bg-cmd { margin-left: 0; }
+.st-footer-popover.agent-footer-cmd .st-bg-cmd + .st-todoi, .st-footer-popover.agent-footer-cmd .st-todoi + .st-todoi,
+.st-footer-popover.agent-footer-bg .st-bg-cmd + .st-todoi, .st-footer-popover.agent-footer-bg .st-todoi.st-bg-row + .st-todoi.st-bg-row { margin-top: 8px; }
+.st-footer-popover.agent-footer-bg .st-bg-time, .st-footer-popover.agent-footer-cmd .st-bg-time { flex: none; margin-left: 0.9em; white-space: nowrap; text-align: right; font-variant-numeric: tabular-nums; }
+:is(.agent-footer-tasks, .agent-footer-bg, .agent-footer-cmd).can-toggle-tr, :is(.agent-footer-tasks, .agent-footer-bg, .agent-footer-cmd).can-toggle-tr .st-todoi { cursor: pointer; }
+[data-footer-choice="#agent-goal"] { cursor: default; }
+[data-footer-choice="#agent-tasks"] { cursor: pointer; }
+[data-footer-choice="#agent-tasks"].is-done { color: var(--st-green, #4eba65) !important; cursor: pointer; }
+.tpane.tl [data-footer-choice="#agent-tasks"].is-done { color: #2d8a4e !important; }
 
 :is(.tab,.ts-it) .tab-compact-dot { background: #b1b9f9; }
 .light :is(.tab,.ts-it) .tab-compact-dot { background: #5769f7; }
@@ -504,14 +568,14 @@ html.native-app:not(.linux-app) .tpane.chat-layer .term * {
 }
 
 .ask:has(> .cx-delivery-time) { position: relative; }
-.cx-delivery-time { position: absolute; right: 1ch; bottom: 0; color: var(--st-dim); font: inherit; }
+.cx-delivery-time { position: absolute; right: 10px; top: 0; white-space: nowrap; color: var(--st-dim); opacity: 0.75; font: inherit; font-variant-numeric: tabular-nums; pointer-events: none; user-select: none; -webkit-user-select: none; }
 .ts-list .ts-ccl.busy { animation: none !important; }
 
 /* Keep the two reserved Markdown cells and the file tab icon’s theme colour. */
-.st-link-icon { display: inline-block; position: relative; width: calc(2 * var(--ttu-cell, 1ch)); height: 1em; vertical-align: middle; }
+.st-link-icon { color: var(--st-blue); display: inline-block; position: relative; width: calc(2 * var(--ttu-cell, 1ch)); height: 1em; vertical-align: middle; }
 .st-link-icon > :is(svg, .st-fi) { position: absolute; inset: 0 auto 0 0; }
-.st-link-icon.st-link-image > .st-ico.st-fi { color: var(--st-blue); }
 .st-link-label { text-decoration: none; }
+.st-link-pending { pointer-events: none; cursor: default; }
 /* Plain links paint their underline on the anchor. With an icon, only the label paints it. */
 :is(.tpane .term, .tpane .foot, .st-doc) a:has(> .st-link-label) { background-image: none !important; }
 :is(.tpane .term, .tpane .foot, .st-doc) a > .st-link-label {
@@ -529,4 +593,10 @@ a.context-link { background: var(--st-sel, rgba(92,151,238,.32)); }
 .tpane .term studio-attachment-thumb.thumbs:has(img) { height: 6lh; }
 .tpane .term studio-attachment-thumb.thumbs img { height: 5lh; max-width: 100%; object-fit: contain; }
 
-.vs-ignore-error { font: inherit; color: inherit; opacity: .75; background: none; border: 0; padding: 0 .3em; cursor: pointer; text-decoration: underline; }
+.vs-ignore-error { pointer-events: auto; position: relative; font: inherit; color: inherit; opacity: .75; background: none; border: 0; padding: 0 .3em; cursor: pointer; text-decoration: underline; }
+
+.tpane .term .emoji-offset { position: relative; left: -.5px; }
+
+.tpane .ttu-script { position: relative; font-size: .76em; line-height: 0; vertical-align: baseline; letter-spacing: normal; }
+.tpane sub.ttu-script { top: .30em; }
+.tpane sup.ttu-script { top: -.48em; }

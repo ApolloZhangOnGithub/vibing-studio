@@ -83,16 +83,29 @@ html.light .st-todoi.doing .st-tg { color: #b9542f; }
 
 /* ---- agent 这一级的「任务」一家子（studio.js familyHtml）：辅助侧栏的 Agent 那一层、Claude App 的「后台任务」卡片、标签页最下面的抽屉（tdrawer.js）同一份 ----
    一块一块：标题行（⌄ 任务清单 3/10；收起时后面是正在做的那一项）+ 内容。点标题行收起 / 展开：grid 的第二行 1fr ↔ 0fr，高度有动画 */
-.st-fam { display: flex; flex-direction: column; gap: 2px; padding: 2px 6px 8px; }
+.st-fam { display: flex; flex-direction: column; gap: 4px; padding: 6px 6px 10px; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", system-ui, sans-serif; }
 .st-fsec { flex: none; display: grid; grid-template-rows: auto 1fr; align-content: start; transition: grid-template-rows 0.18s ease; } /* 不跟着挤：放不下是外面那层滚（抽屉、侧栏、卡片），不是把每一块压扁、切掉。
    align-content: start：收起 / 展开的动画里多出来的高度不分给标题那一行——以前标题行被撑高、字居中跟着往下跑再回来（点的那一行上下跳） */
 .st-fsec.folded { grid-template-rows: auto 0fr; }
-.st-fh { display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 24px; padding: 0 6px; border-radius: 5px; color: var(--st-dim); white-space: nowrap; overflow: hidden; cursor: pointer; }
+.st-fh { display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 26px; padding: 0 6px; border-radius: 6px; color: var(--st-dim); white-space: nowrap; overflow: hidden; cursor: pointer; }
 .st-fh:hover { color: var(--st-hi, var(--st-fg)); background: var(--st-hover, rgba(128, 128, 128, 0.08)); }
 /* 箭头：只转，不改外边距（以前收起 / 展开时外边距跟着变，后面的标题左右挪 2px）；看着居中的那点偏移用 translate，不动排版 */
 .st-fchev { flex: none; width: 5px; height: 5px; margin: 0 4px 0 1px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: translateY(-1px) rotate(45deg); transition: transform 0.18s ease; }
 .st-fsec.folded > .st-fh > .st-fchev { transform: translateX(-1px) rotate(-45deg); }
-.st-ft { flex: none; font-weight: 600; color: var(--st-fg); }
+.st-ft { flex: none; font-size: 12.5px; font-weight: 600; letter-spacing: -0.01em; color: var(--st-fg); }
+.st-flive { flex: none; margin-left: auto; display: inline-flex; align-items: center; gap: 4px; height: 17px; padding: 0 6px; border-radius: 999px; font-size: 11px; font-weight: 500; font-variant-numeric: tabular-nums; background: rgba(16, 163, 127, 0.12); color: #0e8a6b; }
+html.dark .st-flive, html:not(.light) .st-flive { background: rgba(52, 211, 153, 0.14); color: #34d399; }
+.st-flivedot { width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+.st-fstats { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; padding: 2px 6px 5px; }
+.st-fstat { display: inline-flex; align-items: center; height: 19px; padding: 0 7px; border-radius: 5px; font-size: 11px; font-weight: 500; font-variant-numeric: tabular-nums; color: var(--st-dim); background: var(--st-hover, rgba(128, 128, 128, 0.08)); }
+.st-fstat.run { color: #0e8a6b; background: rgba(16, 163, 127, 0.11); }
+.st-fstat.doing { color: #b45309; background: rgba(217, 119, 6, 0.12); }
+.st-fstat.done { color: #1f883d; background: rgba(45, 164, 78, 0.10); }
+.st-fstat.warn { color: #926c00; background: rgba(210, 153, 34, 0.14); }
+html.dark .st-fstat.run, html:not(.light) .st-fstat.run { color: #34d399; background: rgba(52, 211, 153, 0.13); }
+html.dark .st-fstat.doing, html:not(.light) .st-fstat.doing { color: #fbbf24; background: rgba(251, 191, 36, 0.14); }
+html.dark .st-fstat.done, html:not(.light) .st-fstat.done { color: #3fb950; background: rgba(63, 185, 80, 0.13); }
+html.dark .st-fstat.warn, html:not(.light) .st-fstat.warn { color: #facc15; background: rgba(250, 204, 21, 0.14); }
 /* 清单里「n 项已完成」那一行的箭头：同标题行的（收着朝右，展开朝下） */
 .st-dchev { flex: none; width: 5px; height: 5px; margin: 0 5px 0 3px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); transition: transform 0.18s ease; }
 .st-dchev.open { transform: rotate(45deg); margin-bottom: 2px; }
@@ -123,7 +136,22 @@ html.light .st-sagent.busy .st-salogo-cc { color: #c96442; }
 .st-sagent.away .st-salogo { opacity: .75; }
 /* 「Agent | 全局」那一格藏着时真的藏起来（以前 display 盖掉了 hidden，名字前面多一个淡淡的小圆点） */
 .st-sidelv[hidden] { display: none !important; }
-.st-sidehdr .st-sagent { cursor: default; color: var(--st-hi, var(--st-fg)); background: var(--st-hover, rgba(128, 128, 128, 0.08)); }
+.st-sidehdr .st-sagent { cursor: text; color: var(--st-hi, var(--st-fg)); background: var(--st-hover, rgba(128, 128, 128, 0.08)); }
+html.termapp.st-nosel .st-aside > .st-sidehdr .st-sagent,
+html.termapp.st-nosel .st-aside > .st-sidehdr .st-sagent * { -webkit-user-select: text !important; user-select: text !important; }
+.st-scopy { flex: none; width: 22px; height: 22px; margin-left: auto; border: 0; border-radius: 6px; padding: 0; background: transparent; color: var(--st-dim); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; opacity: 0.65; transition: opacity 0.12s, background 0.12s, color 0.12s; outline: none; }
+.st-scopy[hidden] { display: none; }
+.st-scopy svg { width: 13px; height: 13px; display: block; }
+.st-scopy:hover { opacity: 1; background: var(--st-hover2, rgba(128, 128, 128, 0.14)); color: var(--st-hi, var(--st-fg)); }
+.st-scopy.copied { opacity: 1; color: #2da44e; }
+html.dark .st-scopy.copied, html:not(.light) .st-scopy.copied { color: #3fb950; }
+.st-smeta { flex: none; display: flex; flex-direction: column; gap: 2px; padding: 2px var(--ts-rgap, 8px) 10px 14px; margin-bottom: 2px; border-bottom: 1px solid var(--st-line, rgba(128, 128, 128, 0.16)); min-width: 0; }
+.st-smeta[hidden] { display: none; }
+.st-smeta-row { display: flex; align-items: flex-start; gap: 6px; min-width: 0; font-size: 0.82em; line-height: 1.5; }
+.st-smeta-row > .st-scopy { margin-top: -1px; }
+.st-smeta-k { flex: none; color: var(--st-dim); }
+.st-smeta-v { flex: 1 1 auto; min-width: 0; color: var(--st-dim); white-space: normal; word-break: break-all; overflow-wrap: anywhere; -webkit-user-select: text !important; user-select: text !important; cursor: text; }
+.st-smeta-v.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 0.94em; }
 /* 一个 agent 都没开：说一句，给个「新建 Agent」 */
 .st-noag { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
 .st-noag .st-btn { margin-top: 4px; height: 24px; padding: 0 10px; border: 1px solid var(--st-line, rgba(128, 128, 128, 0.3)); border-radius: 6px; background: var(--st-bg2, transparent); color: var(--st-fg); font: inherit; cursor: pointer; }

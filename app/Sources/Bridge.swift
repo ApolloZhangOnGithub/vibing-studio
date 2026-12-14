@@ -14,8 +14,8 @@ struct BridgeError: Error {
 @MainActor
 final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
   static let protocolVersion = 1
-  static let commands = ["info", "permissions", "request", "settings", "notify", "clipboard.read", "clipboard.write", "openExternal", "screenshot", "badge", "attention", "window.dragRegions", "window.rowGrid", "window.fullscreen",
-                         "window.title", "window.new", "menu.set", "menu.popup", "pdf.render", "page.snapshot", "window.appearance", "ui.stamp", "ui.source", "open.pending",
+  static let commands = ["info", "permissions", "request", "settings", "notify", "clipboard.read", "clipboard.write", "openExternal", "screenshot", "badge", "attention", "window.dragRegions", "window.rowGrid", "window.haptic", "window.fullscreen", "window.focusTab", "window.focusTabPresented", "window.focusPreview", "window.alwaysOnTop", "window.minSize",
+                         "window.title", "window.new", "window.standbyReady", "window.reload", "window.reloadAll", "menu.set", "menu.popup", "pdf.render", "page.snapshot", "window.appearance", "ui.stamp", "ui.source", "open.pending",
                          "window.tabDrop", "app.activate", "app.quit", "app.restartToUpdate", "app.running", "statusItem.set", "remote.open", "window.close",
                          "auth.key.info", "auth.key.create", "auth.key.verify", "auth.key.setId", "auth.key.forget"]
   weak var controller: WebController? { didSet { local?.controller = controller; web?.controller = controller; rdp?.controller = controller; scr?.controller = controller } }
@@ -23,6 +23,10 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
   let web: WebPanes? = Config.terminal ? WebPanes() : nil // Vibing Studio：内嵌的浏览器（页面给位置，这边叠一个真的 WKWebView）
   let rdp: RdpPanes? = Config.terminal ? RdpPanes() : nil // Vibing Studio：远程桌面（同上：页面给位置，这边叠一个画远端画面的视图）
   let scr: ScreenPanes? = Config.terminal ? ScreenPanes() : nil // Vibing Studio：另一台 Mac 的屏幕（ScreenShare.swift；画面经中转来，页面转给这里）
+  let health: SessionHealth? = Config.terminal ? SessionHealth() : nil
+  // An async operation can resume off its actor before returning to AppKit.
+  // Give these continuations a lane independent of WebKit's cooperative tasks.
+  private let replyQueue = DispatchQueue(label: "vibing.bridge.replies", qos: .userInitiated)
 
   func userContentController(_ ucc: WKUserContentController, didReceive message: WKScriptMessage, replyHandler: @escaping @MainActor @Sendable (Any?, String?) -> Void) {
     let origin = Config.origin(message.frameInfo.securityOrigin)
@@ -35,10 +39,21 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
       return
     }
     let args = body["args"] as? [String: Any] ?? [:]
-    Task { @MainActor in
-      do { replyHandler(["ok": true, "value": try await self.run(cmd, args) ?? NSNull()], nil) }
-      catch let e as BridgeError { replyHandler(Bridge.fail(e), nil) }
-      catch { replyHandler(Bridge.fail(.failed(error.localizedDescription)), nil) }
+    let seq = (body["seq"] as? NSNumber)?.intValue ?? 0
+    let ticket = health?.received(cmd, doc: (body["doc"] as? NSNumber)?.intValue ?? 0, seq: seq) ?? 0
+    let respond: @MainActor @Sendable () async -> Void = {
+      self.health?.began(ticket)
+      let response: [String: Any]
+      do { response = ["ok": true, "value": try await self.run(cmd, args) ?? NSNull()] }
+      catch let e as BridgeError { response = Bridge.fail(e) }
+      catch { response = Bridge.fail(.failed(error.localizedDescription)) }
+      replyHandler(response, nil)
+      self.health?.answered(ticket, seq: seq, success: response["ok"] as? Bool == true)
+    }
+    if #available(macOS 15.4, *) {
+      Task(executorPreference: replyQueue, operation: respond)
+    } else {
+      Task(operation: respond)
     }
   }
 
@@ -61,8 +76,8 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
       if scr != nil { cmds += ScreenPanes.commands }
       return [
         "platform": "macos", "app": Config.appName, "version": Config.version, "devBuild": Bundle.main.object(forInfoDictionaryKey: "VibingDevBuild") as? Int ?? 0, "build": Config.build, "protocol": Bridge.protocolVersion, "local": Config.terminal, "bundle": Bundle.main.bundlePath,
-        "os": "\(v.majorVersion).\(v.minorVersion).\(v.patchVersion)", "arch": arch, "commands": cmds, "paneCutouts": web != nil,
-        "active": controller?.isActive ?? false, "fullscreen": controller?.isFullScreen ?? false, "inset": controller?.buttonsInset ?? 0,
+        "os": "\(v.majorVersion).\(v.minorVersion).\(v.patchVersion)", "arch": arch, "commands": cmds, "paneCutouts": web != nil, "systemIO": true,
+        "dockBadge": NSApp.dockTile.badgeLabel ?? "", "active": controller?.isActive ?? false, "fullscreen": controller?.isFullScreen ?? false, "inset": controller?.buttonsInset ?? 0,
       ] as [String: Any]
     case "permissions":
       return await Permissions.status()
@@ -114,6 +129,12 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
     case "screenshot":
       return try await Screenshot.capture(a)
     case "badge":
+      if let sessions = a["sessions"] as? [String], let controller {
+        let host = controller.remoteMac ?? "local"
+        controller.badgeSessions = Set(sessions.map { host + ":" + $0 })
+        (NSApp.delegate as? AppDelegate)?.syncDockBadge()
+        return ["badge": NSApp.dockTile.badgeLabel ?? ""]
+      }
       let t = (a["text"] as? String) ?? (a["text"] as? Int).map(String.init) ?? ""
       NSApp.dockTile.badgeLabel = t.isEmpty ? nil : t
       return ["badge": t]
@@ -166,6 +187,15 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
             chrome >= 0, chrome < viewport else { throw BridgeError.args("invalid row grid") }
       c.setRowGrid(row: row, chrome: chrome, viewport: viewport, column: a["column"] as? CGFloat, chromeWidth: a["chromeWidth"] as? CGFloat)
       return [:]
+    case "window.haptic":
+      let kind: NSHapticFeedbackManager.FeedbackPattern
+      switch a["kind"] as? String {
+      case "generic": kind = .generic
+      case "levelChange": kind = .levelChange
+      default: kind = .alignment
+      }
+      NSHapticFeedbackManager.defaultPerformer.perform(kind, performanceTime: .now)
+      return nil
     case "window.diagramZoomRect":
       controller?.window.imageTrackpadPan = a["trackpadPan"] as? Bool ?? false
       controller?.window.imageWheelZoom = a["wheelZoom"] as? Bool ?? false
@@ -182,14 +212,68 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
         guard let x = r["x"] as? Double, let y = r["y"] as? Double, let w = r["w"] as? Double, let h = r["h"] as? Double, w > 0, h > 0 else { return nil }
         return NSRect(x: x, y: y, width: w, height: h)
       }
-      controller?.window.dragRegions = Array(rects.prefix(16))
+      let scale = controller?.webView.pageZoom ?? 1
+      controller?.window.dragRegions = rects.prefix(16).map { r in
+        NSRect(x: r.minX * scale, y: r.minY * scale, width: r.width * scale, height: r.height * scale)
+      }
       return ["count": min(16, rects.count)]
+    case "window.focusTab":
+      guard let c = controller, let on = a["on"] as? Bool else { throw BridgeError.args("expected on") }
+      var rect: NSRect?
+      if let x = a["x"] as? Double, let y = a["y"] as? Double,
+         let w = a["w"] as? Double, let h = a["h"] as? Double, w > 0, h > 0 {
+        rect = NSRect(x: x, y: y, width: w, height: h)
+      }
+      let viewport = a["viewport"] as? Double ?? 0
+      var restoreGroup: NSPoint?
+      if let x = a["restoreX"] as? Double, let y = a["restoreY"] as? Double, x.isFinite, y.isFinite {
+        restoreGroup = NSPoint(x: x, y: y)
+      }
+      let switchGroup = a["switchGroup"] as? Bool == true
+      var targetOrigin: NSPoint?
+      if let sx = a["screenX"] as? Double, let sy = a["screenY"] as? Double, sx.isFinite, sy.isFinite {
+        targetOrigin = NSPoint(x: sx, y: sy)
+      }
+      let res = await c.prepareTabFocus(on, rect: rect, viewport: viewport, group: restoreGroup, hold: a["holdFrame"] as? Bool == true, switchGroup: switchGroup, targetOrigin: targetOrigin)
+      return ["inset": c.buttonsInset, "cropped": on && c.isTabCropped, "heldFrame": res.held, "switched": res.switched]
+    case "window.focusPreview":
+      guard let c = controller, let action = a["action"] as? String else { throw BridgeError.args("expected action") }
+      return c.handleFocusPreview(action: action, args: a)
+    case "window.focusTabPresented":
+      var group: NSPoint?
+      if let x = a["x"] as? Double, let y = a["y"] as? Double, x.isFinite, y.isFinite {
+        group = NSPoint(x: x, y: y)
+      }
+      await controller?.finishTabFrame(group: group, viewport: a["viewport"] as? Double ?? 0)
+      return nil
     case "window.fullscreen":
       // 网页桌面的「全屏」（⌃⌘F、菜单）= 整个 App 窗口进 / 出 macOS 的全屏，而不是 WebKit 自己的元素全屏
       guard let w = controller?.window else { throw BridgeError.failed("no window") }
       let on = w.styleMask.contains(.fullScreen), want = (a["on"] as? Bool) ?? !on
       if want != on { w.toggleFullScreen(nil) }
       return ["on": want]
+    case "window.alwaysOnTop":
+      guard let c = controller else { throw BridgeError.failed("no window") }
+      let want = (a["on"] as? Bool) ?? !c.isAlwaysOnTop
+      c.setAlwaysOnTop(want)
+      return ["on": c.isAlwaysOnTop]
+    case "window.minSize":
+      guard let c = controller else { throw BridgeError.failed("no window") }
+      let w = (a["w"] as? Double) ?? (a["width"] as? Double) ?? 0
+      let h = (a["h"] as? Double) ?? (a["height"] as? Double) ?? 0
+      if w > 0 && h > 0 { c.setWorkspaceMinSize(width: w, height: h) }
+      return ["w": c.window.minSize.width, "h": c.window.minSize.height]
+    case "window.standbyReady":
+      controller?.standbyReady = true
+      return ["ok": true]
+    case "window.reload":
+      let target = controller
+      DispatchQueue.main.async { target?.reloadPageNow() }
+      return ["ok": true]
+    case "window.reloadAll":
+      guard let app = NSApp.delegate as? AppDelegate else { return ["ok": false] }
+      DispatchQueue.main.async { app.reloadAllWindows() }
+      return ["ok": true]
     case "window.new":
       guard Config.terminal, let app = NSApp.delegate as? AppDelegate else { return nil }
       var tl: NSPoint?
@@ -245,18 +329,20 @@ final class Bridge: NSObject, WKScriptMessageHandlerWithReply {
       return c.menus.popup(a["items"] as? [[String: Any]] ?? [], at: NSPoint(x: x, y: y), centerRight: a["centerRight"] as? Bool ?? false, up: a["up"] as? Bool ?? false, end: a["end"] as? Bool ?? false, x2: (a["x2"] as? NSNumber).map { CGFloat($0.doubleValue) }, in: c.webView) ?? NSNull()
     case "page.snapshot":
       // 页面自己的一块现在的样子（macOS 风格：程序坞里最小化窗口的缩略图）：{ x, y, w, h, width? }（网页的坐标）→ JPEG 的 data URL
-      guard let v = controller?.webView else { return nil }
+      guard let controller else { return nil }
       let n = { (k: String) in CGFloat((a[k] as? NSNumber)?.doubleValue ?? 0) }
       let cfg = WKSnapshotConfiguration()
       if n("w") > 0, n("h") > 0 { cfg.rect = CGRect(x: n("x"), y: n("y"), width: n("w"), height: n("h")) }
       if n("width") > 0 { cfg.snapshotWidth = NSNumber(value: Double(n("width"))) }
       cfg.afterScreenUpdates = false
-      let img = try await v.takeSnapshot(configuration: cfg)
+      guard let img = await controller.pageSnapshot(cfg) else { return nil }
+      let q = (a["quality"] as? NSNumber)?.doubleValue ?? 0.8
+      let factor = max(0.3, min(0.95, q))
       guard let tiff = img.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff),
-            let jpg = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.8]) else { return nil }
+            let jpg = rep.representation(using: .jpeg, properties: [.compressionFactor: factor]) else { return nil }
       return "data:image/jpeg;base64," + jpg.base64EncodedString()
     case "ui.stamp": // 本地界面（LocalUI.swift）：界面文件最近一次改动的时间；页面拿它提示「重新载入以更新」
-      let stamp = await Task.detached(priority: .utility) { LocalUI.stamp() }.value
+      let stamp = await LocalUI.readStamp()
       return ["stamp": stamp, "dir": LocalUI.dir?.path ?? "", "local": controller?.localOn ?? false] as [String: Any]
     case "ui.source": // 设置 › 关于：界面从哪儿读——auto（本机那份不比网站上的旧才用它）/ site / local；页面随后重新载入
       if let s = a["source"] as? String, ["auto", "site", "local"].contains(s) { UserDefaults.standard.set(s, forKey: "uiSource") }

@@ -218,7 +218,7 @@ struct BottomBar: View {
         .disabled(m.activeId.isEmpty)
       Button("发送") { m.send() }
         .buttonStyle(.bordered)
-        .disabled(m.activeId.isEmpty || empty)
+        .disabled(m.activeId.isEmpty || empty || m.sending)
       Menu("更多") {
         Button("新建会话") { m.newSession() }
         if m.busy { Button("打断这一轮") { m.stop() } }

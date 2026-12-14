@@ -197,11 +197,197 @@
       };
     });
   }
+  const QUOTA_APPEND_PY = [
+    "import base64,json,os,platform,socket,subprocess,sys",
+    "try: import fcntl",
+    "except ImportError: fcntl=None",
+    "rec=json.loads(base64.b64decode(sys.argv[1]).decode('utf-8'))",
+    "m=rec.setdefault('machine',{})",
+    "if not m.get('host'): m['host']=socket.gethostname()",
+    "if not m.get('name'):",
+    "  cn=''",
+    "  if sys.platform=='darwin':",
+    "    try: cn=subprocess.run(['scutil','--get','ComputerName'],capture_output=True,text=True,timeout=1).stdout.strip()",
+    "    except Exception: pass",
+    "  m['name']=cn or platform.node() or m.get('host','')",
+    "if not m.get('user'): m['user']=os.environ.get('USER') or os.path.basename(os.path.expanduser('~'))",
+    "if not m.get('platform'): m['platform']=sys.platform",
+    "base=os.path.join(os.environ.get('APPDATA',os.path.expanduser('~')),'Vibing Studio') if sys.platform=='win32' else os.path.expanduser('~/Library/Application Support/Vibing Studio')",
+    "os.makedirs(base,exist_ok=True)",
+    "p=os.path.join(base,'quota-history.jsonl')",
+    "with open(p,'a',encoding='utf-8') as f:",
+    "  if fcntl: fcntl.flock(f,fcntl.LOCK_EX)",
+    "  f.write(json.dumps(rec,ensure_ascii=False,separators=(',',':'))+'\\n')",
+    "  f.flush()",
+  ].join("\n");
+  function cleanObj(obj) {
+    if (!obj || typeof obj !== "object") return {};
+    var out = {};
+    Object.keys(obj).forEach(function (k) {
+      var v = obj[k];
+      if (v !== undefined && v !== null && v !== "") out[k] = v;
+    });
+    return out;
+  }
+  function quotaHistoryPath() {
+    var h = info && info.home;
+    return h ? h + "/Library/Application Support/Vibing Studio/quota-history.jsonl" : "";
+  }
+  var quotaLiveBuf = [];
+  var quotaHistCache = { sig: "", rows: [] };
+  var QUOTA_TAIL_PY = [
+    "import json,os,sys",
+    "p=sys.argv[1]; since=int(sys.argv[2]); conn=sys.argv[3]",
+    "if not os.path.isfile(p): sys.exit(0)",
+    "sz=os.path.getsize(p)",
+    "with open(p,'rb') as f:",
+    "  if sz>2097152: f.seek(sz-2097152); f.readline()",
+    "  anchor=None; out=[]",
+    "  for raw in f:",
+    "    try: d=json.loads(raw)",
+    "    except Exception: continue",
+    "    c=d.get('connector') or ''",
+    "    if conn and c!=conn: continue",
+    "    at=d.get('at')",
+    "    if not isinstance(at,(int,float)): continue",
+    "    row={'at':int(at),'connector':c,'quota':d.get('quota') or {}}",
+    "    if c=='codex': row.update(accountId=(d.get('account') or {}).get('id'),userId=(d.get('account') or {}).get('userId'))",
+    "    if at<since: anchor=row",
+    "    else: out.append(row)",
+    "  if anchor is not None: out.insert(0,anchor)",
+    "  sys.stdout.write(json.dumps(out,separators=(',',':')))",
+  ].join("\n");
+  function parseQuotaJsonl(text) {
+    var rows = [];
+    var lines = String(text || "").split("\n");
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i].trim();
+      if (!line) continue;
+      try {
+        var d = JSON.parse(line);
+        var at = Number(d && d.at) || (d && d.ts ? Date.parse(d.ts) : 0);
+        if (!d || !d.connector || !d.quota || !(at > 0)) continue;
+        rows.push({ at: at, connector: String(d.connector), accountId:d.account?.id, userId:d.account?.userId, quota: d.quota });
+      } catch (_) {}
+    }
+    rows.sort(function (a, b) { return a.at - b.at; });
+    return rows;
+  }
+  function filterQuotaWindow(rows, connector, since) {
+    var anchors = Object.create(null), out = [];
+    for (var i = 0; i < rows.length; i++) {
+      var r = rows[i];
+      if (connector && r.connector !== connector) continue;
+      if (r.at < since) { anchors[r.connector] = r; continue; }
+      out.push(r);
+    }
+    var pre = Object.keys(anchors).map(function (k) { return anchors[k]; });
+    return pre.concat(out).sort(function (a, b) { return a.at - b.at; });
+  }
+  function peekQuotaHistory(connector, windowMs) {
+    if (!quotaHistCache.rows.length || (N.remote && !quotaHistCache.sig.startsWith(N.mac + ":"))) return null;
+    const rows = filterQuotaWindow(quotaHistCache.rows, connector, Date.now() - windowMs);
+    return rows.length ? rows : null;
+  }
+  async function readQuotaHistory(connector, opts) {
+    opts = opts || {};
+    var windowMs = Number(opts.windowMs) > 0 ? Number(opts.windowMs) : 24 * 3600 * 1000;
+    var now = Number(opts.now) || Date.now();
+    var since = now - windowMs;
+    var conn = connector ? String(connector) : "";
+    var rows = [];
+    try {
+      await ready;
+      var p = quotaHistoryPath();
+      if (p) {
+        var st = await stat(p);
+        if (st && st.type === "file" && st.size > 0) {
+          var sig = (N.remote ? N.mac + ":" : "") + st.size + ":" + st.mtime;
+          if (st.size <= 2097152) {
+            if (quotaHistCache.sig !== sig) {
+              var buf = await read(p);
+              var txt = new TextDecoder().decode(buf instanceof Uint8Array ? buf : new Uint8Array(buf));
+              quotaHistCache = { sig: sig, rows: parseQuotaJsonl(txt) };
+            }
+            rows = filterQuotaWindow(quotaHistCache.rows, conn, since);
+          } else {
+            var py = "'" + QUOTA_TAIL_PY.replace(/'/g, "'\\''") + "'";
+            var qp = "'" + p.replace(/'/g, "'\\''") + "'";
+            var qc = "'" + conn.replace(/'/g, "'\\''") + "'";
+            var res = await exec({ cmd: "python3 -c " + py + " " + qp + " " + Math.floor(since) + " " + qc });
+            var outTxt = res && (res.out || res.stdout || "");
+            if (outTxt) rows = JSON.parse(outTxt);
+          }
+        }
+      }
+    } catch (_) {}
+    if (quotaLiveBuf.length) {
+      var lastAt = rows.length ? rows[rows.length - 1].at : 0;
+      for (var j = 0; j < quotaLiveBuf.length; j++) {
+        var lr = quotaLiveBuf[j];
+        if (conn && lr.connector !== conn) continue;
+        if (lr.at > lastAt) rows.push(lr);
+      }
+    }
+    return rows;
+  }
+  async function recordQuota(entry) {
+    if (!entry || !entry.connector || !entry.quota) return false;
+    try {
+      document.dispatchEvent(new CustomEvent("tsu-quota-snapshot", {
+        detail: {
+          connector: String(entry.connector),
+          account: entry.account || {},
+          quota: entry.quota,
+          at: Number(entry.at) || Date.now(),
+        }
+      }));
+    } catch (_) {}
+    try {
+      var host = await ready;
+      var now = Number(entry.at) || Date.now();
+      var account = cleanObj(entry.account);
+      var key = (N.remote ? "tsu-quota-log-v1:" + entry.connector + ":" + N.mac : "tsu-quota-log-v1:" + entry.connector);
+      var sig = JSON.stringify({ account: account, quota: entry.quota });
+      var prev = null;
+      try { prev = JSON.parse(localStorage.getItem(key) || "null"); } catch (_) {}
+      if (prev && prev.sig === sig && now - (prev.at || 0) < 900000) return false;
+      try { localStorage.setItem(key, JSON.stringify({ sig: sig, at: now })); } catch (_) {}
+      var machine = cleanObj({
+        host: host?.host || "",
+        name: host?.name || "",
+        mac: N.mac || "",
+        user: host?.user || "",
+        platform: host?.platform || "",
+      });
+      var rec = {
+        ts: new Date(now).toISOString(),
+        at: now,
+        machine: machine,
+        connector: entry.connector,
+        account: account,
+        quota: entry.quota,
+      };
+      var payload = b64(new TextEncoder().encode(JSON.stringify(rec)));
+      var py = "'" + QUOTA_APPEND_PY.replace(/'/g, "'\\''") + "'";
+      var res = await exec({ cmd: "python3 -c " + py + " " + payload });
+      if (res && res.code) {
+        try { if (prev) localStorage.setItem(key, JSON.stringify(prev)); else localStorage.removeItem(key); } catch (_) {}
+        return false;
+      }
+      quotaLiveBuf.push({ at: now, connector: String(entry.connector), accountId:account.id, userId:account.userId, quota: entry.quota });
+      if (quotaLiveBuf.length > 120) quotaLiveBuf.splice(0, quotaLiveBuf.length - 120);
+      quotaHistCache.sig = "";
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
   window.TSU_LOCAL = {
-    cachedHistory, cacheHistory,
+    cachedHistory, cacheHistory, recordQuota, readQuotaHistory, peekQuotaHistory, quotaHistoryPath,
     hostKey: function (key) { return N.remote ? key + ":" + N.mac : key; },
     studioHelper: async function (name) {
-      if (!["agy_sessions.py", "dsh_sessions.py", "dsh_send.py", "studio_session.py", "conversation_search.py", "legacy_history.py"].includes(name)) throw new Error("未知连接器组件");
+      if (!["codex_choice.py", "agy_sessions.py", "dsh_sessions.py", "dsh_send.py", "studio_session.py", "conversation_search.py", "legacy_history.py", "session_ledger.py"].includes(name)) throw new Error("未知连接器组件");
       var host = await ready;
       var dir = !N.remote && window.TSU_UI_LOCAL?.dir;
       if (!dir && !N.remote) {

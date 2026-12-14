@@ -25,6 +25,14 @@ final class Local {
   func dockTerminals() { for view in Array(compactWindows.values) { view.window.close() } }
   private var jobs: [String: Job] = [:]
   private var procs: [String: Proc] = [:] // 长着跑、要往 stdin 里写的程序（Studio 驱动 Claude Code：claude -p --input-format stream-json …）
+  // 页面重载提交后清理上一页残留的一次性命令与长驻子进程（保留 ptys 供新页 pty.attach 接回）
+  func cancelPageWork() {
+    let oldJobs = Array(jobs.values); jobs.removeAll()
+    let oldProcs = Array(procs.values); procs.removeAll()
+    execPend.removeAll()
+    for j in oldJobs { j.kill() }
+    for p in oldProcs { p.kill() }
+  }
   private var pending: [String: Data] = [:] // 伪终端的输出：攒一小会儿（8ms）一起推，大段输出时不至于每块都调一次页面
   private var screens: [String: Screen] = [:] // 每个伪终端最近的输出 + 打开着的终端模式：页面刷新后接回来（pty.attach）
 
@@ -32,7 +40,14 @@ final class Local {
                          "exec.start", "exec.kill", "proc.start", "proc.write", "proc.close", "proc.kill", "fs.read", "fs.write", "fs.stat", "fs.glob", "fs.list", "cc.sessions", "cc.find", "cc.search"]
   let cc = ClaudeCodeIndex() // 侧栏的 Claude Code 会话（ClaudeCode.swift）
 
-  private let filesystemQueue = DispatchQueue(label: "vibing.filesystem", qos: .userInitiated, attributes: .concurrent)
+  // Session polling and writes must still run when WebKit occupies the shared
+  // concurrent workers. Keep slow directory traversals off the journal queue.
+  private let filesystemQueue = DispatchQueue(label: "vibing.filesystem", qos: .userInitiated)
+  private let directoryQueue = DispatchQueue(label: "vibing.directories", qos: .userInitiated)
+  private let indexQueue = DispatchQueue(label: "vibing.session-index", qos: .utility)
+  func measureFilesystemQueue(_ completion: @escaping @MainActor @Sendable () -> Void) {
+    filesystemQueue.async { DispatchQueue.main.async(execute: completion) }
+  }
   private nonisolated func filesystem(_ cmd: String, _ a: [String: Any]) throws -> Any? {
     switch cmd {
     case "fs.list":
@@ -108,8 +123,9 @@ final class Local {
       return nil
     }
     if cmd.hasPrefix("fs.") {
+      let queue = cmd == "fs.list" || cmd == "fs.glob" ? directoryQueue : filesystemQueue
       return try await withCheckedThrowingContinuation { continuation in
-        filesystemQueue.async(flags: cmd == "fs.write" ? .barrier : []) {
+        queue.async {
           continuation.resume(with: Result { try self.filesystem(cmd, a) })
         }
       }
@@ -125,16 +141,22 @@ final class Local {
     }
     if cmd == "cc.sessions" {
       let limit = int(a["limit"], 40), idx = cc
-      return await withCheckedContinuation { (k: CheckedContinuation<Any?, Never>) in DispatchQueue.global(qos: .utility).async { k.resume(returning: idx.sessions(limit: limit)) } }
+      return await withCheckedContinuation { continuation in
+        indexQueue.async { continuation.resume(returning: idx.sessions(limit: limit)) }
+      }
     }
     if cmd == "cc.find" {
       let id = (a["id"] as? String) ?? "", idx = cc
-      return await withCheckedContinuation { (k: CheckedContinuation<Any?, Never>) in DispatchQueue.global(qos: .utility).async { k.resume(returning: idx.find(id)) } }
+      return await withCheckedContinuation { continuation in
+        indexQueue.async { continuation.resume(returning: idx.find(id)) }
+      }
     }
     if cmd == "cc.search" {
       let q = (a["q"] as? String) ?? "", limit = int(a["limit"], 60), per = int(a["per"], 30), idx = cc
       let cs = a["cs"] as? Bool ?? false, word = a["word"] as? Bool ?? false, re = a["re"] as? Bool ?? false
-      return await withCheckedContinuation { (k: CheckedContinuation<Any?, Never>) in DispatchQueue.global(qos: .userInitiated).async { k.resume(returning: idx.search(q, files: limit, per: per, cs: cs, word: word, re: re)) } }
+      return await withCheckedContinuation { continuation in
+        indexQueue.async { continuation.resume(returning: idx.search(q, files: limit, per: per, cs: cs, word: word, re: re)) }
+      }
     }
     return try run(cmd, a)
   }

@@ -166,12 +166,17 @@
   }
   function quoteInto(pane, message) {
     pane.focus();
-    const ta = pane.program?.gui ? pane.el.querySelector(".gv textarea") :
-      pane.compAway?.() ? document.activeElement : pane.ta;
-    if (!(ta instanceof HTMLTextAreaElement)) return;
     const imageTag = i => t("〔图片 " + i + "〕", "[Image attachment " + i + "]");
     const text = message.text.replace(/\[Image #(\d+)\]/g, (_, i) => imageTag(i)) ||
       (message.images || []).map((im, i) => imageTag(im.no || i + 1)).join(" ");
+    if (!text.trim()) return;
+    if (pane.program?.addCite) {
+      pane.program.addCite(text, message);
+      return;
+    }
+    const ta = pane.program?.gui ? pane.el.querySelector(".gv textarea") :
+      pane.compAway?.() ? document.activeElement : pane.ta;
+    if (!(ta instanceof HTMLTextAreaElement)) return;
     const gap = !ta.value || ta.value.endsWith("\n\n") ? "" : ta.value.endsWith("\n") ? "\n" : "\n\n";
     const quote = gap + quoteBody(text) + "\n\n";
     ta.focus();

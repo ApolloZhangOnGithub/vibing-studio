@@ -44,6 +44,7 @@ final class RemoteHost: NSObject {
   private var activity: NSObjectProtocol?
   private var owner: [String: String] = [:]
   private var clients: [String: String] = [:]
+  private var codexChannels: [String: CodexLocalSocket] = [:]
   private var denied: Set<String> = []
   private var asking: Set<String> = []
   private var locs: [String: String] = [:] // 设备的大致位置（中转按网络给的：城市、地区、国家），问「允许」时写上
@@ -113,6 +114,7 @@ final class RemoteHost: NSObject {
       if let id = a["id"] as? String {
         var o = approved; o[id] = nil; approved = o
         denied.insert(id); proven[id] = nil; nonces[id] = nil
+        closeCodex(id)
         okSess = okSess.filter { !$0.hasPrefix(id + "|") }
         if clients[id] != nil { authState(id, "denied") }
       }
@@ -190,6 +192,8 @@ final class RemoteHost: NSObject {
 
   private func closedCleanup() {
     up = false
+    for channel in codexChannels.values { channel.close(nil) }
+    codexChannels.removeAll()
     clients = [:]
     proven = [:] // 重新连上以后各设备再签一次
     nonces = [:]
@@ -259,6 +263,7 @@ final class RemoteHost: NSObject {
       else if sys == "client-leave" {
         if ((m["left"] as? NSNumber)?.intValue ?? 0) > 0 { return } // 这台设备还有别的页连着（另一个窗口、标签页）
         clients[from] = nil
+        closeCodex(from)
         owner = owner.filter { $0.value != from }
         tails.filter { $0.value.from == from }.forEach { $0.value.stop(); tails[$0.key] = nil }
         ScreenHost.shared.stopAll(for: from) // 它开的截屏都停
@@ -549,9 +554,15 @@ final class RemoteHost: NSObject {
   private func run(_ m: [String: Any]) {
     let from = m["from"] as? String ?? "", id = m["id"], cmd = m["cmd"] as? String ?? "", a = m["args"] as? [String: Any] ?? [:]
     switch cmd {
+    case "rc.open", "rc.send", "rc.close":
+      // Reached only after device proof and the host's admission policy.
+      guard proven[from] != nil, let sid = m["s"] as? String, !sid.isEmpty else {
+        return reply(from, id, false, err("E_AUTH", "需要验证设备"))
+      }
+      return codexMessage(from, sid, cmd, a, id)
     case "info": // 告诉 iPad 能用哪些命令（菜单、内嵌浏览器这些它自己画网页版的）
       return reply(from, id, true, ["platform": "remote", "app": Config.appName, "version": Config.version, "host": macName, "active": true, "fullscreen": false, "inset": 0,
-                                    "commands": Array(RemoteHost.allow).sorted() + ["tail.watch", "tail.unwatch"]] as [String: Any])
+                                    "commands": Array(RemoteHost.allow).sorted() + ["tail.watch", "tail.unwatch", "rc.open", "rc.send", "rc.close"]] as [String: Any])
     case "agents.cfg":
       return reply(from, id, true, cfg)
     case "tail.watch":
@@ -615,6 +626,68 @@ final class RemoteHost: NSObject {
   }
 
   // done：送出去了（或送不了）——截屏那边数在路上的帧
+  private func closeCodex(_ cid: String) {
+    for key in codexChannels.keys.filter({ $0.hasPrefix(cid + "|") }) {
+      codexChannels.removeValue(forKey: key)?.close(nil)
+    }
+  }
+
+  private static let rcMethods: Set<String> = [
+    "initialize", "initialized", "thread/list", "thread/turns/list", "thread/resume",
+    "thread/start", "thread/unsubscribe", "thread/name/set", "turn/start", "turn/steer", "turn/interrupt"
+  ]
+
+  private func codexMessage(_ cid: String, _ sid: String, _ cmd: String, _ args: [String: Any], _ id: Any?) {
+    let key = cid + "|" + sid
+    switch cmd {
+    case "rc.close":
+      codexChannels.removeValue(forKey: key)?.close(nil)
+      reply(cid, id, true, NSNull())
+    case "rc.open":
+      guard let channel = try? CodexLocalSocket() else {
+        return reply(cid, id, false, err("E_CODEX", "请先在主机上启动 Codex"))
+      }
+      closeCodex(cid)
+      codexChannels[key] = channel
+      channel.start()
+      reply(cid, id, true, NSNull())
+      Task { @MainActor in
+        do {
+          for try await data in channel.messages {
+            // Chunks stay below the relay limit even for long histories.
+            let stride = 384 * 1024
+            for start in Swift.stride(from: 0, to: data.count, by: stride) {
+              guard self.codexChannels[key] === channel else { return }
+              let end = min(start + stride, data.count)
+              let payload = data[start..<end].base64EncodedString()
+              await withCheckedContinuation { sent in
+                self.sendJSON(["to": cid, "ev": "rc.data", "s": sid, "data": payload, "more": end < data.count]) { sent.resume() }
+              }
+            }
+          }
+        } catch { channel.close(error) }
+        if self.codexChannels[key] === channel {
+          self.codexChannels[key] = nil
+          self.sendJSON(["to": cid, "ev": "rc.closed", "s": sid])
+        }
+      }
+    default:
+      guard let channel = codexChannels[key] else {
+        return reply(cid, id, false, err("E_CODEX", "与 Codex 的连接已断开"))
+      }
+      guard let msg = args["message"] as? [String: Any],
+            (msg["method"] as? String).map(Self.rcMethods.contains) ??
+              (msg["method"] == nil && msg["id"] != nil && msg["result"] != nil),
+            let data = try? JSONSerialization.data(withJSONObject: msg) else {
+        return reply(cid, id, false, err("E_ARGS", "不支持此操作"))
+      }
+      Task { @MainActor in
+        do { try await channel.send(data); self.reply(cid, id, true, NSNull()) }
+        catch { self.reply(cid, id, false, self.err("E_CODEX", "无法连接到主机上运行的 Codex")) }
+      }
+    }
+  }
+
   fileprivate func sendJSON(_ o: [String: Any], done: (@Sendable () -> Void)? = nil) {
     guard let t = task, up, JSONSerialization.isValidJSONObject(o), let d = try? JSONSerialization.data(withJSONObject: o), let s = String(data: d, encoding: .utf8) else { done?(); return }
     t.send(.string(s)) { _ in done?() }

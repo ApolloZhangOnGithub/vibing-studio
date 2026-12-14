@@ -24,6 +24,7 @@ final class AppModel: ObservableObject {
   @Published var macState = "connecting"
   @Published var macName = ""
   @Published var draft = ""
+  @Published private(set) var sending = false
   @Published var query = ""
   @Published var selection: String?
   @Published var needLogin = false // 还没登录（站点给的是登录页）：Native 界面整屏换成「用 GitHub 登录」
@@ -79,10 +80,14 @@ final class AppModel: ObservableObject {
 
   func open(_ id: String) { if id != activeId { host.js("window.VSN && VSN.open(\(Self.jsString(id)))") } }
   func send() {
-    let t = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !t.isEmpty, !activeId.isEmpty else { return }
-    host.js("window.VSN && VSN.send(\(Self.jsString(t)))")
-    draft = ""
+    let original = draft, target = activeId
+    guard !sending, !target.isEmpty, !original.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+    sending = true
+    host.submit(original, to: target) { [weak self] accepted in
+      guard let self else { return }
+      self.sending = false
+      if accepted && self.activeId == target && self.draft == original { self.draft = "" }
+    }
   }
   func stop() { host.js("window.VSN && VSN.stop()") }
   func newSession() { host.js("window.VSN && VSN.newSession()") }

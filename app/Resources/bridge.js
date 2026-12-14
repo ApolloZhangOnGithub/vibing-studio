@@ -9,15 +9,38 @@
   var mh = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.nados;
   if (!mh) return;
   var subs = {};
+  // Keep only numbers and operation names; never retain request arguments.
+  var documentId = Math.round(performance.timeOrigin);
+  var sent = 0, settled = 0, lastReply = 0, pending = new Map();
+  var focusClicks = 0;
+  if (INFO.local) document.addEventListener("click", function (event) {
+    if (event.target.closest?.(".gtabs [data-t=focus]")) focusClicks++;
+  }, true);
+  function settle(id) {
+    settled++; lastReply = id;
+    pending.delete(id);
+  }
   var api = {
     platform: INFO.platform, app: INFO.app, version: INFO.version, protocol: INFO.protocol, local: !!INFO.local, // local：Paimon Terminal（shell、agent 的工具在这台 Mac 上）
     call: function (cmd, args) {
-      return Promise.resolve(mh.postMessage({ cmd: String(cmd), args: args == null ? {} : args })).then(function (r) {
+      var name = String(cmd), id = ++sent;
+      if (pending.size < 64) pending.set(id, {id:id, cmd:name, at:performance.now()});
+      var reply;
+      try { reply = mh.postMessage({cmd:name, args:args == null ? {} : args, doc:documentId, seq:id}); }
+      catch (error) { settle(id); throw error; }
+      return Promise.resolve(reply).then(function (r) {
+        settle(id);
         if (r && r.ok) return r.value;
         var e = new Error((r && r.error && r.error.message) || "native call failed");
         e.code = (r && r.error && r.error.code) || "E_FAILED";
         throw e;
-      });
+      }, function (error) { settle(id); throw error; });
+    },
+    _health: function () {
+      var oldest = pending.values().next().value;
+      return {doc:documentId, sent:sent, settled:settled, lastReply:lastReply, focusClicks:focusClicks,
+        oldest:oldest?.id || 0, cmd:oldest?.cmd || "", ms:oldest ? Math.round(performance.now() - oldest.at) : 0,
+        hidden:document.hidden, preview:document.documentElement.classList.contains("boot-preview")};
     },
     on: function (type, fn) { (subs[type] = subs[type] || []).push(fn); return function () { api.off(type, fn); }; },
     off: function (type, fn) { subs[type] = (subs[type] || []).filter(function (f) { return f !== fn; }); },

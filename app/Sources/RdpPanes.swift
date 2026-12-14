@@ -100,9 +100,10 @@ final class RdpProbe: @unchecked Sendable {
 // 跑一个命令（不经 shell），等它结束或超时；input 写进它的标准输入
 enum RdpProc {
   struct Result { var status: Int32; var out: String; var err: String }
+  private static let deadlines = DispatchQueue(label: "vibing.rdp.deadlines", qos: .userInitiated)
   static func run(_ path: String, _ args: [String], input: String? = nil, timeout: Double) async -> Result {
     await withCheckedContinuation { (cont: CheckedContinuation<Result, Never>) in
-      DispatchQueue.global(qos: .userInitiated).async {
+      DispatchQueue(label: "vibing.rdp.process", qos: .userInitiated).async {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: path)
         p.arguments = args
@@ -110,18 +111,27 @@ enum RdpProc {
         p.standardOutput = o; p.standardError = e; p.standardInput = i
         do { try p.run() } catch { cont.resume(returning: Result(status: -1, out: "", err: error.localizedDescription)); return }
         let timer = DispatchWorkItem { if p.isRunning { p.terminate() } }
-        DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: timer)
-        let stderr = Task.detached { e.fileHandleForReading.readDataToEndOfFile() }
-        DispatchQueue.global().async {
-          if let input { try? i.fileHandleForWriting.write(contentsOf: Data(input.utf8)) }
+        deadlines.asyncAfter(deadline: .now() + timeout, execute: timer)
+        // Read both pipes concurrently, and finish on the stderr reader's
+        // serial queue after its read. A full pipe cannot stall the child,
+        // and completing a host lookup needs no Swift cooperative worker.
+        let errors = DispatchQueue(label: "vibing.rdp.stderr", qos: .userInitiated)
+        nonisolated(unsafe) var errorBytes = Data() // accessed only on errors
+        errors.async { errorBytes = e.fileHandleForReading.readDataToEndOfFile() }
+        if let input {
+          DispatchQueue(label: "vibing.rdp.stdin", qos: .userInitiated).async {
+            try? i.fileHandleForWriting.write(contentsOf: Data(input.utf8))
+            try? i.fileHandleForWriting.close()
+          }
+        } else {
           try? i.fileHandleForWriting.close()
         }
         let od = o.fileHandleForReading.readDataToEndOfFile()
         p.waitUntilExit()
         timer.cancel()
-        Task {
-          let ed = await stderr.value
-          cont.resume(returning: Result(status: p.terminationStatus, out: String(decoding: od, as: UTF8.self), err: String(decoding: ed, as: UTF8.self)))
+        let status = p.terminationStatus
+        errors.async {
+          cont.resume(returning: Result(status: status, out: String(decoding: od, as: UTF8.self), err: String(decoding: errorBytes, as: UTF8.self)))
         }
       }
     }

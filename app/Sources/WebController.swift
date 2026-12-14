@@ -6,6 +6,11 @@ import WebKit
 // 本地界面和网站上的版本号一起等（loadLocal）：两个请求谁先回来都行，只在主线程里读写
 final class VerJoin: @unchecked Sendable { var site: Int? = nil; var go: (() -> Void)? = nil }
 
+@objc private protocol LocalPageWebPreferences {
+  @objc(_isExtensibleSSOEnabled) optional func studioSSOEnabled() -> Bool
+  @objc(_setExtensibleSSOEnabled:) optional func studioSetSSOEnabled(_ value: Bool)
+}
+
 @MainActor
 final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, NSWindowDelegate {
   private static let isolatedStore = WKWebsiteDataStore.nonPersistent()
@@ -19,8 +24,441 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownl
   var isActive: Bool { NSApp.isActive && window.isKeyWindow }
   var isFullScreen: Bool { window.styleMask.contains(.fullScreen) }
   // 红黄绿三个按钮右边到哪（页面的菜单栏左边要让出来）
+  private var previousButtonVisibility: [NSWindow.ButtonType: Bool] = [:]
+  private struct FocusRestore {
+    let size: NSSize
+    let minimum: NSSize
+    let autosave: String
+    let webInset: NSPoint // top-left of the expanded WebView relative to the window
+    let groupOrigin: NSPoint // CSS pixels, used when restoring without a page request
+    let scale: CGFloat
+  }
+  private var focusRestore: FocusRestore?
+  // Keep the visible group's screen anchor across the WebKit layout pass.
+  private struct FocusExit {
+    let restore: FocusRestore
+    let anchor: NSPoint
+
+    func frame(group: NSPoint, scale: CGFloat) -> NSRect {
+      NSRect(x: anchor.x - restore.webInset.x - group.x * scale,
+             y: anchor.y + restore.webInset.y + group.y * scale - restore.size.height,
+             width: restore.size.width, height: restore.size.height)
+    }
+  }
+  private var focusExit: FocusExit?
+  private struct FocusTransition {
+    let frame: NSRect
+    let entering: Bool
+    let cover: NSImageView
+    let shield: NSPanel?
+  }
+  private var focusTransition: FocusTransition?
+
+  private struct FocusPreviewState {
+    let panel: NSPanel
+    let size: NSSize
+    let anchorOffset: NSPoint // offset from window top-left (x right, y down) to the focus button center
+  }
+  private var focusPreview: FocusPreviewState?
+
+  private var focusRequest = 0
+  var isTabCropped: Bool { focusRestore != nil }
+  private(set) var isAlwaysOnTop = false
+  private var workspaceMinSize = NSSize(width: 460, height: 340)
+
+  func setAlwaysOnTop(_ on: Bool) {
+    isAlwaysOnTop = on
+    window.level = on ? .floating : .normal
+  }
+
+  func setWorkspaceMinSize(width: Double, height: Double) {
+    let scale = max(0.5, webView.pageZoom)
+    let size = NSSize(
+      width: max(Self.focusMinSize.width, min(1400, ceil(width * scale))),
+      height: max(Self.focusMinSize.height, min(900, ceil(height * scale)))
+    )
+    workspaceMinSize = size
+    if focusRestore == nil && focusTransition == nil {
+      window.minSize = size
+    }
+  }
+
+  @MainActor
+  private final class FocusRefresh: NSObject {
+    private var remaining = 2
+    private var completion: CheckedContinuation<Void, Never>?
+    private var link: CADisplayLink?
+
+    func wait(on screen: NSScreen?) async {
+      guard let screen else { return }
+      await withCheckedContinuation { continuation in
+        completion = continuation
+        let link = screen.displayLink(target: self, selector: #selector(refresh))
+        self.link = link
+        link.add(to: .main, forMode: .common)
+        // A disconnected or sleeping display may stop delivering refreshes.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in self?.finish() }
+      }
+    }
+
+    @objc private func refresh() {
+      remaining -= 1
+      if remaining == 0 { finish() }
+    }
+
+    private func finish() {
+      link?.invalidate()
+      link = nil
+      completion?.resume()
+      completion = nil
+    }
+  }
+
+  private func focusFrame(_ on: Bool, rect: NSRect?, viewport: Double, group: NSPoint?, switchGroup: Bool = false, targetOrigin: NSPoint? = nil) -> NSRect? {
+    if on, switchGroup, focusRestore != nil, !isFullScreen, let rect, viewport > 0 {
+      focusExit = nil
+      let bounds = webView.bounds, scale = bounds.width / viewport
+      let dw = window.frame.width - bounds.width, dh = window.frame.height - bounds.height
+      var w = max(Self.focusMinSize.width, rect.width * scale + dw)
+      var h = max(Self.focusMinSize.height, rect.height * scale + dh)
+      var x = window.frame.minX
+      var y = window.frame.maxY - h
+      if let vf = (window.screen ?? NSScreen.main)?.visibleFrame {
+        w = min(w, vf.width)
+        h = min(h, vf.height)
+        x = max(vf.minX, min(x, vf.maxX - w))
+        y = max(vf.minY, min(window.frame.maxY - h, vf.maxY - h))
+      }
+      return NSRect(x: x, y: y, width: w, height: h)
+    }
+    if on, focusRestore == nil, !isFullScreen, let rect, viewport > 0 {
+      focusExit = nil
+      let bounds = webView.bounds, scale = bounds.width / viewport
+      let y = webView.isFlipped ? rect.minY * scale : bounds.height - rect.maxY * scale
+      let viewRect = NSRect(x: rect.minX * scale, y: y, width: rect.width * scale,
+                            height: rect.height * scale).intersection(bounds)
+      guard !viewRect.isEmpty else { return nil }
+      let content = window.convertToScreen(webView.convert(bounds, to: nil))
+      focusRestore = FocusRestore(size: window.frame.size, minimum: window.minSize,
+                                  autosave: window.frameAutosaveName,
+                                  webInset: NSPoint(x: content.minX - window.frame.minX, y: window.frame.maxY - content.maxY),
+                                  groupOrigin: rect.origin, scale: scale)
+      let base = window.convertToScreen(webView.convert(viewRect, to: nil))
+      if let topLeft = targetOrigin {
+        return NSRect(x: topLeft.x, y: topLeft.y - base.height, width: base.width, height: base.height)
+      }
+      return base
+    }
+    if !on, let saved = focusRestore {
+      if let topLeft = targetOrigin {
+        focusExit = nil
+        return NSRect(x: topLeft.x, y: topLeft.y - saved.size.height, width: saved.size.width, height: saved.size.height)
+      }
+      let content = window.convertToScreen(webView.convert(webView.bounds, to: nil))
+      let scale = viewport > 0 ? webView.bounds.width / viewport : saved.scale
+      let anchor = NSPoint(x: content.minX + (rect?.minX ?? 0) * scale,
+                           y: content.maxY - (rect?.minY ?? 0) * scale)
+      let exit = FocusExit(restore: saved, anchor: anchor)
+      focusExit = exit
+      return exit.frame(group: group ?? saved.groupOrigin, scale: saved.scale)
+    }
+    return nil
+  }
+
+  private func focusPreviewFrame(size: NSSize, offset: NSPoint) -> NSRect {
+    let m = NSEvent.mouseLocation
+    return NSRect(x: (m.x - offset.x).rounded(),
+                  y: (m.y + offset.y - size.height).rounded(),
+                  width: size.width.rounded(),
+                  height: size.height.rounded())
+  }
+
+  private func closeFocusPreview() -> [String: Any] {
+    guard let st = focusPreview else { return ["active": false] }
+    let frame = st.panel.frame
+    st.panel.orderOut(nil)
+    focusPreview = nil
+    return ["active": false, "x": Double(frame.minX), "y": Double(frame.maxY),
+            "w": Double(frame.width), "h": Double(frame.height)]
+  }
+
+  func handleFocusPreview(action: String, args: [String: Any]) -> [String: Any] {
+    if action == "end" || action == "cancel" {
+      return closeFocusPreview()
+    }
+    if action == "move" {
+      guard let st = focusPreview else { return ["active": false] }
+      let f = focusPreviewFrame(size: st.size, offset: st.anchorOffset)
+      st.panel.setFrame(f, display: false)
+      return ["active": true, "x": Double(f.minX), "y": Double(f.maxY)]
+    }
+    guard action == "start", !isFullScreen else { return closeFocusPreview() }
+    _ = closeFocusPreview()
+    let entering = args["entering"] as? Bool ?? (focusRestore == nil)
+    let viewport = args["viewport"] as? Double ?? 0
+    let btnOffX = args["btnOffsetX"] as? Double ?? 0
+    let btnOffY = args["btnOffsetY"] as? Double ?? 0
+    let size: NSSize
+    let anchorOffset: NSPoint
+    var innerRect: NSRect?
+    if entering {
+      guard focusRestore == nil, viewport > 0,
+            let w = args["w"] as? Double, let h = args["h"] as? Double, w > 0, h > 0 else {
+        return ["active": false]
+      }
+      let bounds = webView.bounds, scale = bounds.width / viewport
+      let content = window.convertToScreen(webView.convert(bounds, to: nil))
+      let insetX = content.minX - window.frame.minX
+      let insetY = window.frame.maxY - content.maxY
+      let fw = max(Self.focusMinSize.width, w * scale)
+      let fh = max(Self.focusMinSize.height, h * scale)
+      size = NSSize(width: fw, height: fh)
+      anchorOffset = NSPoint(x: insetX + btnOffX * scale, y: insetY + btnOffY * scale)
+    } else {
+      guard let saved = focusRestore else { return ["active": false] }
+      let scale = saved.scale
+      size = saved.size
+      anchorOffset = NSPoint(x: saved.webInset.x + btnOffX * scale, y: saved.webInset.y + btnOffY * scale)
+      if let ix = args["innerX"] as? Double, let iy = args["innerY"] as? Double,
+         let iw = args["innerW"] as? Double, let ih = args["innerH"] as? Double, iw > 0, ih > 0 {
+        let rx = saved.webInset.x + ix * scale
+        let rw = iw * scale
+        let rh = ih * scale
+        let ry = size.height - (saved.webInset.y + iy * scale + rh)
+        innerRect = NSRect(x: rx, y: ry, width: rw, height: rh)
+      }
+    }
+    let frame = focusPreviewFrame(size: size, offset: anchorOffset)
+    let panel = WorkspaceShield(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+    panel.isOpaque = false
+    panel.backgroundColor = .clear
+    panel.hasShadow = true
+    panel.animationBehavior = .none
+    panel.hidesOnDeactivate = false
+    panel.ignoresMouseEvents = true
+    panel.isExcludedFromWindowsMenu = true
+    panel.isReleasedWhenClosed = false
+    panel.collectionBehavior = [.transient, .ignoresCycle, .fullScreenAuxiliary]
+    panel.level = NSWindow.Level(rawValue: max(window.level.rawValue, NSWindow.Level.floating.rawValue) + 1)
+    let vfx = NSVisualEffectView(frame: NSRect(origin: .zero, size: frame.size))
+    vfx.autoresizingMask = [.width, .height]
+    vfx.material = .hudWindow
+    vfx.blendingMode = .behindWindow
+    vfx.state = .active
+    vfx.alphaValue = 0.42
+    vfx.wantsLayer = true
+    vfx.layer?.cornerRadius = 12
+    vfx.layer?.masksToBounds = true
+    let accent = NSColor.controlAccentColor
+    let root = NSView(frame: NSRect(origin: .zero, size: frame.size))
+    root.wantsLayer = true
+    root.layer?.cornerRadius = 12
+    root.layer?.borderWidth = 2
+    root.layer?.borderColor = accent.withAlphaComponent(0.78).cgColor
+    root.layer?.backgroundColor = accent.withAlphaComponent(0.06).cgColor
+    root.addSubview(vfx)
+    if let ir = innerRect {
+      let box = NSView(frame: ir)
+      box.wantsLayer = true
+      box.layer?.cornerRadius = 8
+      box.layer?.borderWidth = 1.5
+      box.layer?.borderColor = accent.withAlphaComponent(0.55).cgColor
+      box.layer?.backgroundColor = accent.withAlphaComponent(0.11).cgColor
+      root.addSubview(box)
+    }
+    let ringR: CGFloat = 9
+    let ring = NSView(frame: NSRect(x: anchorOffset.x - ringR, y: frame.size.height - anchorOffset.y - ringR, width: ringR * 2, height: ringR * 2))
+    ring.wantsLayer = true
+    ring.layer?.cornerRadius = ringR
+    ring.layer?.borderWidth = 1.5
+    ring.layer?.borderColor = accent.withAlphaComponent(0.95).cgColor
+    ring.layer?.backgroundColor = accent.withAlphaComponent(0.18).cgColor
+    root.addSubview(ring)
+    panel.contentView = root
+    panel.setFrame(frame, display: true)
+    panel.orderFront(nil)
+    focusPreview = FocusPreviewState(panel: panel, size: size, anchorOffset: anchorOffset)
+    return ["active": true, "x": Double(frame.minX), "y": Double(frame.maxY)]
+  }
+
+  // The WindowServer can present the resized backing store one refresh before
+  // its new contents. Keep the expanded workspace in a fixed-size surface
+  // across that boundary; the panel never takes focus or handles input.
+  private final class WorkspaceShield: NSPanel {
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+  }
+
+  private func workspaceShield(_ image: NSImage, frame: NSRect) -> NSPanel {
+    let style = window.styleMask.intersection([.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView])
+    let panel = WorkspaceShield(contentRect: frame, styleMask: style.union(.nonactivatingPanel), backing: .buffered, defer: false)
+    panel.animationBehavior = .none
+    panel.hidesOnDeactivate = false
+    panel.ignoresMouseEvents = true
+    panel.isExcludedFromWindowsMenu = true
+    panel.isReleasedWhenClosed = false
+    panel.collectionBehavior = [.transient, .ignoresCycle, .fullScreenAuxiliary]
+    panel.hasShadow = false
+    panel.level = window.level
+    panel.appearance = window.effectiveAppearance
+    panel.titleVisibility = .hidden
+    panel.titlebarAppearsTransparent = true
+    panel.backgroundColor = window.backgroundColor
+    let content = NSImageView()
+    content.image = image
+    content.imageScaling = .scaleAxesIndependently
+    panel.contentView = content
+    panel.setFrame(frame, display: true)
+    panel.order(.above, relativeTo: window.windowNumber)
+    panel.displayIfNeeded()
+    CATransaction.flush()
+    return panel
+  }
+
+  // A snapshot is cosmetic. WebKit can withhold its completion during a
+  // navigation; release the transition and discard any late image.
+  func pageSnapshot(_ configuration: WKSnapshotConfiguration?) async -> NSImage? {
+    await withCheckedContinuation { continuation in
+      var waiting = true
+      func finish(_ image: NSImage?) {
+        guard waiting else { return }
+        waiting = false
+        continuation.resume(returning: image)
+      }
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { finish(nil) }
+      webView.takeSnapshot(with: configuration) { image, _ in finish(image) }
+    }
+  }
+
+  // Lay out WebKit at the destination size while the window still displays its
+  // original frame. Resizing the window first can expose the old backing tiles.
+  func prepareTabFocus(_ on: Bool, rect: NSRect?, viewport: Double, group: NSPoint?, hold: Bool, switchGroup: Bool = false, targetOrigin: NSPoint? = nil) async -> (held: Bool, switched: Bool) {
+    _ = closeFocusPreview()
+    let request = focusRequest
+    let image = hold && !isFullScreen ? await pageSnapshot(nil) : nil
+    guard request == focusRequest else { return (false, false) }
+    guard let host = window.contentView,
+          let frame = focusFrame(on, rect: rect, viewport: viewport, group: group, switchGroup: switchGroup, targetOrigin: targetOrigin) else {
+      if !switchGroup { showFocusButtons(on) }
+      return (false, false)
+    }
+    if let image {
+      let cover = NSImageView(frame: host.bounds)
+      cover.wantsLayer = true
+      cover.image = image
+      cover.imageScaling = .scaleAxesIndependently
+      host.addSubview(cover, positioned: .above, relativeTo: nil)
+      focusTransition = FocusTransition(frame: frame, entering: on, cover: cover, shield: (on && !switchGroup) ? workspaceShield(image, frame: window.frame) : nil)
+      host.displayIfNeeded()
+      CATransaction.flush()
+      await FocusRefresh().wait(on: window.screen)
+      guard focusTransition?.cover === cover else { return (false, false) }
+      webView.autoresizingMask = []
+      webView.frame = host.convert(window.convertFromScreen(frame), from: nil)
+      // Also release the cover if the page navigates or its reply is lost.
+      DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self, weak cover] in
+        if let self, let cover, self.focusTransition?.cover === cover { self.commitTabFrame() }
+      }
+      return (true, switchGroup)
+    }
+    applyFocusFrame(frame, entering: on)
+    return (false, switchGroup)
+  }
+
+  func finishTabFrame(group: NSPoint?, viewport: CGFloat) async {
+    let aligned = group.flatMap { point in
+      viewport > 0 ? focusExit?.frame(group: point, scale: webView.bounds.width / viewport) : nil
+    }
+    focusExit = nil
+    guard let transition = focusTransition else {
+      // If no snapshot was available the expanded frame is already on screen.
+      if let aligned { window.setTabRestoreFrame(aligned) }
+      return
+    }
+    let frame = aligned ?? transition.frame
+    let cfg = WKSnapshotConfiguration()
+    cfg.afterScreenUpdates = true
+    let image = await pageSnapshot(cfg)
+    guard focusTransition?.cover === transition.cover else { return }
+    let shield = transition.shield ?? image.map { workspaceShield($0, frame: frame) }
+    if let shield {
+      DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak shield] in shield?.orderOut(nil) }
+    }
+    if !transition.entering {
+      await FocusRefresh().wait(on: window.screen)
+      guard focusTransition?.cover === transition.cover else { shield?.orderOut(nil); return }
+    }
+    commitTabFrame(image, frame: frame, keepingShield: true)
+    let presented = WKSnapshotConfiguration()
+    presented.rect = NSRect(x: 0, y: 0, width: 1, height: 1)
+    presented.afterScreenUpdates = true
+    _ = await pageSnapshot(presented)
+    transition.cover.removeFromSuperview()
+    window.displayIfNeeded()
+    CATransaction.flush()
+    await FocusRefresh().wait(on: window.screen)
+    shield?.orderOut(nil)
+  }
+
+  private func commitTabFrame(_ image: NSImage? = nil, frame: NSRect? = nil, keepingShield: Bool = false) {
+    guard let t = focusTransition, let host = window.contentView else { return }
+    focusTransition = nil
+    window.disableScreenUpdatesUntilFlush()
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    if let image {
+      t.cover.image = image
+      t.cover.frame = webView.frame
+    }
+    applyFocusFrame(frame ?? t.frame, entering: t.entering)
+    webView.frame = host.bounds
+    webView.autoresizingMask = [.width, .height]
+    if image != nil { t.cover.frame = host.bounds } else { t.cover.removeFromSuperview() }
+    host.displayIfNeeded()
+    window.displayIfNeeded()
+    CATransaction.commit()
+    CATransaction.flush()
+    if !keepingShield { t.shield?.orderOut(nil) }
+  }
+
+  private static let focusMinSize = NSSize(width: 380, height: 300)
+
+  private func applyFocusFrame(_ frame: NSRect, entering: Bool) {
+    if entering {
+      window.setFrameAutosaveName("")
+      window.minSize = Self.focusMinSize
+    } else if let saved = focusRestore {
+      if isAlwaysOnTop { setAlwaysOnTop(false) }
+      window.minSize = workspaceMinSize
+      window.setFrameAutosaveName(saved.autosave)
+      focusRestore = nil
+    }
+    window.setTabRestoreFrame(frame)
+    showFocusButtons(entering)
+  }
+
+  private func resetTabFocus() {
+    defer { focusExit = nil }
+    _ = closeFocusPreview()
+    focusRequest &+= 1
+    commitTabFrame()
+    if let frame = focusFrame(false, rect: nil, viewport: 0, group: nil) {
+      applyFocusFrame(frame, entering: false)
+    } else { showFocusButtons(false) }
+  }
+
+  private func showFocusButtons(_ on: Bool) {
+    for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+      guard let button = window.standardWindowButton(kind) else { continue }
+      if on {
+        if previousButtonVisibility[kind] == nil { previousButtonVisibility[kind] = button.isHidden }
+        button.isHidden = true
+      } else if let hidden = previousButtonVisibility.removeValue(forKey: kind) {
+        button.isHidden = hidden
+      }
+    }
+  }
   var buttonsInset: Double {
-    guard let b = window.standardWindowButton(.zoomButton), let sv = b.superview else { return 0 }
+    guard let b = window.standardWindowButton(.zoomButton), !b.isHidden, let sv = b.superview else { return 0 }
     return Double(sv.convert(b.frame, to: nil).maxX.rounded(.up))
   }
 
@@ -29,13 +467,20 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownl
   // bypassOnce：没登录时照旧打开网站那一页（登录页）一次
   let localOn: Bool
   private var displayedLocalPage: (url: URL, injection: String)?
+  private static let localReloadHeader = "X-Studio-Local-Reload"
+  private var localReloadID: String?
+  private var awaitingLocalReload: WKNavigation?
   private var simulatedAt: Date? = nil, bypassOnce = false
+  var badgeSessions = Set<String>()
   let winId: Int // 1 = 主窗口（红色按钮只是收起来）；2、3… = 新建的窗口（关了就关）
   let remoteMac: String? // 连着另一台 Mac 的窗口：那台的设备号（关了窗口就断开）
-  init(url: URL = Config.startURL, winId: Int = 1, remoteMac: String? = nil) {
+  var isStandby: Bool
+  var standbyReady = false
+  init(url: URL = Config.startURL, winId: Int = 1, remoteMac: String? = nil, standby: Bool = false) {
     startURL = url
     self.winId = winId
     self.remoteMac = remoteMac
+    self.isStandby = standby
     let cfg = WKWebViewConfiguration()
     let env = ProcessInfo.processInfo.environment
     let isolated = env["NADOS_TESTJS"] != nil || env["NADOS_SELFTEST"] == "1"
@@ -89,18 +534,30 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownl
     window.titlebarAppearsTransparent = true
     window.tabbingMode = .disallowed
     window.collectionBehavior.insert(.fullScreenPrimary)
-    window.minSize = NSSize(width: 720, height: 480)
+    window.minSize = workspaceMinSize
     window.backgroundColor = look.bg
     if let ap = look.appearance { window.appearance = ap } // 页面定死了深 / 浅（不跟系统）：红黄绿、标题栏一开始就对
     window.isReleasedWhenClosed = false
-    window.contentView = webView
+    let host = NSView(frame: webView.frame)
+    host.wantsLayer = true
+    window.contentView = host
+    webView.frame = host.bounds
+    webView.autoresizingMask = [.width, .height]
+    host.addSubview(webView)
+    if Config.terminal { window.bottomEdge.install(in: host) }
     window.delegate = self
     let frameName = remoteMac.map { "PaimonRemote-" + $0 } ?? (Config.terminal ? "PaimonTerminalMain" : "PaimonMain") + (winId > 1 ? "-\(winId)" : "") // 连另一台 Mac 的窗口：按那台记大小、位置
     if !window.setFrameUsingName(frameName) {
       let vf = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
       window.setFrame(vf.insetBy(dx: vf.width * 0.06, dy: vf.height * 0.06), display: false)
     }
-    window.setFrameAutosaveName(frameName) // 记住大小、位置（下次开还在那）
+    if isStandby {
+      window.isExcludedFromWindowsMenu = true
+      window.isRestorable = false
+      window.setFrameAutosaveName("")
+    } else {
+      window.setFrameAutosaveName(frameName) // 记住大小、位置（下次开还在那）
+    }
     // Paimon Terminal：拖进来的文件交给页面（贴路径），窗口到前面好接着打字
     if Config.terminal {
       webView.onFileHover = { [weak self] point in
@@ -120,6 +577,22 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownl
     for n in [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification] {
       nc.addObserver(forName: n, object: nil, queue: .main) { [weak self] _ in MainActor.assumeIsolated { self?.emitActive() } }
     }
+  }
+
+  func activateStandby(open: String?, topLeft: NSPoint?, cascadeFrom key: NSWindow?) {
+    isStandby = false
+    standbyReady = false
+    window.isExcludedFromWindowsMenu = false
+    let frameName = (Config.terminal ? "PaimonTerminalMain" : "PaimonMain") + (winId > 1 ? "-\(winId)" : "")
+    if let topLeft {
+      window.setFrameTopLeftPoint(topLeft)
+    } else if let key {
+      window.setFrameTopLeftPoint(NSPoint(x: key.frame.minX + 30, y: key.frame.maxY - 30))
+    }
+    window.setFrameAutosaveName(frameName)
+    emit("standby.open", ["open": open ?? "", "fresh": open == nil || open!.isEmpty])
+    window.makeKeyAndOrderFront(nil)
+    NSApp.activate()
   }
 
   // 启动时窗口的底色、深浅：页面记下的（window.appearance 带的 boot：mode = auto 跟系统 / dark / light，深、浅各一个颜色，存在 UserDefaults），
@@ -223,13 +696,46 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownl
       }
     }
   }
-  private func showLocal(_ page: URL, _ inj: String) {
+  private func showLocal(_ page: URL, _ inj: String, reload: Bool = false) {
+    localReloadID = nil; awaitingLocalReload = nil
     guard let html = LocalUI.page(injection: inj, inline: ProcessInfo.processInfo.environment["NADOS_LOCAL_UI_INLINE"] == "1" || (!LocalUI.secureScheme && page.scheme == "https")) else { bypassOnce = true; webView.load(URLRequest(url: page)); return }
     let resp = HTTPURLResponse(url: page, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store"])!
     trace("local UI from " + (LocalUI.dir?.path ?? "?"))
     displayedLocalPage = (page, inj)
     simulatedAt = Date()
-    webView.loadSimulatedRequest(URLRequest(url: page), response: resp, responseData: Data(html.utf8))
+    let data = Data(html.utf8)
+    let navigation = webView.loadSimulatedRequest(URLRequest(url: page), response: resp, responseData: data)
+    guard reload, webView.url == page else { return }
+    awaitingLocalReload = navigation
+    // A normal navigation reaches didStart before the document itself loads.
+    // Retry just this supplied response if WebKit is still waiting on policy.
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self, weak navigation] in
+      guard let self, let navigation, self.awaitingLocalReload === navigation, self.webView.url == page else { return }
+      self.awaitingLocalReload = nil
+      self.webView.stopLoading()
+      let id = UUID().uuidString
+      self.localReloadID = id
+      self.simulatedAt = Date()
+      var request = URLRequest(url: page)
+      request.setValue(id, forHTTPHeaderField: Self.localReloadHeader)
+      self.bridge.health?.retryingLocalReload()
+      self.webView.loadSimulatedRequest(request, response: resp, responseData: data)
+    }
+  }
+  // 强制重新载入当前页面：对 loadSimulatedRequest 载入的本地界面直接重走 showLocal，
+  // 避免 WebKit 对 simulated request 静默忽略 webView.reload() / location.reload() 导致「刷新不了」。
+  func reloadPageNow() {
+    bridge.health?.willReload()
+    webView.stopLoading()
+    if localOn {
+      if let current = displayedLocalPage {
+        showLocal(current.url, current.injection, reload: true)
+      } else {
+        load()
+      }
+    } else {
+      webView.reload()
+    }
   }
   private func offline(_ error: NSError) {
     let esc = { (s: String) in s.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;") }
@@ -268,7 +774,7 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownl
     let scale = webView.pageZoom
     // Layout reports describe the grid for the next drag. Resizing the window
     // here feeds intermediate sidebar and composer measurements back to WebKit.
-    guard Config.terminal, row > 0, !window.inLiveResize,
+    guard Config.terminal, row > 0, !window.inLiveResize, !window.bottomEdge.dragging,
           abs(webView.bounds.height - viewport * scale) < 2 else { return }
     rowStep = row * scale
     fixedHeight = window.frame.height - webView.bounds.height + chrome * scale
@@ -295,7 +801,8 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownl
     let current = sender.frame.size
     let snapped = NSSize(width: proposed.width == current.width ? current.width : snappedWidth(proposed.width),
                   height: proposed.height == current.height ? current.height : snappedHeight(proposed.height))
-    if sender.inLiveResize, let previous = lastResizeSize, previous != snapped {
+    let previous = window.bottomEdge.dragging ? current : lastResizeSize
+    if (sender.inLiveResize || window.bottomEdge.dragging), let previous, previous != snapped {
       let now = ProcessInfo.processInfo.systemUptime
       // Mark the first detent or a deliberate step after a pause. Each crossed
       // grid line extends the quiet interval during a continuous drag.
@@ -308,23 +815,47 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownl
     return snapped
   }
 
-  func windowDidBecomeKey(_ notification: Notification) { emitActive(); menus.reapply() } // 菜单栏跟着前面那个窗口
+  func windowDidBecomeKey(_ notification: Notification) { emitActive(); menus.reapply(); restorePageInputIfReady() } // 菜单栏跟着前面那个窗口
   func windowWillClose(_ notification: Notification) { menus.closeChecklist(); bridge.local?.dockTerminals(); bridge.rdp?.closeAll(); if winId > 1 { (NSApp.delegate as? AppDelegate)?.closed(self) } } // 关窗口：这个窗口里的远程桌面都断开
-  func windowDidResignKey(_ notification: Notification) { menus.closeChecklist(); emitActive() }
+  func windowDidResignKey(_ notification: Notification) {
+    window.bottomEdge.cancelDrag()
+    menus.closeChecklist()
+    emitActive()
+  }
   func windowWillStartLiveResize(_ notification: Notification) {
     menus.closeChecklist()
     lastResizeSize = window.frame.size
     lastGridChange = nil
   }
   func windowDidEndLiveResize(_ notification: Notification) { lastResizeSize = nil }
-  func windowDidEnterFullScreen(_ notification: Notification) { emit("fullscreen", ["on": true, "inset": 0]) }
-  func windowDidExitFullScreen(_ notification: Notification) { emit("fullscreen", ["on": false, "inset": buttonsInset]) }
+  func windowDidEnterFullScreen(_ notification: Notification) {
+    window.bottomEdge.isHidden = true
+    emit("fullscreen", ["on": true, "inset": 0])
+  }
+  func windowDidExitFullScreen(_ notification: Notification) {
+    window.bottomEdge.isHidden = false
+    emit("fullscreen", ["on": false, "inset": buttonsInset])
+  }
   // 点红色按钮：窗口收起来但页面不关（agent 还在跑）；点 Dock 图标再出来
   func windowShouldClose(_ sender: NSWindow) -> Bool {
     if remoteMac != nil { return true } // 连着另一台 Mac 的窗口：关了就是断开（终端、程序在那台 Mac 上照常跑，下次打开接回来）
     if winId > 1, (bridge.local?.running() ?? []).isEmpty { return true } // 新建的窗口：里面没有程序在跑才真关掉
     sender.orderOut(nil) // 主窗口、有程序在跑的窗口：只收起来（不小心点了红色按钮也不影响 Agent、命令）；菜单栏图标、程序坞叫回来
+    if winId > 1 { (NSApp.delegate as? AppDelegate)?.windowVisibilityChanged() }
     return false
+  }
+
+  // WebKit normally looks up an external sign-in provider even for bytes we
+  // already supplied. Only the native replacement of the current local page
+  // needs a local policy decision. Network and login requests use the original
+  // preferences, including any navigation that follows this callback.
+  private func allowLocalReplacement(_ decide: @MainActor (WKNavigationActionPolicy) -> Void) {
+    let preferences = webView.configuration.preferences as AnyObject
+    guard preferences.responds(to: #selector(LocalPageWebPreferences.studioSetSSOEnabled(_:))),
+          preferences.studioSSOEnabled?() == true else { decide(.allow); return }
+    preferences.studioSetSSOEnabled?(false)
+    defer { preferences.studioSetSSOEnabled?(true) }
+    decide(.allow)
   }
 
   // ---- 导航：站内留在 App 里；登录（/auth/login）交给系统浏览器，做完回到 App；别的交给默认浏览器 ----
@@ -332,13 +863,20 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownl
     if action.shouldPerformDownload { return decisionHandler(.download) }
     guard let url = action.request.url, let scheme = url.scheme?.lowercased() else { return decisionHandler(.cancel) }
     if !(action.targetFrame?.isMainFrame ?? true) { return decisionHandler(.allow) } // 页面里的 iframe（Safari 里开的网页等）不管
+    if url != displayedLocalPage?.url { awaitingLocalReload = nil; localReloadID = nil }
     // 本地界面：要打开（刷新、登好了回来、location.href）的是这一页 → 换成本地拼的那一页；本地拼好交给 WebKit 的那一次放行
     if localOn, LocalUI.isPage(url), Config.origin(url) == Config.origin(startURL) {
+      if let id = localReloadID, url == displayedLocalPage?.url, url == webView.url,
+         action.request.value(forHTTPHeaderField: Self.localReloadHeader) == id {
+        localReloadID = nil; simulatedAt = nil
+        allowLocalReplacement(decisionHandler)
+        return
+      }
       if let t = simulatedAt, Date().timeIntervalSince(t) < 5 { simulatedAt = nil; return decisionHandler(.allow) }
       if bypassOnce { bypassOnce = false; return decisionHandler(.allow) }
       decisionHandler(.cancel)
       if action.navigationType == .reload, let current = displayedLocalPage, current.url == url, webView.url == url {
-        showLocal(url, current.injection)
+        showLocal(url, current.injection, reload: true)
       } else {
         displayedLocalPage = nil
         loadLocal(url)
@@ -372,23 +910,55 @@ final class WebController: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownl
   func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) { download.delegate = self }
   func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) { download.delegate = self }
   // 网页进程崩了（内存等）：重新载入，同刷新
-  func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { trace("web content process terminated"); if localOn { load() } else { webView.reload() } }
+  private func clearDockBadgeSessions() {
+    guard !badgeSessions.isEmpty else { return }
+    badgeSessions.removeAll()
+    (NSApp.delegate as? AppDelegate)?.syncDockBadge()
+  }
+  func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { clearDockBadgeSessions(); trace("web content process terminated"); if localOn { load() } else { webView.reload() } }
   // 载入过程记一笔（自测时写进结果，查「页面一直白着」这类问题）
   var events: [String] = []
   func trace(_ s: String) { if events.count < 200 { events.append(String(format: "%.1f ", Date().timeIntervalSince(started)) + s) } }
   private let started = Date()
-  func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) { window.diagramZoomRect = nil; trace("start " + (webView.url?.absoluteString ?? "")) }
+  func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+    if navigation === awaitingLocalReload { awaitingLocalReload = nil }
+    bridge.health?.navigationStarted()
+    pendingPageInput = false; clearDockBadgeSessions(); resetTabFocus(); window.diagramZoomRect = nil
+    trace("start " + (webView.url?.absoluteString ?? ""))
+  }
   func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+    bridge.health?.commit(self)
     bridge.web?.closeAll()
+    bridge.local?.cancelPageWork()
     trace("commit " + (webView.url?.absoluteString ?? ""))
     if webView.url?.scheme != "about" { committed = true; retries = 0 }
   }
-  func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { trace("finish " + (webView.url?.absoluteString ?? "")) }
+  func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+    trace("finish " + (webView.url?.absoluteString ?? ""))
+    bridge.health?.sample()
+    pendingPageInput = true
+    restorePageInputIfReady()
+  }
+  private var pendingPageInput = false
+  private func restorePageInputIfReady() {
+    guard pendingPageInput, window.isKeyWindow, window.attachedSheet == nil else { return }
+    if let view = window.firstResponder as? NSView, view !== webView, !view.isDescendant(of: webView), view !== window.contentView { return }
+    if let view = window.firstResponder as? NSView, view.isDescendant(of: webView) {
+      // WebKit may already be composing in its internal content view.
+    } else if !window.makeFirstResponder(webView) { return }
+    pendingPageInput = false
+    webView.evaluateJavaScript("""
+      if (document.activeElement === document.body && !document.querySelector('.st-modal,.st-menu,.st-pal,[aria-modal="true"]')) {
+        window.TSU_TERM?.front()?.ws?.active?.focus?.();
+      }
+      """, completionHandler: nil)
+  }
   // 网页里存起来的密钥（WebCrypto）用的主密钥：App 自己给（WebCryptoKey.swift）——不让 WebKit 放进钥匙串（那一项每次更新都要输开机密码）
   @objc(_webCryptoMasterKeyForWebView:completionHandler:)
   func webCryptoMasterKey(_ webView: WKWebView, completionHandler: @escaping (Data?) -> Void) { WebCryptoKey.get(completionHandler) }
 
   func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+    if navigation === awaitingLocalReload { awaitingLocalReload = nil }
     let e = error as NSError
     trace("fail provisional: \(e.domain) \(e.code) " + e.localizedDescription)
     // 取消（点了别的链接）、转成下载（WebKit 的 102）不算；网络上的错：显示一行字、过一会儿重试

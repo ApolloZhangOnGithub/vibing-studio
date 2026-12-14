@@ -25,7 +25,7 @@ html.light .fv { --gv-box: color-mix(in srgb, var(--st-fg) 4%, var(--st-bg)); --
 .fv-nv.on { background: color-mix(in srgb, var(--st-accent, #0a84ff) 22%, transparent); color: var(--st-hi); }
 .fv-nv i { flex: none; width: 15px; height: 15px; display: grid; place-items: center; color: var(--st-dim); }
 .fv-nv[data-f^="kind:"] i { color: var(--st-hi); }
-.fv .cc-logo-svg { color: #d97757; }
+.fv .cc-logo-svg { color: var(--st-brand-claude, #d97757); }
 .fv-nv i :is(img, svg) { width: 15px; height: 15px; }
 .fv-nv span { flex: 1; min-width: 0; white-space: normal; overflow-wrap: anywhere; line-height: 1.5; }
 .fv-nv em { font-style: normal; color: var(--st-dim); font-size: 12px; font-variant-numeric: tabular-nums; }
@@ -46,7 +46,7 @@ html.light .fv { --gv-box: color-mix(in srgb, var(--st-fg) 4%, var(--st-bg)); --
 .fv-plain { white-space: pre-wrap; overflow-wrap: anywhere; }
 .fv-cnote { margin-top: 6px; padding: 4px 8px; border-radius: 6px; background: var(--st-hover); color: var(--st-fg); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .fv-flag { display: flex; align-items: flex-start; gap: 8px; line-height: 1.5; }
-.fv-flag i { flex: none; width: 15px; height: 15px; margin-top: 2px; color: #ff9f0a; }
+.fv-flag i { flex: none; width: 15px; height: 15px; margin-top: 2px; color: var(--st-mark-flag, #ff9f0a); }
 .fv-flag i svg { width: 100%; height: 100%; }
 .fv-flag span { overflow-wrap: anywhere; }
 .fv-flag.big { font-size: 14px; margin: 6px 0 14px; }
@@ -70,7 +70,7 @@ html.light .fv { --gv-box: color-mix(in srgb, var(--st-fg) 4%, var(--st-bg)); --
 .fv-acts button:hover { background: var(--st-hover); }
 .fv-acts button[data-a="jump"] { border-color: transparent; background: var(--st-accent, #0a84ff); color: #fff; }
 .fv-acts button[data-a="del"] { color: #ff6b62; }
-.fv-acts button.done { border-color: #30d158; }
+.fv-acts button.done { border-color: var(--st-success, #30d158); }
 @container (max-width: 680px) {
   .fv-acts button { padding: 0 6px; }
   .fv-acts button span { display: none; }
@@ -122,26 +122,41 @@ html.light .fv { --gv-box: color-mix(in srgb, var(--st-fg) 4%, var(--st-bg)); --
 .fv-device { max-width: 34%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; color: var(--st-dim); }
 
 .tpane .term .message-reply { display: block; }
+.tpane .term :is(.message-reply, .blk.vs-flag) { margin-inline: -10px; padding-inline: 10px; }
 .tpane .context-message, .tpane .context-message > .gv-bubble {
   background-color: color-mix(in srgb, var(--st-accent, #438bee) 24%, var(--st-bg, Canvas));
 }
-.tpane :is([data-peer-message], [data-favorite], [data-pending-flag], .message-flagged, .vs-flag, .cx-inline-question[aria-pressed="false"]) {
-  outline: 1px solid var(--message-outline);
+.tpane .cx-inline-question[aria-pressed="false"] {
+  outline: 1px solid var(--st-red);
   outline-offset: -1px;
 }
-.tpane :where(.cx-inline-question[aria-pressed="false"]) { --message-outline: var(--st-red); }
-.tpane [data-peer-message] { --message-outline: #579aef; }
-.tpane [data-favorite] { --message-outline: #ed6392; }
-.tpane :is([data-pending-flag], .message-flagged, .vs-flag) { --message-outline: rgba(255, 159, 10, .75); }
-.tpane .cx-inline-question[aria-pressed="false"]:is([data-peer-message], [data-favorite], .message-flagged) {
-  position: relative;
+.tpane .gv [data-peer-message] { outline: 1px solid #579aef; outline-offset: -1px; }
+.tpane [data-peer-message] :is(.vs-mark-dot, .vs-peer-source) { color: #579aef; }
+.tpane .vs-peer-fold { border: 0; background: none; padding: 0; font: inherit; line-height: inherit; color: var(--muted, #777); cursor: pointer; pointer-events: auto; }
+
+/* Favorites & flags: tint only the leading bullet dot / prompt chevron (zero lines or boxes). */
+.tpane [data-favorite] .tdot { background: var(--st-mark-fav, #ed6392) !important; }
+.tpane :is([data-pending-flag], .message-flagged) .tdot { background: var(--st-mark-flag, #ff9f0a) !important; }
+.tpane :is([data-pending-flag], .message-flagged)[data-favorite] .tdot {
+  background: linear-gradient(135deg, var(--st-mark-fav, #ed6392) 48%, var(--st-mark-flag, #ff9f0a) 52%) !important;
 }
-.tpane .cx-inline-question[aria-pressed="false"]:is([data-peer-message], [data-favorite], .message-flagged)::after {
-  content: ""; position: absolute; inset: 3px; pointer-events: none;
-  outline: 1px solid var(--st-red); outline-offset: -1px;
+.tpane [data-favorite] .vs-mark-dot { color: var(--st-mark-fav, #ed6392) !important; }
+.tpane :is([data-pending-flag], .message-flagged) .vs-mark-dot,
+.tpane .blk.vs-flag > .ask .vs-mark-dot { color: var(--st-mark-flag, #ff9f0a) !important; }
+.tpane :is([data-pending-flag], .message-flagged)[data-favorite] .vs-mark-dot { color: var(--st-mark-both, #f6814e) !important; }
+.tpane .blk.vs-flag .message-reply .tdot { background: var(--st-mark-flag, #ff9f0a) !important; }
+.tpane .blk.vs-flag .message-reply[data-favorite] .tdot {
+  background: linear-gradient(135deg, var(--st-mark-fav, #ed6392) 48%, var(--st-mark-flag, #ff9f0a) 52%) !important;
 }
-/* Retain the secondary marks inside the primary outline when states overlap. */
-.tpane [data-favorite][data-peer-message],
-.tpane :is(.message-flagged,[data-pending-flag])[data-peer-message] { box-shadow: inset 0 0 0 2px #579aef; }
-.tpane :is(.message-flagged,[data-pending-flag])[data-favorite] { box-shadow: inset 0 0 0 2px #ed6392; }
-.tpane :is(.message-flagged,[data-pending-flag])[data-favorite][data-peer-message] { box-shadow: inset 0 0 0 2px #ed6392, inset 0 0 0 3px #579aef; }
+/* GUI mode subtle corner dot when a bubble lacks a TUI .tdot */
+.tpane .gv :is([data-favorite], [data-pending-flag], .message-flagged) { position: relative; }
+.tpane .gv [data-favorite]::before,
+.tpane .gv :is([data-pending-flag], .message-flagged)::before {
+  content: ""; position: absolute; left: -10px; top: 9px; width: 6px; height: 6px;
+  border-radius: 50%; pointer-events: none;
+}
+.tpane .gv [data-favorite]::before { background: var(--st-mark-fav, #ed6392); }
+.tpane .gv :is([data-pending-flag], .message-flagged)::before { background: var(--st-mark-flag, #ff9f0a); }
+.tpane .gv :is([data-pending-flag], .message-flagged)[data-favorite]::before {
+  background: linear-gradient(135deg, var(--st-mark-fav, #ed6392) 48%, var(--st-mark-flag, #ff9f0a) 52%);
+}

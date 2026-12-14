@@ -101,6 +101,13 @@ enum LocalUI {
   }
 
   // 界面文件最近一次改动的时间（毫秒）：页面拿它和载入时的比，变了就提示「重新载入以更新」
+  private static let stampQueue = DispatchQueue(label: "vibing.ui-stamp", qos: .utility)
+  @MainActor static func readStamp() async -> Double {
+    await withCheckedContinuation { continuation in
+      stampQueue.async { continuation.resume(returning: stamp()) }
+    }
+  }
+
   static func stamp() -> Double {
     guard let d = dir else { return 0 }
     let fm = FileManager.default

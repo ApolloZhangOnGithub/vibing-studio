@@ -120,6 +120,33 @@
   if (LOC() && !LOC().info() && LOC().ready) LOC().ready.then(function () { redrawAll(); });
   var user = function () { var i = LOC() && LOC().info(); return (i && i.user) || home().split("/").pop() || ""; };
   const windowsFiles = () => ["win32","windows"].includes(LOC()?.info()?.platform);
+  function systemFolderLabel() {
+    if (windowsFiles()) return tr("在文件资源管理器中打开", "Open in File Explorer");
+    if (LOC()?.info()?.platform === "linux") return tr("在文件管理器中打开", "Open in File Manager");
+    return tr("在系统访达中打开", "Open in System Finder");
+  }
+  const openingFolders = new Set();
+  async function openSystemFolder(path) {
+    if (!path || openingFolders.has(path)) return;
+    openingFolders.add(path);
+    try {
+      const native = window.nadosNative;
+      const mac = native?.platform === "macos" || LOC()?.info()?.platform === "darwin";
+      // A click during startup must not take the old window-opening path while info is in flight.
+      if (native) await nativeCommandsReady;
+      if (native && can("fs.openFolder")) return await native.call("fs.openFolder", { path });
+      if (native && (can("fs.openWith") || ["macos", "windows", "linux"].includes(native.platform))) {
+        // Older clients only know fs.openWith. fs.reveal would select the directory in its parent.
+        await native.call("fs.openWith", { path, app: mac ? "/System/Library/CoreServices/Finder.app" : "" });
+      } else {
+        if (windowsFiles()) throw new Error(tr("此连接不支持打开文件夹", "Opening folders is unavailable on this connection"));
+        const opener = mac ? "/usr/bin/open -a Finder " : "xdg-open ";
+        const result = await LOC().exec({cmd: opener + shq(path), access: "user"});
+        if (result.code) throw new Error(result.err || tr("无法打开文件夹", "Could not open folder"));
+      }
+    } catch (e) { S.toast(e.message); }
+    finally { openingFolders.delete(path); }
+  }
   const diskName = () => windowsFiles() ? tr("此电脑","This PC") : "Macintosh HD";
   function fsPath(arg) {
     var path = String(arg || "~");
@@ -315,13 +342,46 @@
     return { fs: true, path: fsPath(arg) };
   }
   var cache = {}; // 目录 → { at, items, err }
+  // Directory reads for the columns of one path often complete together.
+  let directoryFrame = 0;
+  function directoryChanged() {
+    if (!directoryFrame) directoryFrame = requestAnimationFrame(function () {
+      directoryFrame = 0;
+      redrawAll();
+    });
+  }
+  function sameDirectory(a, b) {
+    return a && a.length === b.length && a.every(function (x, i) {
+      const y = b[i];
+      return x.name === y.name && x.dir === y.dir && x.size === y.size && x.mtime === y.mtime &&
+        x.hidden === y.hidden && x.package === y.package && x.link === y.link && x.target === y.target;
+    });
+  }
   function listDir(dir, done) {
     var c = cache[dir];
     if (c && Date.now() - c.at < 4000) return c.items;
     if (!LOC() || (c && c.busy)) return c ? c.items : null;
-    cache[dir] = { at: 0, items: c ? c.items : null, busy: true };
-    LOC().list(dir).then(function (l) { return linksIn(dir, l || []); }).then(function (l) { cache[dir] = { at: Date.now(), items: l }; done(); }, function (e) { cache[dir] = { at: Date.now(), items: [], err: String((e && e.message) || e || "") }; done(); });
-    return cache[dir].items;
+    // Visible directories refresh every five seconds. Release old listings
+    // and their cached sort orders when browsing through many large folders.
+    if (!c) {
+      const cutoff = Date.now() - 60000;
+      for (const path of Object.keys(cache)) {
+        if (!path.startsWith("cloud:") && !cache[path].busy && cache[path].at < cutoff) delete cache[path];
+      }
+    }
+    const pending = cache[dir] = { at: 0, items: c ? c.items : null, err: c?.err, busy: true };
+    LOC().list(dir).then(function (l) { return linksIn(dir, l || []); }).then(function (items) {
+      if (cache[dir] !== pending) return;
+      const unchanged = !pending.err && sameDirectory(pending.items, items);
+      cache[dir] = { at: Date.now(), items: unchanged ? pending.items : items };
+      if (!unchanged) done();
+    }, function (e) {
+      if (cache[dir] !== pending) return;
+      const err = String((e && e.message) || e || "");
+      cache[dir] = { at: Date.now(), items: [], err };
+      if (err !== pending.err) done();
+    });
+    return pending.items;
   }
   // 替身（符号链接、访达的替身）：新的原生列表自己带 link；旧的（没有这一项）问一次 find 哪些是符号链接（同访达：图标左下角一个小箭头，种类「替身」）
   function linksIn(dir, l) {
@@ -375,7 +435,7 @@
       var subs = (A.folders ? A.folders(w.vol) : []).filter(function (p) { return vpParent(p) === w.path; }).map(function (p) { return vfItem(w.vol, p); });
       return subs.concat(all0.filter(function (a) { return (a.path || "") === w.path; }).map(agentItem));
     }
-    if (w.fs) { var l0 = listDir(w.path, refresh); return l0 ? visible(l0).map(function (x) { return fsItem(w.path, x); }) : null; }
+    if (w.fs) return fileItems(w.path);
     if (!w.kind) {
       // 包里（同 .app 的「显示包内容」）：会话、记忆、文件（它自己的文件夹——Paimon 的 agent 没有工作目录）、身份卡；Cloud 的 agent 这几样在服务器上
       var ss = sessionsOf(w.a.id), ba = agentArg(w.a), dd = dirsOf(w.a), out = [{ kind: "dir", name: tr("会话", "Sessions"), go: ba + "/sessions", note: tr(ss.length + " 段", ss.length + " sessions"), n: ss.length, fixed: true }]; // fixed：包里固定的几样，右键没有改名、移到废纸篓这些
@@ -419,7 +479,11 @@
   var extOf = function (name) { return (/\.([\w]{1,6})$/.exec(name || "") || ["", ""])[1].toLowerCase(); };
   // 原生给的缩略图 / 图标（fs.thumb）：先画自己的，拿到了换成真的
   var THUMB = {}, thumbWait = {}, canThumb = null, NCMDS = [];
-  if (window.nadosNative) nadosNative.call("info").then(function (i) { NCMDS = (i && i.commands) || []; canThumb = NCMDS.indexOf("fs.thumb") >= 0; if (canThumb) redrawAll(); }).catch(function () { canThumb = false; });
+  const nativeCommandsReady = window.nadosNative && nadosNative.call("info").then(function (i) {
+    NCMDS = (i && i.commands) || [];
+    canThumb = NCMDS.indexOf("fs.thumb") >= 0;
+    if (canThumb) redrawAll();
+  }).catch(function () { canThumb = false; });
   var can = function (c) { return NCMDS.indexOf(c) >= 0; }; // 原生有没有这条命令（fs.trash、fs.apps……老版本的 App 里没有）
   var THUMBABLE = /\.(png|jpe?g|gif|webp|heic|bmp|tiff?|svg|pdf|mov|mp4|m4v|key|pages|numbers|docx?|xlsx?|pptx?|psd|ai|sketch|fig)$/i;
   function thumbOf(it, px) {
@@ -520,22 +584,24 @@
     return '<span class="xp-pbtrail"><button hidden class="xp-crmore xp-pbmore" aria-label="' + tr('上级目录','Parent folders') + '">…</button>' + out.join('<i class="xp-pbsep">›</i>') + '</span>';
   }
   function fitPathBar(bar) {
-    if (!bar.clientWidth) return;
+    const width = bar.clientWidth;
+    if (!width || bar.fittedWidth === width) return;
+    bar.fittedWidth = width;
     const trail = bar.firstChild, more = trail.firstChild;
     const segments = Array.from(trail.querySelectorAll(".xp-pb"));
     more.hidden = true;
     for (const el of trail.children) if (el !== more) el.hidden = false;
-    if (trail.scrollWidth <= bar.clientWidth) return;
+    if (trail.scrollWidth <= width) return;
     more.hidden = false;
-    let excess = trail.scrollWidth - bar.clientWidth;
+    let excess = trail.scrollWidth - width;
     const hidden = [];
+    // Finish measuring before hiding any segments to avoid a layout per parent.
     for (const seg of segments.slice(0, -1)) {
       if (excess <= 0) break;
-      const sep = seg.nextElementSibling;
-      excess -= seg.offsetWidth + sep.offsetWidth + 4;
+      excess -= seg.offsetWidth + seg.nextElementSibling.offsetWidth + 4;
       hidden.push([seg.dataset.go, seg.textContent]);
-      seg.hidden = sep.hidden = true;
     }
+    for (const seg of segments.slice(0, hidden.length)) seg.hidden = seg.nextElementSibling.hidden = true;
     more.hidden = !hidden.length;
     more.dataset.hidden = JSON.stringify(hidden);
   }
@@ -1179,15 +1245,45 @@
   XV.agroup = localStorage.getItem("st-xp-agroup") || "status"; // Agent Finder 的分组：状态（默认）| model | time | none
   var GROUP_ORDER = function (name) { var o = [tr("运行中", "Running"), tr("空闲", "Idle"), tr("已归档", "Archived"), tr("今天", "Today"), tr("昨天", "Yesterday"), tr("前 7 天", "Previous 7 Days"), tr("前 30 天", "Previous 30 Days"), tr("更早", "Earlier"), tr("文件夹", "Folders"), tr("应用程序", "Applications")]; var i = o.indexOf(name); return i < 0 ? 50 : i; };
   XV.cols = store("st-xp-cols", null);
+  const compareNames = new Intl.Collator(undefined, { numeric: true }).compare;
   function sortItems(list) {
     var st = XV.sort || { k: "name", d: 1 }, key = st.k, d = st.d || 1;
     var val = function (x) { return key === "status" ? (x.srank == null ? 9 : x.srank) : key === "kind" ? (x.kind === "agent" || x.kind === "csess" || x.cf ? x.sub || "" : kindName(x)) : key === "time" ? (x.time || 0) : key === "size" ? (x.size == null ? -1 : x.size) : (x.label || x.name || "").toLowerCase(); };
     return list.slice().sort(function (a, b) {
       var fa = a.kind === "dir" ? 0 : 1, fb = b.kind === "dir" ? 0 : 1;
       if (fa !== fb) return fa - fb;
-      var va = val(a), vb = val(b), c = typeof va === "number" && typeof vb === "number" ? va - vb : String(va).localeCompare(String(vb), undefined, { numeric: true });
-      return c * d || String(a.label || a.name).localeCompare(String(b.label || b.name), undefined, { numeric: true });
+      var va = val(a), vb = val(b), c = typeof va === "number" && typeof vb === "number" ? va - vb : compareNames(String(va), String(vb));
+      return c * d || compareNames(String(a.label || a.name), String(b.label || b.name));
     });
+  }
+  function groupedItems(items, agents) {
+    const groups = new Map();
+    for (const item of items) {
+      const name = item._grp = groupOf(item);
+      if (!groups.has(name)) groups.set(name, []);
+      groups.get(name).push(item);
+    }
+    const rank = g => agents && g === tr("文件夹", "Folders") ? -1 : GROUP_ORDER(g);
+    return Array.from(groups.keys()).sort((a, b) => rank(a) - rank(b) || a.localeCompare(b)).flatMap(name => groups.get(name));
+  }
+  // A selection change or preview load doesn't change the directory's order.
+  // Cache the full list, then search it before deciding which rows to paint.
+  const fileOrders = new WeakMap();
+  function fileItems(path) {
+    const entries = listDir(path, directoryChanged);
+    if (!entries) return null;
+    const group = XV.view === "columns" ? "none" : XV.group;
+    const key = [XV.hidden, en(), home(), XV.sort.k, XV.sort.d, group, group === "time" ? new Date().toDateString() : ""].join("|");
+    const previous = fileOrders.get(entries);
+    if (previous && previous.key === key) return previous.items;
+    let items = sortItems(visible(entries).map(x => fsItem(path, x)));
+    if (group !== "none") items = groupedItems(items, false);
+    fileOrders.set(entries, { key, items });
+    return items;
+  }
+  function columnItems(arg) {
+    const w = where(arg), list = itemsOf(w, { arg }, directoryChanged);
+    return !list || w.fs ? list : sortItems(list);
   }
   var colStyle = function () { return XV.cols && XV.cols.length === 4 ? "--xp-cols:" + XV.cols.map(function (w0, i) { return i === 0 ? "minmax(120px," + w0 + "px)" : w0 + "px"; }).join(" ") + ";" : ""; };
   // 能拖的（文件、文件夹、agent 的目录）：带着路径（终端、编辑区、文件夹都认）；Agent Finder 里 agent 的包、文件夹拖进别的文件夹（同一个卷）= 挪过去；
@@ -1206,6 +1302,20 @@
     ["columns", "分栏", "Columns", VSV('<rect x="1.8" y="2.8" width="12.4" height="10.4" rx="1.4"/><path d="M6 3v10M10 3v10"/>'), 3],
     ["gallery", "画廊", "Gallery", VSV('<rect x="1.8" y="2.3" width="12.4" height="7.4" rx="1.2"/><rect x="2" y="11.2" width="3" height="2.5" rx=".6"/><rect x="6.5" y="11.2" width="3" height="2.5" rx=".6"/><rect x="11" y="11.2" width="3" height="2.5" rx=".6"/>'), 4],
   ];
+  function setView(view) {
+    XV.view = view;
+    localStorage.setItem("st-xp-view", view);
+    redrawAll();
+  }
+  function viewMenu() {
+    return VIEWS.map(function (x) {
+      return { label: tr(x[1], x[2]), keys: "⌘" + x[4], radio: true, checked: XV.view === x[0], run: function () { setView(x[0]); } };
+    });
+  }
+  function finderButton(act, label, icon, disabled) {
+    var attrs = act === "pane" ? ' aria-pressed="' + XV.pane + '"' : act === "views" ? ' aria-haspopup="menu"' : "";
+    return '<button type="button" class="xp-tb" data-act="' + act + '" title="' + esc(label) + '" aria-label="' + esc(label) + '"' + attrs + (disabled ? " disabled" : "") + ">" + icon + "</button>";
+  }
   // 分栏（同访达）：从最上面一层（主目录 / 磁盘；Agent Finder 是几个卷）一层层列到现在这个地方，每层一栏；走过的那一项在上一栏里亮着；
   //   最后一栏是这里（文件、空文件夹、正在读都在这一栏里说，不换别的看法）。
   //   栏是封闭的框：竖线到底
@@ -1219,17 +1329,110 @@
   }
   var goOfItem = function (it) { return it.go || (it.kind === "agent" && it.a ? agentArg(it.a) : ""); }; // 这一项往里走是哪里（文件夹、卷、agent 的包）
   var leafInCols = function (it) { return !(it.go && it.kind === "dir"); }; // 分栏里点了不开新一栏的：文件、App、agent（包是一个整体，同 .app）、会话、身份卡
-  function columnsHtml(w, V, list) {
+  // V.items and data-i always refer to the full, ordered directory. Only the
+  // rows in and around the viewport need icons, thumbnails and DOM nodes.
+  function folderRows(windows, kind, items, selected, row) {
+    const grid = kind === "grid";
+    // Keep each local column independent, even when searching reduces it to
+    // a few matches. Rebuilding parent columns on each keystroke is costly.
+    if (!windows || !items.length || (kind !== "columns" && items.length <= 100)) {
+      const html = items.map(row).join("");
+      return grid ? '<div class="xp-grid">' + html + '</div>' : html;
+    }
+    const id = windows.push({ kind, items, selected, row }) - 1;
+    return '<div class="xp-window' + (grid ? ' xp-grid' : '') + '" data-xp-window="' + id + '"></div>';
+  }
+  function bindFolderRows(el, view, V, previous) {
+    const { kind, items, selected, row } = view;
+    const horizontal = kind === "gallery", grid = kind === "grid", table = kind === "list";
+    const box = table || grid ? el.closest(".xp-main") : el.parentElement;
+    const axis = horizontal ? "scrollLeft" : "scrollTop";
+    const key = JSON.stringify([kind, el.closest(".xp-col")?.dataset.col ?? V.arg, items === V.items ? V.q || "" : ""]);
+    const old = previous.get(key);
+    const headers = [];
+    if (table && XV.group !== "none") {
+      items.forEach((it, i) => { if (it._grp && (!i || it._grp !== items[i - 1]._grp)) headers.push(i); });
+    }
+    let step, across, size, origin, first = 0, end = 0;
+    let reveal = selected >= 0 && old?.selected !== selected;
+    let position = old ? old.position : 0;
+    // Group headings occupy space without consuming a selectable item index.
+    function offset(i) {
+      let px = Math.floor(i / across) * step;
+      for (const h of headers) { if (h >= i) break; px += el.heading; }
+      return px;
+    }
+    function at(px) {
+      for (const h of headers) { if (h * step > px) break; px -= Math.min(el.heading, px - h * step); }
+      return Math.max(0, Math.floor(px / step)) * across;
+    }
+    function paint(force) {
+      if (!size || !step || V.renaming) return;
+      const start = Math.max(0, box[axis] - origin), stop = start + size;
+      const pad = Math.max(size * .75, step * 3);
+      if (!force && (!first || offset(first) <= start - pad / 3) && (end === items.length || offset(end) >= stop + pad / 3)) return;
+      first = Math.min(items.length - 1, at(start - pad));
+      end = Math.min(items.length, at(stop + pad) + across);
+      let html = "";
+      for (let i = first; i < end; i++) html += row(items[i], i);
+      el.style[horizontal ? "paddingLeft" : "paddingTop"] = offset(first) + "px";
+      if (html !== el.rowsHTML) {
+        el.innerHTML = html;
+        el.rowsHTML = html;
+      }
+    }
+    function layout() {
+      if (!el.isConnected || !box.clientWidth || !box.clientHeight) return;
+      const rect = el.getBoundingClientRect(), viewport = box.getBoundingClientRect();
+      origin = box[axis] + (horizontal ? rect.left - viewport.left : rect.top - viewport.top);
+      size = horizontal ? box.clientWidth : box.clientHeight;
+      // Toggling grouping can reuse the same list element with no heading
+      // in the rendered range. Measure a complete row before using offsets.
+      if (!el.firstChild || (headers.length && !el.heading)) {
+        el.innerHTML = row(items[0], 0);
+        el.rowsHTML = null;
+      }
+      const item = el.querySelector("[data-i], [data-gi], .xp-crow").getBoundingClientRect();
+      const gap = grid || horizontal ? parseFloat(getComputedStyle(el).columnGap) : 0;
+      across = grid ? Math.max(1, Math.floor((el.clientWidth + gap) / (item.width + gap))) : 1;
+      step = (horizontal ? item.width : item.height) + gap;
+      if (!step) return;
+      const heading = table && el.querySelector(".xp-grp");
+      if (heading) {
+        const style = getComputedStyle(heading);
+        el.heading = heading.getBoundingClientRect().height + parseFloat(style.marginTop) + parseFloat(style.marginBottom);
+      }
+      const extent = offset(Math.ceil(items.length / across) * across) - gap;
+      el.style[horizontal ? "width" : "height"] = extent + "px";
+      if (position == null) position = box[axis];
+      if (reveal) {
+        const bottom = origin + offset(selected + 1) - gap;
+        const top = grid ? origin + offset(selected) : bottom - step + gap;
+        const last = grid ? top + step - gap : bottom;
+        const inset = kind === "columns" ? 4 : 0;
+        if (top < position + inset) position = top - inset;
+        else if (last > position + size - inset) position = last - size + inset;
+        reveal = false;
+      }
+      if (box[axis] !== position) box[axis] = position;
+      position = null;
+      paint(true);
+    }
+    box.onscroll = () => paint(false);
+    box.folderLayout = layout;
+    return { key, selected, box, layout, get position() { return box[axis]; } };
+  }
+  function columnsHtml(w, V, list, windows) {
     var chain = colChain(w), lastI = chain.length - 1;
     var cols = chain.map(function (arg, ci) {
-      var last = ci === lastI, fake = { arg: arg }, items0 = last ? list : itemsOf(where(arg), fake, function () { redrawAll(); });
-      if (items0 && !last) items0 = sortItems(items0);
-      var next = chain[ci + 1], rowsH = (items0 || []).map(function (it, i) {
-        var g = goOfItem(it), on = last ? i === V.sel : !!next && (g === next || (it.path && argOf(it.path) === next)), dir = !leafInCols(it);
+      var last = ci === lastI, items0 = (last ? list : columnItems(arg)) || null;
+      var next = chain[ci + 1], selected = last ? V.sel : (items0 || []).findIndex(it => goOfItem(it) === next || (it.path && argOf(it.path) === next));
+      var rowsH = folderRows(windows, "columns", items0 || [], selected, function (it, i) {
+        var g = goOfItem(it), on = i === selected, dir = !leafInCols(it);
         var was = last && V.sel < 0 && V.trail && V.trail.at === (V.arg || "") && V.trail.name === it.name; // ← 退出来之前在这一栏选着的：淡的底色（再 → 回到它）
         return '<div' + dragAttr(it) + (last ? ' data-i="' + i + '"' : "") + ' class="xp-crow' + (on ? (last || ci === lastI - 1 && V.sel < 0 ? " on" : " trail") : was ? " trail" : "") + (it.dot ? " dot" : "") + '"' + (it.path ? ' data-cpath="' + esc(it.path) + '"' : "") +
           ' data-cin="' + esc(arg) + '" data-cname="' + esc(it.name) + '"' + (dir ? ' data-cgo="' + esc(it.dflt || g) + '"' : "") + ">" + iconOf(it) + '<span class="xp-cn">' + nmH(it) + "</span>" + (dir ? '<span class="xp-carr">›</span>' : "") + "</div>";
-      }).join("");
+      });
       var err = last && w.fs && cache[w.path] && cache[w.path].err;
       var empty = !items0 ? "…" : err ? tr("无法读取这个文件夹", "Can't read this folder") : !items0.length ? (last && V.q ? tr("未找到结果", "No Results") : "") : "";
       return '<div class="xp-col" data-col="' + esc(arg) + '"><div class="xp-colb">' + (rowsH || '<div class="xp-cempty">' + esc(empty) + "</div>") + "</div></div>";
@@ -1237,12 +1440,12 @@
     return '<div class="xp-cols">' + cols.join("") + '<div class="xp-col xp-colfill"></div></div>'; // 右边空出来的：空白（同访达），不画顶上那行，不像多了一栏
   }
   // 画廊：上面一大块是选中那个的样子（没有选就第一个），下面一排小图，←→ 换
-  function galleryHtml(list, V) {
+  function galleryHtml(list, V, windows) {
     var cur = V.sel >= 0 ? list[V.sel] : list[0], bm = cur && (cur.kind === "agent" || cur.kind === "session") ? miniOf(cur, 8) : "";
     var big = bm ? '<div class="xp-gal-big xp-agbig">' + miniBox(bm, "big") + "</div>" : cur && (cur.kind === "file" && cur.path) ? '<div class="xp-gal-big xp-pvcard" data-path="' + esc(cur.path) + '"' + (cur.cloud ? ' data-cloud="1"' : "") + "></div>" : '<div class="xp-gal-big"><div class="xp-pvtop">' + (cur ? iconOf(cur, "huge") : "") + "</div></div>";
-    return '<div class="xp-gal">' + big + '<div class="xp-gal-name">' + esc(cur ? cur.label || cur.name : "") + '</div><div class="xp-gal-strip">' + list.map(function (it, i) {
+    return '<div class="xp-gal">' + big + '<div class="xp-gal-name">' + esc(cur ? cur.label || cur.name : "") + '</div><div class="xp-gal-strip">' + folderRows(windows, "gallery", list, Math.max(0, V.sel), function (it, i) {
       return '<div class="xp-gal-it' + ((V.sel >= 0 ? i === V.sel : i === 0) ? " on" : "") + '" data-gi="' + i + '" title="' + esc(it.label || it.name) + '">' + thumbIcon(it, true) + "</div>";
-    }).join("") + "</div></div>";
+    }) + "</div></div>";
   }
   // ---- 访达的右键菜单：系统的菜单能画 App 的真图标（file）、颜色圆点（dot）、一排标签（dots）——studio.js 的 menu() 只转它认得的几样，这里自己交给原生；
   //      没有原生的菜单时（网页里、设置里关了）照样用网页画的：一排标签变成一组带颜色圆点的项，App 的图标用缩略图 ----
@@ -1297,6 +1500,13 @@
   // 这一处的规范地址（卷/文件夹…/名字.agent/…）：老的 <id>/… 进来也显示成这个
   var canonArg = function (w) { return w.conn ? connArg(w.conn, w.cdir) : w.a ? [agentArg(w.a)].concat(w.kind ? [w.kind] : []).concat(w.sub).join("/") : [volKey(w.vol)].concat(String(w.path || "").split("/").filter(Boolean)).join("/"); };
   S.pages.explorer = {
+    tabActions: function (host, P, arg, V) {
+      if (!LOC() || !where(arg).fs) return [];
+      return [{ icon: S.icons.reveal, title: systemFolderLabel(), run: function () {
+        var current = where(V.arg);
+        if (current.fs) return openSystemFolder(current.path);
+      } }];
+    },
     title: function (arg) { var w = where(arg); return w.root ? tr("访达", "Finder") : titleOf(w); }, // 一个「访达」：左下角在「文件」「Agent」两边之间切换
     // 两个 App 共用这一页：File Finder（finder.local.paimon/…：整台 Mac 的文件）、Agent Finder（agents.local.paimon/<卷>/<文件夹>/<名字>.agent/…）
     address: function (arg) { var w = where(arg); return w.fs ? "finder.local.paimon" + (!arg ? "" : arg === "/" ? "/" : "/" + arg) : "agents.local.paimon" + (w.root ? "" : "/" + canonArg(w)); },
@@ -1311,41 +1521,61 @@
       var deep = q && w.agents && !w.a ? deepFind(w, q, function () { V.redraw(); }) : null; // Agent Finder：在这个位置里往下找（同访达的搜索）；包里、文件照旧只筛这一层
       if (deep) list = deep;
       else if (list && q) list = list.filter(function (x) { return (x.label || x.name).toLowerCase().indexOf(q) >= 0 || x.name.toLowerCase().indexOf(q) >= 0; });
-      if (list && !(w.root && !deep)) list = sortItems(list); // 「最近」：照最近动过的先后（不按名字重排、不分组）
-      if (list && !(w.root && !deep) && XV.view !== "columns" && (w.agents ? XV.agroup !== "none" : XV.group !== "none")) { var gl = list.map(function (x, i) { return { x: x, g: groupOf(x), i: i }; }); var gord = function (g) { return w.agents && g === tr("文件夹", "Folders") ? -1 : GROUP_ORDER(g); }; gl.sort(function (a, b) { return gord(a.g) - gord(b.g) || String(a.g).localeCompare(String(b.g)) || a.i - b.i; }); list = gl.map(function (y) { y.x._grp = y.g; return y.x; }); } else if (list) list.forEach(function (x) { x._grp = ""; });
+      if (list && !w.fs && !(w.root && !deep)) {
+        list = sortItems(list);
+        if (XV.view !== "columns" && (w.agents ? XV.agroup !== "none" : XV.group !== "none")) {
+          list = groupedItems(list, w.agents);
+        } else list.forEach(x => { x._grp = ""; });
+      }
       V.items = list || [];
       if (V.pendingSel && list) { var ps = V.pendingSel; V.pendingSel = ""; V.sel = list.findIndex(function (x) { return x.name === ps; }); }
       if (V.sel >= V.items.length) V.sel = V.items.length - 1;
       var sel = V.sel >= 0 ? V.items[V.sel] : null, view = XV.view;
-      var tool = '<div class="xp-tool"><button class="xp-tb" data-act="back" title="返回 (⌘[)"' + (V.back.length ? "" : " disabled") + '>‹</button><button class="xp-tb" data-act="fwd" title="前进 (⌘])"' + (V.fwd.length ? "" : " disabled") + ">›</button>" +
-        '<div class="xp-title">' + esc(w.root ? tr("最近", "Recents") : titleOf(w)) + "</div><span class=\"xp-grow\"></span>" +
-        (false ? '<div class="xp-seg">' + [["all", "全部"], ["running", "运行中"], ["archived", "已归档"]].map(function (x) { return '<button data-filter="' + x[0] + '"' + ((V.filter || "all") === x[0] ? ' class="on"' : "") + ">" + x[1] + "</button>"; }).join("") + "</div>" : "") +
+      var activeView = VIEWS.find(function (x) { return view === x[0]; }) || VIEWS[0];
+      var tool = '<div class="xp-tool"><div class="xp-nav">' +
+        finderButton("back", tr("返回", "Back") + " (⌘[)", S.icons.back, !V.back.length) +
+        finderButton("fwd", tr("前进", "Forward") + " (⌘])", S.icons.forward, !V.fwd.length) +
+        '<div class="xp-title">' + esc(w.root ? tr("最近", "Recents") : titleOf(w)) + "</div>" +
+        '</div><div class="xp-controls">' +
         '<div class="xp-seg st-seg" data-seg-key="xp-view">' + VIEWS.map(function (x) { return '<button data-view="' + x[0] + '" title="' + esc(tr(x[1], x[2])) + " (⌘" + x[4] + ')"' + (view === x[0] ? ' class="on"' : "") + ">" + x[3] + "</button>"; }).join("") + "</div>" +
-        '<button class="xp-tb' + (XV.pane ? " on" : "") + '" data-act="pane" title="' + esc(tr("预览", "Preview")) + '">' + S.icons.preview + '</button>' +
-        '<input class="xp-q" type="search" placeholder="搜索" spellcheck="false" autocomplete="off" value="' + esc(V.q || "") + '"></div>';
+        finderButton("views", tr("显示方式", "View"), activeView[3]) +
+        finderButton("pane", tr("预览", "Preview"), S.icons.preview) +
+        (w.fs && root.classList.contains("st-macos") ? finderButton("finder", systemFolderLabel(), S.icons.reveal) : "") +
+        '<input class="xp-q" type="search" placeholder="' + tr("搜索", "Search") + '" spellcheck="false" autocomplete="off"></div></div>';
       var body;
-      if (view === "columns") body = columnsHtml(w, V, list); // 分栏：空的、正在读的、出错的都在最后一栏里说，不换看法（Agent Finder 也有）
+      const windows = w.fs ? [] : null;
+      if (view === "columns") body = columnsHtml(w, V, list, windows); // 分栏：空的、正在读的、出错的都在最后一栏里说，不换看法（Agent Finder 也有）
       else if (!list) body = '<div class="xp-pempty">…</div>';
       else if (err) body = '<div class="xp-pempty">' + esc(tr("无法读取这个文件夹", "Can't read this folder")) + "</div>";
       else if (!list.length) body = '<div class="xp-pempty">' + (q ? "未找到结果" : w.conn ? "暂无会话" : w.root ? tr("最近没有会话", "No recent sessions") : w.agents && !w.path ? "暂无 Agent" : "") + "</div>";
-      else if (view === "gallery") body = galleryHtml(list, V);
-      else if (view === "grid") body = '<div class="xp-grid">' + list.map(function (it, i) { return '<div class="xp-it' + (i === V.sel ? " on" : "") + (it.dot ? " dot" : "") + '" data-i="' + i + '"' + dragAttr(it) + ">" + thumbIcon(it, "grid") + '<span class="xp-name">' + nmH(it) + "</span></div>"; }).join("") + "</div>";
+      else if (view === "gallery") body = galleryHtml(list, V, windows);
+      else if (view === "grid") body = folderRows(windows, "grid", list, V.sel, function (it, i) { return '<div class="xp-it' + (i === V.sel ? " on" : "") + (it.dot ? " dot" : "") + '" data-i="' + i + '"' + dragAttr(it) + ">" + thumbIcon(it, "grid") + '<span class="xp-name">' + nmH(it) + "</span></div>"; });
       else body = '<div class="xp-table" style="' + colStyle() + '"><div class="xp-th">' + (w.agents ? [["name", tr("名称", "Name")], ["time", tr("上次活跃", "Last Active")], ["status", tr("状态", "Status")], ["kind", w.root ? tr("种类", "Kind") : w.conn && !w.cdir ? tr("位置", "Where") : tr("模型", "Model")]] : [["name", tr("名称", "Name")], ["time", tr("修改日期", "Date Modified")], ["size", tr("大小", "Size")], ["kind", tr("种类", "Kind")]]).map(function (h, ci) {
           var st = w.root && !deep ? { k: "time", d: -1 } : XV.sort || { k: "name", d: 1 }, on = st.k === h[0]; // 「最近」：照上次活跃（新的在前）
           return '<span class="xp-thc' + (on ? " on" : "") + '" data-sort="' + h[0] + '">' + esc(h[1]) + (on && h[1] ? '<i class="xp-sarr">' + (st.d > 0 ? "▲" : "▼") + "</i>" : "") + (ci < 3 ? '<i class="xp-colgrip" data-col="' + ci + '"></i>' : "") + "</span>";
-        }).join("") + "</div>" + list.map(function (it, i) {
+        }).join("") + "</div>" + folderRows(windows, "list", list, V.sel, function (it, i) {
         var gh = it._grp && (i === 0 || list[i - 1]._grp !== it._grp) ? '<div class="xp-grp">' + esc(it._grp) + "</div>" : "";
         return gh + '<div class="xp-tr' + (i % 2 ? " alt" : "") + (i === V.sel ? " on" : "") + (it.dot ? " dot" : "") + '" data-i="' + i + '"' + dragAttr(it) + '><span class="xp-tn">' + iconOf(it) + nmH(it) + "</span><span>" + esc(when(it.time)) + '</span><span class="xp-tsz">' + esc(it.kind === "agent" || it.kind === "csess" ? it.status : it.kind === "file" ? kb(it.size) : it.note || "--") + "</span><span>" + esc(it.kind === "agent" || it.kind === "csess" || it.cf ? it.sub : kindName(it)) + "</span></div>";
-      }).join("") + '<div class="xp-fill">' + Array.apply(null, Array(24)).map(function (_, k) { return '<div class="xp-tr xp-blank' + ((list.length + k) % 2 ? " alt" : "") + '"></div>'; }).join("") + "</div></div>";
+      }) + '<div class="xp-fill">' + Array.apply(null, Array(24)).map(function (_, k) { return '<div class="xp-tr xp-blank' + ((list.length + k) % 2 ? " alt" : "") + '"></div>'; }).join("") + "</div></div>";
       var msg = V.msg && Date.now() - V.msgAt < 6000 ? V.msg : ""; // 刚才出的错（改名重了、移不到废纸篓……）：在这里说几秒
-      var status = '<div class="xp-status"><div class="xp-pathbar">' + pathBar(w) + '</div><span class="xp-count' + (msg ? " err" : "") + '">' + (msg ? esc(msg) : list ? esc(items(list.length)) + (V.sel >= 0 && sel ? " · " + esc(tr("已选择 1 项", "1 selected")) : "") : "") + "</span></div>";
+      const countText = msg || (list ? items(list.length) + (sel ? " · " + tr("已选择 1 项", "1 selected") : "") : "");
+      var status = '<div class="xp-status"><div class="xp-pathbar">' + pathBar(w) + '</div><span class="xp-count"></span></div>';
       var xpw = (XV.sidew ? "--xp-sidew:" + XV.sidew + "px;" : "") + (XV.panew ? "--xp-panew:" + XV.panew + "px;" : ""), sashT = esc(tr("拖动调整宽度，双击恢复默认", "Drag to resize, double-click to reset"));
-      var h = '<div class="xp' + (XV.pane ? " pane" : "") + '"' + (xpw ? ' style="' + xpw + '"' : "") + ">" + sideHtml(w) + '<div class="xp-sash side" data-sash="side" title="' + sashT + '"></div><div class="xp-right">' + tool + '<div class="xp-mid"><div class="xp-main" tabindex="0">' + body + "</div>" + (XV.pane ? '<div class="xp-sash pane" data-sash="pane" title="' + sashT + '"></div><div class="xp-pane">' + (sel ? (view === "columns" && !leafInCols(sel) ? "" : paneHtml(sel, w)) : V.self ? paneHtml(null, w) : "") + "</div>" : "") + "</div>" + status + "</div></div>";
-      if (host.finderMarkup !== h) {
+      var h = '<div class="xp' + (XV.pane ? " pane" : "") + '"' + (xpw ? ' style="' + xpw + '"' : "") + ">" + sideHtml(w) + '<div class="xp-sash side" data-sash="side" title="' + sashT + '"></div><div class="xp-right">' + tool + '<div class="xp-mid"><div class="xp-main" tabindex="0">' + body + "</div>" + (XV.pane ? '<div class="xp-sash pane" data-sash="pane" title="' + sashT + '"></div><div class="xp-pane"></div>' : "") + "</div>" + status + "</div></div>";
+      const paneBody = !XV.pane ? "" : sel ? (view === "columns" && !leafInCols(sel) ? "" : paneHtml(sel, w)) : V.self ? paneHtml(null, w) : "";
+      const selection = String(V.arg) + "|" + V.sel;
+      const paneChanged = XV.pane && host.paneBody !== paneBody;
+      const columnSelection = view === "columns" && V.sel >= 0;
+      const previous = new Map();
+      for (const win of host.folderWindows || []) previous.set(win.key, { selected: win.selected, position: win.position });
+      const replaced = host.finderMarkup !== h;
+      const paneScroll = (replaced || paneChanged) && host.dataset.psel === selection ? host.querySelector(".xp-pane")?.scrollTop || 0 : 0;
+      if (replaced) {
         var had = host.querySelector(".xp-q"), main0 = host.querySelector(".xp-main"), top = main0 ? main0.scrollTop : 0, mFocus = main0 && document.activeElement === main0;
-        var side0 = host.querySelector(".xs-scroll"), stop = side0 ? side0.scrollTop : 0, pane0 = host.querySelector(".xp-pane"), ptop = pane0 && host.dataset.psel === String(V.arg) + "|" + V.sel ? pane0.scrollTop : 0;
+        var side0 = host.querySelector(".xs-scroll"), stop = side0 ? side0.scrollTop : 0;
         var colTop = {}; host.querySelectorAll(".xp-col[data-col] > .xp-colb").forEach(function (b) { colTop[b.parentNode.dataset.col] = b.scrollTop; }); // 分栏：每一栏自己滚到哪
         if (host.pathObserver) host.pathObserver.disconnect();
+        host.folderObserver?.disconnect();
         host.finderMarkup = h;
         if (!had) host.innerHTML = h;
         else {
@@ -1363,31 +1593,67 @@
             parent.style.cssText = newParent.style.cssText;
             field = parent; fresh = newParent;
           }
-          if (had.value !== (V.q || "") && !V.searchComposing) had.value = V.q || "";
         }
+      }
+      const search = host.querySelector(".xp-q"), count = host.querySelector(".xp-count");
+      if (search.value !== (V.q || "") && !V.searchComposing) search.value = V.q || "";
+      if (count.textContent !== countText) count.textContent = countText;
+      count.classList.toggle("err", !!msg);
+      const pane = host.querySelector(".xp-pane");
+      if (pane && (replaced || paneChanged)) {
+        pane.innerHTML = paneBody;
+        pane.scrollTop = paneScroll;
+      }
+      host.dataset.psel = selection;
+      host.paneBody = paneBody;
+      if (replaced) {
         const bar = host.querySelector(".xp-pathbar");
         fitPathBar(bar);
         host.pathObserver = new ResizeObserver(() => fitPathBar(bar));
         host.pathObserver.observe(bar);
-        host.dataset.psel = String(V.arg) + "|" + V.sel;
+      }
+      // The surrounding markup can stay identical while the selected item,
+      // sort order, thumbnail or directory contents change.
+      host.folderWindows = [];
+      if (windows?.length) {
+        if (!host.folderObserver) host.folderObserver = new ResizeObserver(entries => {
+          for (const entry of entries) entry.target.folderLayout?.();
+        });
+        for (const el of host.querySelectorAll("[data-xp-window]")) {
+          const win = bindFolderRows(el, windows[+el.dataset.xpWindow], V, previous);
+          host.folderWindows.push(win);
+          win.layout();
+          if (replaced) host.folderObserver.observe(win.box);
+        }
+      }
+      if (replaced) {
         host.querySelectorAll(".xp-col[data-col] > .xp-colb").forEach(function (b) {
+          if (b.folderLayout) return;
           if (colTop[b.parentNode.dataset.col]) b.scrollTop = colTop[b.parentNode.dataset.col];
           var r = b.querySelector(".xp-crow.on, .xp-crow.trail");
           if (!r) return;
           var br = b.getBoundingClientRect(), rr = r.getBoundingClientRect();
           if (rr.top < br.top + 4) b.scrollTop -= br.top + 4 - rr.top; else if (rr.bottom > br.bottom - 4) b.scrollTop += rr.bottom - br.bottom + 4; // 亮着的那一行总在看得见的地方
         });
-        var main = host.querySelector(".xp-main"), side1 = host.querySelector(".xs-scroll"), pane1 = host.querySelector(".xp-pane");
-        main.scrollTop = top; if (side1) side1.scrollTop = stop; if (pane1) pane1.scrollTop = ptop;
+        var main = host.querySelector(".xp-main"), side1 = host.querySelector(".xs-scroll");
+        if (!main.folderLayout) main.scrollTop = top;
+        if (side1) side1.scrollTop = stop;
         if (mFocus) main.focus({ preventScroll: true });
-        host.querySelectorAll(".xp-pvcard[data-path]").forEach(function (pv) {
+      }
+      if (replaced || paneChanged) {
+        (replaced ? host : pane).querySelectorAll(".xp-pvcard[data-path]").forEach(function (pv) {
           fileView(pv.dataset.path, 800, function (x) { // 预览能滚：多读一些（读的上限 256 KB）
             if (!pv.isConnected) return;
             if (x) { pv.innerHTML = x; pv.classList.toggle("img", /^<img/.test(x)); }
             else { var it0 = V.items[V.sel] || V.items[0]; pv.outerHTML = '<div class="xp-pvtop">' + (it0 ? iconOf(it0, "huge") : "") + "</div>"; }
           }, pv.dataset.cloud === "1");
         });
-        fitCols(host); fitMinis(host); toolH(host);
+        fitMinis(host);
+      }
+      if (replaced || host.columnSelection !== columnSelection) fitCols(host);
+      host.columnSelection = columnSelection;
+      if (replaced) {
+        toolH(host);
         requestAnimationFrame(function () { fitCols(host); }); // 排好版以后再对一次（刚换成分栏、预览栏刚开关时宽度还没定）
       }
       if (ql && !ql.it.reference && sel && (!ql.V || ql.V === V)) quickLook(sel, V); // 快速查看开着：跟着这一页选中的换（别的访达窗口不动它）
@@ -1419,7 +1685,7 @@
       };
       var colKey = function (k) {
         var ch = colChain(where(V.arg)), cur = ch[ch.length - 1], par = ch.length > 1 ? ch[ch.length - 2] : null, its = V.items, d = k === "ArrowDown" ? 1 : k === "ArrowUp" ? -1 : 0;
-        var colOf = function (a0) { return sortItems(itemsOf(where(a0), { arg: a0 }, function () { redrawAll(); }) || []); }; // 前一栏：同 columnsHtml 画的那一份、同样的顺序
+        var colOf = function (a0) { return columnItems(a0) || []; }; // 前一栏：同 columnsHtml 画的那一份、同样的顺序
         var isCur = function (x) { return goOfItem(x) === cur || (x.path && argOf(x.path) === cur); };
         if (d) {
           if (V.sel >= 0) return colPick(cur, its[V.sel + d], cur);
@@ -1457,7 +1723,11 @@
         if (it.conn === "cc") { if (sd && sd.openCC) sd.openCC(x1.id, null, x1); return; }
         if (x1.cwd && S.newTerm) S.newTerm(P.win, null, x1.cwd, it.conn === "pi" ? "pi --session " + shq(x1.path || x1.id) : "codex resume " + x1.id); // pi：按记录文件接着（另设了会话目录的也找得到）
       };
-      var launch = function (path, reveal) { if (LOC() && LOC().exec) LOC().exec({ cmd: "/usr/bin/open " + (reveal ? "-R " : "") + shq(path), access: "user" }).catch(function () {}); };
+      var launch = function (path, reveal) {
+        if (reveal && S.revealFile) return S.revealFile(path);
+        if (!reveal && can("fs.openWith")) return nadosNative.call("fs.openWith", { path: path, app: "" }).catch(function () { if (LOC() && LOC().exec) LOC().exec({ cmd: "/usr/bin/open " + shq(path), access: "user" }).catch(function () {}); });
+        if (LOC() && LOC().exec) LOC().exec({ cmd: "/usr/bin/open " + (reveal ? "-R " : "") + shq(path), access: "user" }).catch(function () {});
+      };
       var copy = function (s) { if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(s).catch(function () { if (window.nadosNative) nadosNative.call("clipboard.write", { text: s }).catch(function () {}); }); else if (window.nadosNative) nadosNative.call("clipboard.write", { text: s }).catch(function () {}); };
       var open = function (it, tab) {
         if (!it) return;
@@ -1607,7 +1877,7 @@
           if (CN1 && CN1.canNew && CN1.canNew(CONN[it.conn].key)) L0.push(mi(tr("在这里新建会话", "New Session Here"), "", function () { CN1.newSession(CONN[it.conn].key, it.cdir); }, "agent", "plus.circle"));
           L0.push({ sep: true });
           L0.push(mi(tr("显示简介", "Get Info"), "⌘I", function () { getInfo(it); }, "image", "info.circle"));
-          if (LOC()) L0.push(mi(tr("在访达中打开", "Open in Finder"), "", function () { launch(it.cdir); }, "open", "folder"));
+          if (LOC()) L0.push(mi(systemFolderLabel(), "", function () { openSystemFolder(it.cdir); }, "open", "folder"));
           L0.push(mi(tr("拷贝路径", "Copy Path"), "", function () { copy(it.cdir); }, "rename", "link"));
           return L0;
         }
@@ -1651,6 +1921,15 @@
           L0.push({ label: tr("打开方式", "Open With"), icon: MI.window, sym: "macwindow", items: sub });
         }
         if (it.kind === "app") L0.push(mi(tr("显示包内容", "Show Package Contents"), "", function () { goTo(argOf(it.path)); }, "collapse", "shippingbox"));
+        L0.push(mi(
+          dirLike
+            ? systemFolderLabel()
+            : tr(windowsFiles() ? "在文件资源管理器中显示" : "在系统访达中显示", windowsFiles() ? "Show in File Explorer" : "Show in System Finder"),
+          "",
+          function () { return dirLike ? openSystemFolder(it.path) : launch(it.path, true); },
+          "open",
+          "folder"
+        ));
         L0.push({ sep: true });
         if (can("fs.trash")) L0.push(Object.assign(mi(tr("移到废纸篓", "Move to Trash"), "⌘⌫", function () { trashIt(it); }, "close", "trash"), { disabled: lock }));
         L0.push({ sep: true });
@@ -1671,10 +1950,9 @@
         }
         L0.push({ sep: true });
         if (dirLike) { // 文件夹：快速操作 + 服务（同访达：「新建位于文件夹位置的终端窗口」在「服务」里）
-          L0.push({ label: tr("快速操作", "Quick Actions"), sym: "bolt", items: [mi(tr("在访达中显示", "Show in Finder"), "", function () { launch(it.path, true); }, "open", "folder")] });
+          L0.push({ label: tr("快速操作", "Quick Actions"), sym: "bolt", items: [mi(tr(windowsFiles() ? "在文件资源管理器中显示" : "在系统访达中显示", windowsFiles() ? "Show in File Explorer" : "Show in System Finder"), "", function () { launch(it.path, true); }, "open", "folder")] });
           L0.push({ label: tr("服务", "Services"), sym: "gearshape.2", items: termItems(it.path) });
         } else L0.push({ label: tr("快速操作", "Quick Actions"), sym: "bolt", items: [
-          mi(tr("在访达中显示", "Show in Finder"), "", function () { launch(it.path, true); }, "open", "folder"),
           mi(tr("在所在文件夹打开终端", "Open Terminal at Enclosing Folder"), "", function () { openTerm(parentOf(it.path)); }, "tab", "terminal"),
         ] });
         return L0;
@@ -1768,7 +2046,7 @@
           { label: tr("使用群组", "Use Groups"), checked: XV.agroup !== "none", run: function () { setAG(XV.agroup === "none" ? "status" : "none"); } },
           { label: tr("分组方式", "Group By"), items: [["status", "状态", "Status"], ["model", "模型", "Model"], ["time", "上次活跃", "Last Active"], ["none", "无", "None"]].map(function (x) { return { label: tr(x[1], x[2]), radio: true, checked: XV.agroup === x[0], run: function () { setAG(x[0]); } }; }) },
           { label: tr("排序方式", "Sort By"), items: [["name", "名称", "Name"], ["status", "状态", "Status"], ["time", "上次活跃", "Last Active"], ["kind", "模型", "Model"]].map(function (x) { return { label: tr(x[1], x[2]), radio: true, checked: (XV.sort || {}).k === x[0], run: function () { XV.sort = { k: x[0], d: (XV.sort || {}).d || 1 }; localStorage.setItem("st-xp-sort", JSON.stringify(XV.sort)); redrawAll(); } }; }) },
-          { label: tr("显示方式", "View"), icon: MI.layout, sym: "square.grid.2x2", items: VIEWS.filter(function (x) { return x[0] !== "columns"; }).map(function (x) { return { label: tr(x[1], x[2]), radio: true, checked: XV.view === x[0], run: function () { XV.view = x[0]; localStorage.setItem("st-xp-view", XV.view); redrawAll(); } }; }) },
+          { label: tr("显示方式", "View"), icon: MI.layout, sym: "square.grid.2x2", items: viewMenu() },
         ].filter(Boolean);
         var L0 = w2.fs ? [
           mi(tr("新建文件夹", "New Folder"), "⇧⌘N", newFolder, "tab", "folder.badge.plus"),
@@ -1781,7 +2059,7 @@
           { label: tr("分组方式", "Group By"), items: [["kind", "种类", "Kind"], ["time", "修改日期", "Date Modified"], ["size", "大小", "Size"], ["none", "无", "None"]].map(function (x) { return { label: tr(x[1], x[2]), radio: true, checked: XV.group === x[0], run: function () { setGroup(x[0]); } }; }) },
         ]) : [];
         L0 = L0.concat([
-          { label: tr("显示方式", "View"), icon: MI.layout, sym: "square.grid.2x2", items: VIEWS.map(function (x) { return [x[0], tr(x[1], x[2])]; }).map(function (x) { return { label: x[1], radio: true, checked: XV.view === x[0], run: function () { XV.view = x[0]; localStorage.setItem("st-xp-view", x[0]); redrawAll(); } }; }) },
+          { label: tr("显示方式", "View"), icon: MI.layout, sym: "square.grid.2x2", items: viewMenu() },
           { label: tr("排序方式", "Sort By"), icon: MI.collapse, sym: "arrow.up.arrow.down", items: [["name", "名称", "Name"], ["kind", "种类", "Kind"], ["time", "修改日期", "Date Modified"], ["size", "大小", "Size"]].map(function (x) { return { label: tr(x[1], x[2]), radio: true, checked: (XV.sort || {}).k === x[0], run: function () { XV.sort = { k: x[0], d: (XV.sort || {}).d || 1 }; localStorage.setItem("st-xp-sort", JSON.stringify(XV.sort)); redrawAll(); } }; }).concat([{ sep: true },
             { label: tr("升序", "Ascending"), radio: true, checked: ((XV.sort || {}).d || 1) > 0, run: function () { XV.sort = { k: (XV.sort || {}).k || "name", d: 1 }; localStorage.setItem("st-xp-sort", JSON.stringify(XV.sort)); redrawAll(); } },
             { label: tr("降序", "Descending"), radio: true, checked: ((XV.sort || {}).d || 1) < 0, run: function () { XV.sort = { k: (XV.sort || {}).k || "name", d: -1 }; localStorage.setItem("st-xp-sort", JSON.stringify(XV.sort)); redrawAll(); } }]) },
@@ -1789,7 +2067,7 @@
           { label: tr("显示隐藏文件", "Show Hidden Files"), keys: "⇧⌘.", icon: MI.hidden, sym: "square.dashed", checked: XV.hidden, run: function () { toggleHidden(); } },
           { label: tr("显示预览", "Show Preview"), icon: MI.sideR, sym: "sidebar.right", checked: XV.pane, run: function () { XV.pane = !XV.pane; localStorage.setItem("st-xp-pane", XV.pane ? "1" : "0"); redrawAll(); } },
         ]);
-        if (w2.fs) { L0.push({ sep: true }); L0.push({ label: tr("服务", "Services"), sym: "gearshape.2", items: termItems(w2.path) }); L0.push(mi(tr("在访达中打开", "Open in Finder"), "", function () { launch(w2.path); }, "open", "folder")); L0.push(mi(tr("拷贝路径", "Copy Path"), "", function () { copy(w2.path); }, "rename", "link")); }
+        if (w2.fs) { L0.push({ sep: true }); L0.push({ label: tr("服务", "Services"), sym: "gearshape.2", items: termItems(w2.path) }); L0.push(mi(systemFolderLabel(), "", function () { openSystemFolder(w2.path); }, "open", "folder")); L0.push(mi(tr("拷贝路径", "Copy Path"), "", function () { copy(w2.path); }, "rename", "link")); }
         return L0;
       };
       var toggleHidden = function () { XV.hidden = !XV.hidden; localStorage.setItem("st-xp-hidden", XV.hidden ? "1" : "0"); redrawAll(); };
@@ -1886,7 +2164,7 @@
           if (cc.dataset.cgo) return goTo(cc.dataset.cgo);
           var dirA = cc.dataset.cin, here = V.arg || (where("").fs ? "~" : "agents");
           if (dirA !== here && !(dirA === "~" && !V.arg) && !(dirA === "agents" && !V.arg)) { V.pendingSel = cc.dataset.cname; return goTo(dirA); }
-          V.sel = V.items.findIndex(function (x) { return x.name === cc.dataset.cname; }); V.redraw(); host.querySelector(".xp-main").focus({ preventScroll: true }); return;
+          V.sel = cc.hasAttribute("data-i") ? +cc.dataset.i : V.items.findIndex(function (x) { return x.name === cc.dataset.cname; }); V.redraw(); host.querySelector(".xp-main").focus({ preventScroll: true }); return;
         }
         var gi = e.target.closest("[data-gi]");
         if (gi) { V.sel = +gi.dataset.gi; return V.redraw(); }
@@ -1899,12 +2177,22 @@
         if (sd) return goTo(sd.dataset.side);
         if (cr) return goTo(cr.dataset.go);
         if (fb) { V.filter = fb.dataset.filter; V.sel = -1; return V.redraw(); }
-        if (vb) { XV.view = vb.dataset.view; localStorage.setItem("st-xp-view", XV.view); return redrawAll(); }
+        if (vb) return setView(vb.dataset.view);
         if (act) {
           var k = act.dataset.act, cur = V.items[V.sel];
           if (k === "back" && V.back.length) { V.fwd.push(V.arg || ""); V.sel = -1; return V.go(V.back.pop()); }
           if (k === "fwd" && V.fwd.length) { V.back.push(V.arg || ""); V.sel = -1; return V.go(V.fwd.pop()); }
-          if (k === "pane") { XV.pane = !XV.pane; localStorage.setItem("st-xp-pane", XV.pane ? "1" : "0"); return redrawAll(); }
+          if (k === "finder") return openSystemFolder(where(V.arg).path);
+          if (k === "views" && S.menu) {
+            var anchor = act.getBoundingClientRect();
+            return S.menu(viewMenu(), { x: anchor.left, y: anchor.bottom + 4 });
+          }
+          if (k === "pane") {
+            XV.pane = !XV.pane;
+            if (XV.pane && !cur) V.self = true;
+            localStorage.setItem("st-xp-pane", XV.pane ? "1" : "0");
+            return redrawAll();
+          }
           if (k === "more") { XV.more = !XV.more; localStorage.setItem("st-xp-more", XV.more ? "1" : "0"); return redrawAll(); }
           var w3 = where(V.arg), subj = cur || (w3.a && !w3.kind ? { kind: "agent", id: w3.a.id, a: w3.a, name: w3.a.name } : null);
           if (k === "open") return open(subj);
@@ -1946,8 +2234,9 @@
         if (e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && (k === "d" || k === "D") && selIt && selIt.path) { e.preventDefault(); e.stopPropagation(); return duplicate(selIt); }
         if (e.metaKey && e.ctrlKey && (k === "a" || k === "A") && selIt && selIt.path) { e.preventDefault(); e.stopPropagation(); return makeAlias(selIt); }
         if (e.metaKey && !e.shiftKey && (k === "z" || k === "Z") && XV.undo) { e.preventDefault(); e.stopPropagation(); return undo(); }
-        if (XV.view === "grid") { var g = host.querySelector(".xp-grid"), f = g && g.firstElementChild; if (f) cols = Math.max(1, Math.round(g.clientWidth / (f.offsetWidth + 6)) || 1); }
-        var move = function (d) { e.preventDefault(); if (!n) return; V.sel = V.sel < 0 ? (d > 0 ? 0 : n - 1) : Math.max(0, Math.min(n - 1, V.sel + d)); V.redraw(); var on = host.querySelector(".xp-main .on"); if (on) on.scrollIntoView({ block: "nearest" }); };
+        if (XV.view === "grid") { var g = host.querySelector(".xp-grid"), f = g && g.firstElementChild; if (f) cols = Math.max(1, Math.floor((g.clientWidth + 6) / (f.offsetWidth + 6))); }
+        var revealSelection = function () { var on = host.querySelector(".xp-main [data-i].on, .xp-main [data-gi].on"); if (on) on.scrollIntoView({ block: "nearest", inline: "nearest" }); };
+        var move = function (d) { e.preventDefault(); if (!n) return; V.sel = V.sel < 0 ? (d > 0 ? 0 : n - 1) : Math.max(0, Math.min(n - 1, V.sel + d)); V.redraw(); revealSelection(); };
         if (k === " ") { e.preventDefault(); if (ql) quickLook(null); else if (V.items[V.sel]) quickLook(V.items[V.sel], V); return; }
         if (k === "Escape" && ql) { e.preventDefault(); quickLook(null); return; }
         if (k === "." && e.metaKey && e.shiftKey) { e.preventDefault(); e.stopPropagation(); return toggleHidden(); }
@@ -1957,7 +2246,7 @@
         if (e.metaKey && (k === "v" || k === "V" || k === "√")) { e.preventDefault(); return paste(e.altKey); }
         if (e.metaKey && e.shiftKey && (k === "n" || k === "N")) { e.preventDefault(); e.stopPropagation(); return newFolder(); }
         if (e.metaKey && (k === "i" || k === "I")) { e.preventDefault(); if (V.sel < 0) V.self = true; XV.pane = true; XV.more = true; localStorage.setItem("st-xp-pane", "1"); localStorage.setItem("st-xp-more", "1"); return redrawAll(); }
-        if (e.metaKey && /^[1-4]$/.test(k)) { e.preventDefault(); e.stopPropagation(); XV.view = VIEWS[+k - 1][0]; localStorage.setItem("st-xp-view", XV.view); return redrawAll(); }
+        if (e.metaKey && /^[1-4]$/.test(k)) { e.preventDefault(); e.stopPropagation(); return setView(VIEWS[+k - 1][0]); }
         if (XV.view === "columns" && !e.metaKey && !e.altKey && /^Arrow(Up|Down|Left|Right)$/.test(k)) { e.preventDefault(); return colKey(k); }
         if (XV.view === "gallery" && (k === "ArrowRight" || k === "ArrowLeft")) return move(k === "ArrowRight" ? 1 : -1);
         if (k === "ArrowRight") return move(XV.view === "grid" ? 1 : 0);
@@ -1973,17 +2262,26 @@
           clearTimeout(typedT); typed += k.toLowerCase(); typedT = setTimeout(function () { typed = ""; }, 900);
           var hit = V.items.findIndex(function (x) { return (x.label || x.name).toLowerCase().indexOf(typed) === 0 || x.name.toLowerCase().indexOf(typed) === 0; });
           if (hit >= 0 && XV.view === "columns") { e.preventDefault(); var ch3 = colChain(where(V.arg)); return colPick(ch3[ch3.length - 1], V.items[hit], ch3[ch3.length - 1]); }
-          if (hit >= 0) { e.preventDefault(); V.sel = hit; V.redraw(); var on2 = host.querySelector(".xp-main .on"); if (on2) on2.scrollIntoView({ block: "nearest" }); }
+          if (hit >= 0) { e.preventDefault(); V.sel = hit; V.redraw(); revealSelection(); }
         }
       });
     },
-    focus: function (host) { var m = host.querySelector(".xp-main"); if (m) m.focus({ preventScroll: true }); },
+    focus: function (host) {
+      // The terminal pane also requests focus on mouseup. Keep text fields
+      // editable after a click, just as when tabbing into them.
+      if (host.contains(document.activeElement) && document.activeElement.matches(".xp-q, .xp-ren")) return;
+      host.querySelector(".xp-main")?.focus({ preventScroll: true });
+    },
     detach: function (host, P, arg, V) { host.pathObserver?.disconnect(); if (ql && !ql.it.reference && (!ql.V || ql.V === V)) quickLook(null, null, true); },
   };
   window.TSU_REFERENCE_PREVIEW = function (ref) {
     if (ql) qlClose(true);
-    if (/^https?:\/\//i.test(ref)) return quickLook({kind:"web", reference:ref, name:new URL(ref).host}, null);
+    if (/^https?:\/\//i.test(ref)) {
+      window.TSU_BROWSER?.recordVisit?.({ url: ref, title: new URL(ref).host, kind: "web" });
+      return quickLook({kind:"web", reference:ref, name:new URL(ref).host}, null);
+    }
     const path = ref.replace(/(?::[1-9]\d*(?::[1-9]\d*)?|#L[1-9]\d*(?:-L?[1-9]\d*)?)$/, "").replace(/^~\//, () => LOC().info().home + "/");
+    window.TSU_BROWSER?.recordFile?.(path, path.split("/").pop());
     quickLook({kind:"file", path, name:path.split("/").pop(), reference:ref}, null);
   };
   // 快速查看那块上的按钮
@@ -2002,6 +2300,6 @@
   });
   document.addEventListener("keydown", function (e) { if (ql && (e.key === "Escape" || e.key === " ") && !e.target.closest(".st-pg-explorer")) { e.preventDefault(); quickLook(null); } }, true);
   // 英文（这一页新加的固定的字；带数字、日期的在上面直接按语言写）
-  if (window.TSU_I18N && TSU_I18N.add) TSU_I18N.add({ "打开工作目录": "Open Working Directory", "在新标签页中打开": "Open in New Tab", "用默认应用打开": "Open with Default App", "在访达中显示": "Show in Finder", "在访达中打开": "Open in Finder",
+  if (window.TSU_I18N && TSU_I18N.add) TSU_I18N.add({ "打开工作目录": "Open Working Directory", "在新标签页中打开": "Open in New Tab", "用默认应用打开": "Open with Default App", "在访达中显示": "Show in Finder", "在访达中打开": "Open in Finder", "在系统访达中打开": "Open in System Finder", "在系统访达中显示": "Show in System Finder", "在文件资源管理器中打开": "Open in File Explorer", "在文件资源管理器中显示": "Show in File Explorer",
     "拷贝路径": "Copy Path", "显示隐藏文件": "Show Hidden Files", "查看方式": "View", "图标": "Icons", "列表": "List", "预览": "Preview", "无法读取这个文件夹": "Can't read this folder", "个人收藏": "Favorites", "位置": "Locations", "所有 Agent": "All Agents" });
 })();

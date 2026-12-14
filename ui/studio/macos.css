@@ -4,13 +4,13 @@
 html.st-macos {
   --mac-bar: rgba(44, 44, 48, 0.94); --mac-bar-key: rgba(52, 52, 56, 0.96); --mac-line: rgba(255, 255, 255, 0.09); --mac-fg: #ececef; --mac-dim: #9a9aa0;
   --mac-side: rgba(40, 40, 44, 0.9); --mac-content: #1e1e20; --mac-card: rgba(255, 255, 255, 0.055); --mac-card-line: rgba(255, 255, 255, 0.07);
-  --mac-hover: rgba(255, 255, 255, 0.07); --mac-sel: rgba(255, 255, 255, 0.13); --mac-accent: #0a84ff; --mac-ctl: rgba(255, 255, 255, 0.1);
+  --mac-hover: rgba(255, 255, 255, 0.07); --mac-sel: rgba(255, 255, 255, 0.13); --mac-accent: #0a84ff; --st-accent: var(--mac-accent); --mac-ctl: rgba(255, 255, 255, 0.1);
   --mac-font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", system-ui, sans-serif;
 }
 html.st-macos.light {
   --mac-bar: rgba(236, 236, 240, 0.95); --mac-bar-key: rgba(242, 242, 245, 0.97); --mac-line: rgba(0, 0, 0, 0.09); --mac-fg: #1d1d1f; --mac-dim: #86868b;
   --mac-side: rgba(232, 232, 236, 0.92); --mac-content: #ffffff; --mac-card: rgba(0, 0, 0, 0.035); --mac-card-line: rgba(0, 0, 0, 0.06);
-  --mac-hover: rgba(0, 0, 0, 0.05); --mac-sel: rgba(0, 0, 0, 0.09); --mac-accent: #007aff; --mac-ctl: #ffffff;
+  --mac-hover: rgba(0, 0, 0, 0.05); --mac-sel: rgba(0, 0, 0, 0.09); --mac-accent: #007aff; --st-accent: var(--mac-accent); --mac-ctl: #ffffff;
 }
 
 /* ======== 原来铺满的终端窗口：变成菜单栏下面、铺满桌面的一层透明的底（窗口都在它里面）======== */
@@ -124,7 +124,7 @@ html.st-macos .mw .xs-it { height: 28px; padding: 0 8px; border-radius: 7px; gap
 html.st-macos .mw .xs-it:hover { background: var(--mac-hover); }
 html.st-macos .mw .xs-it.on { background: var(--mac-sel); color: var(--mac-fg); }
 html.st-macos .mw .xs-ic { color: var(--mac-accent); }
-html.st-macos .mw .xp-tool { height: 52px; box-sizing: border-box; padding: 0 12px 0 10px; gap: 6px; border-bottom: 1px solid var(--mac-line); background: var(--mac-content); }
+html.st-macos .mw .xp-tool { min-height: 52px; box-sizing: border-box; padding: 6px 12px 6px 10px; gap: 6px; border-bottom: 1px solid var(--mac-line); background: var(--mac-content); }
 html.st-macos .mw .xp-tb { width: 30px; height: 28px; border-radius: 8px; color: var(--mac-fg); opacity: 0.85; }
 html.st-macos .mw .xp-tb:hover:not([disabled]) { background: var(--mac-hover); opacity: 1; }
 html.st-macos .mw .xp-crumbs { font-size: 14px; font-weight: 600; color: var(--mac-fg); }

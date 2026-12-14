@@ -23,7 +23,7 @@
     return wait;
   }
   // 数字：1.2k、3.4M、7.1B；整数加千分位
-  var big = function (n) { n = +n || 0; var a = Math.abs(n); return a >= 1e9 ? +(n / 1e9).toFixed(1) + "B" : a >= 1e6 ? +(n / 1e6).toFixed(1) + "M" : a >= 1e3 ? +(n / 1e3).toFixed(1) + "k" : String(Math.round(n)); };
+  var big = function (n) { return window.TSU_FMT_TOK ? TSU_FMT_TOK(n) : String(Math.round(+n || 0)); };
   var int = function (n) { return (Math.round(+n || 0)).toLocaleString(en() ? "en-US" : "zh-CN"); };
   var modelName = function (id) {
     var A = window.TSU_AGENTS, m = A && A.models ? (A.models() || []).find(function (x) { return x.id === id; }) : null;

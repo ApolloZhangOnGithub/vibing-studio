@@ -19,6 +19,7 @@
 
 ## 界面
 
+- 验证会话功能时默认使用 TUI。只有明确要求检查 GUI 时才切到 GUI。
 - 不用 emoji；不用符号字符（箭头、✻、◷ 之类）当图标，用画的 SVG；Claude 橙色的星号不能当图标。
 - 文字用专业、简洁的说法；中英文都要有（`ui/studio/i18n.js`）。
 - 和 Claude Code 2.1.281 的样子、行为保持一致（快捷键、提示文字、排队消息的逻辑）。
@@ -29,6 +30,7 @@
 - 网页端在 `web/`（Worker、中转、登录页；界面就是 `ui/`）。**`teyvat-mac-simulator` 已经开源，Vibing Studio 的代码一行都不要放进去，也不要从那里部署。**
 - 原生（macOS）：见上面「待更新」。iPhone / iPad：`ios/build.sh`。
 - 本地界面更新走 `tools/install-ui.sh`，发布走 `tools/deploy.sh`。开发更新入口自动分配 Dev 号，更新说明以 `{ pending: true, items: … }` 和 `## Unreleased` 起草，由管线填入版本和日期。
-- 开发版标记为 X.Y.Z Dev N，在目标版本内递增。正式发布 X.Y.Z 成功后，开发转入下一个补丁版本的 Dev 1。跨版本时通过 `NEXT_DEV_VERSION` 指定下一开发线。
+- 开发版标记为 X.Y.Z Dev N，在目标版本内递增。每过一个自然日，`Z` 版本号由 `tools/version.py dev` 自动 `+1` 并记录日期到 `tools/version-date.txt`（从 `Dev 1` 重计）；跨天未更新 `Z` 时，`tools/version.py check-daily` / `verify` / `release`、`tools/copy-ui.sh` 与 `app/build.sh` 会直接报错中止。正式发布 X.Y.Z 成功后，开发转入下一个补丁版本的 Dev 1。跨版本时通过 `NEXT_DEV_VERSION` 指定下一开发线。
 - 每次发布维护两份按版本对应的日志。先回看上次发布以来的工作会话、实际操作和验证结果。开发日志写入 docs/CHANGELOG.dev.md，记录实现原因、涉及模块、实测证据和验证缺口。公开说明写入 ui/studio/changelog.js，使用中英文，从用户视角说明哪里变了、如何使用、哪些问题得到修复。
+- 连接器上游追踪写入 `docs/UPSTREAM_ISSUES.md`：在 `ui/studio/` 为上游 CLI 缺陷新增绕过、向上游提交/评论 issue、或升级本机连接器 CLI 时同步更新；用 `python3 tools/check-upstream.py` 核对最新版本与 open/closed 变更，上游已修复的条目及时评估移除本地绕过。
 - 发版前实际运行并核对本次修改的功能。涉及 RDP 时才运行对应的 RDP 用例。验证普通界面时使用应用内容快照，避免调用系统录屏或截取桌面。发版脚本自己收拾旧的安装包、旧的构建（`tools/prune-releases.sh`）。

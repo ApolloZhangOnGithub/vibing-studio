@@ -11,6 +11,9 @@ cd "$(dirname "$0")"
 
 CONFIG="${CONFIG:-release}"
 MODE="${MODE:-desktop}"
+if [ "$MODE" = terminal ]; then
+  python3 ../tools/version.py check-daily
+fi
 # 版本号：同界面的那一个（ui/version.json，部署一次 +1，如 0.2.424）——一个产品一套号；构建号（CFBundleVersion）另记，比新旧用它
 VERSION="${VERSION:-$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$(cd "$(dirname "$0")/../ui" && pwd)/version.json" 2>/dev/null || echo 0.2.0)}"
 BUILD="${BUILD:-$(cat ../tools/app-build.txt 2>/dev/null || echo 288)}" # 构建号：tools/app-build.txt 里记着的（发版、待更新时传 BUILD=<比装着的大>；以前按提交数，换成独立仓库后会从 1 重新数，不能再用）

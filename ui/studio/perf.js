@@ -82,21 +82,66 @@
     return { at: new Date(w.t0).toISOString(), secs: Math.round((Date.now() - w.t0) / 1000), busyMs: Math.round(w.busy), calls: w.calls, lagP50: pick(0.5), lagP95: pick(0.95), lagMax: lag.length ? lag[lag.length - 1] : 0, native: ev, sites: sites,
       panes: (function () { try { return window.TSU_TERM && TSU_TERM.panes ? TSU_TERM.panes().length : -1; } catch (e) { return -1; } })(), hidden: document.hidden };
   }
-  var dirty = false;
-  sI.call(window, function () {
+  const pageId = crypto.randomUUID?.() || Math.random().toString(36).slice(2);
+  const pending = [];
+  const input = {keys:0, edits:0, starts:0, ends:0, lastAt:0};
+  for (const [type, field] of Object.entries({keydown:"keys", input:"edits", compositionstart:"starts", compositionend:"ends"})) {
+    aEL.call(document, type, () => { input[field]++; input.lastAt = Date.now(); }, true);
+  }
+  let writing = false;
+  function collect(force) {
     if (!on) return;
     var s = summarize(win);
     win = fresh();
-    if (s.busyMs < 1500 && s.lagMax < 400) return; // 这一格不忙：不记
+    const ids = new Set((window.TSU_TERM?.panes?.() || []).map(p => p.program?.agentId).filter(id => /^(cx|agy):/.test(id)));
+    const delivery = [...ids].map(id => window.TSU_AGENTS?.runtime(id)?.deliverySample?.()).filter(Boolean);
+    if (delivery.length) s.delivery = delivery;
+    s.input = {...input};
+    s.composers = (window.TSU_TERM?.panes?.() || []).filter(p => !p.off && p.program?.agentId).map(p => ({
+      session:p.program.agentId, focused:document.activeElement === p.ta,
+      composing:!!p.ime, compositionEnterAt:p.lastCompositionEnter || 0
+    }));
+    if (!force && (s.hidden || !s.panes) && s.busyMs < 1500 && s.lagMax < 400 && !delivery.some(d => d.oldestMs >= 15000)) return; // 这一格不忙：不记
+    // Aggregate sizes only. No transcript walk, layout reads or message bodies.
+    s.resources = {...window.TSU_AGENTS?.externalUsage?.(), ...window.TSU_TERM?.renderUsage?.()};
     hist.push(s); if (hist.length > 40) hist.shift();
-    dirty = true;
-  }, WIN_MS);
-  sI.call(window, function () {
-    if (!dirty) return;
-    var L = window.TSU_LOCAL;
-    if (!L || !L.write || !L.info) return;
-    dirty = false;
-    try { L.write(L.info().home + "/Library/Application Support/Vibing Studio/perf.json", JSON.stringify({ app: (window.nadosNative && nadosNative.version) || "", windows: hist }, null, 1)); } catch (e) { /* 写不了就算了 */ }
-  }, 60000);
-  window.TSU_PERF = { report: function () { return summarize(win); }, history: function () { return hist.slice(); }, off: function () { on = false; }, on: function () { on = true; } };
+    pending.push({...s, pageId});
+    if (pending.length > 40) pending.shift();
+  }
+  sI.call(window, () => { collect(false); flush(); }, WIN_MS);
+  async function flush() {
+    const L = window.TSU_LOCAL;
+    if (writing || !pending.length || !L?.info()?.home || !navigator.locks) return;
+    writing = true;
+    try {
+      const path = L.info().home + "/Library/Application Support/Vibing Studio/perf.json";
+      await navigator.locks.request("studio-performance-log", async () => {
+        const batch = pending.slice();
+        let windows = [];
+        if (await L.stat(path)) {
+          const saved = JSON.parse(new TextDecoder().decode(await L.read(path)));
+          if (Array.isArray(saved.windows)) windows = saved.windows;
+        }
+        windows.push(...batch);
+        windows.sort((a, b) => a.at.localeCompare(b.at));
+        const keep = windows.filter(w => !w.hidden).slice(-40)
+          .concat(windows.filter(w => w.hidden).slice(-40));
+        keep.sort((a, b) => a.at.localeCompare(b.at));
+        await L.write(path, JSON.stringify({app:window.nadosNative?.version || "", windows:keep}));
+        const written = new Set(batch);
+        while (written.has(pending[0])) pending.shift();
+      });
+    } catch (error) { console.warn("Studio performance log", error); }
+    finally { writing = false; }
+  }
+  // AppKit can read these in memory even if the ordinary perf.json write is stuck.
+  function health() {
+    const pane = window.TSU_TERM?.front()?.ws?.active;
+    const id = pane?.program?.agentId;
+    const rt = /^(cx|agy):/.test(id || "") ? window.TSU_AGENTS?.runtime(id) : null;
+    return {...rt?.deliverySample?.(true), connector:rt?.agent?.connector || "",
+      loopMs:Math.max(0, Math.round(now() - exp + 100)), keys:input.keys, edits:input.edits,
+      starts:input.starts, ends:input.ends, composing:!!pane?.ime, editorFocused:!!pane?.ta && document.activeElement === pane.ta};
+  }
+  window.TSU_PERF = { health, capture: function () { collect(true); return flush(); }, report: function () { return summarize(win); }, history: function () { return hist.slice(); }, off: function () { on = false; }, on: function () { on = true; } };
 })();

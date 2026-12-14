@@ -22,7 +22,19 @@
     });
     return pending;
   }
-  var balanceLabel = "", balanceChecked = 0, balanceRequest;
+  var balanceLabel = "", balanceChecked = 0, balanceRequest, dshAnonId = null;
+  async function dshAccountMeta(wallet) {
+    var id = wallet?.accountId || wallet?.userId || "";
+    var email = wallet?.email || "";
+    if (!id && dshAnonId === null) {
+      try {
+        await TSU_LOCAL.ready;
+        var raw = await TSU_LOCAL.read(TSU_LOCAL.info().home + "/.dsh/.anonymous-user-id");
+        dshAnonId = new TextDecoder().decode(new Uint8Array(raw)).trim();
+      } catch (_) { dshAnonId = ""; }
+    }
+    return { id: id || dshAnonId || "", email: email };
+  }
   function balance() {
     if (balanceRequest) return balanceRequest;
     if (Date.now() - balanceChecked < 60000) return Promise.resolve();
@@ -32,6 +44,13 @@
       if (wallet?.status === "ready") for (var item of [...wallet.value, ...wallet.bonusWallets]) totals.set(item.currency, (totals.get(item.currency) || 0) + Number(item.balance));
       var items = Array.from(totals, ([currency,total]) => ({currency,total}));
       balanceLabel = items.map(b => new Intl.NumberFormat("zh-CN", {style:"currency", currency:b.currency}).format(b.total)).join(" / ");
+      if (wallet?.status === "ready" && items.length && TSU_LOCAL.recordQuota) {
+        dshAccountMeta(wallet).then(account => TSU_LOCAL.recordQuota({
+          connector: "dsh",
+          account: account,
+          quota: { balances: items, label: balanceLabel },
+        })).catch(() => {});
+      }
     }).catch(() => { balanceLabel = ""; }).finally(() => { balanceRequest = null; });
     return balanceRequest;
   }
@@ -64,8 +83,8 @@
         revision = current;
         listeners.forEach(function (fn) { fn("reset"); });
       })().catch(function (e) {
-        if (!hasHistory && session.turns[0]?.note !== e.message) {
-          session.turns = [{note: e.message}];
+        if (!hasHistory && session.turns[0]?.studioError !== e.message) {
+          session.turns = [{ studioError: e.message, at: Date.now(), parts: [] }];
           listeners.forEach(fn => fn("reset"));
         }
       }).finally(function () {
@@ -193,6 +212,8 @@
         fields.push(states[p.phase] || p.phase);
         return fields.join(" · ");
       },
+      quotaConnector: function () { return "dsh"; },
+      quotaDetails: function () { return balanceLabel ? [["DeepSeek · " + (document.documentElement.lang?.startsWith("en") ? "balance" : "余额"), balanceLabel]] : []; },
       footerFields: function () {
         var pressure = session.progress && session.progress.pressure;
         var fields = [rt.model().name, agent.effort].filter(Boolean);

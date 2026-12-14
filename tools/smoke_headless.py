@@ -19,8 +19,9 @@ url = "http://127.0.0.1:%d/terminal.html" % srv.server_address[1]
 errs = []
 try:
     from playwright.sync_api import sync_playwright
-except Exception:
-    print("smoke: SKIPPED (playwright not installed)"); srv.shutdown(); sys.exit(0)
+except ImportError as exc:
+    srv.shutdown()
+    sys.exit(f"smoke: FAILED — Playwright is required ({exc})")
 try:
     with sync_playwright() as p:
         b = p.chromium.launch()

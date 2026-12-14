@@ -47,7 +47,7 @@
   var home = function () { var i = LOC() && LOC().info(); return i ? i.home : ""; };
   var tilde = function (p) { var h = home(); return h && (p === h || String(p).indexOf(h + "/") === 0) ? "~" + p.slice(h.length) : p; };
   var dur = function (ms) { var s = Math.max(0, Math.floor(ms / 1000)), m = Math.floor(s / 60), h = Math.floor(m / 60); return ms > 0 && ms < 1000 ? "<1s" : s < 60 ? s + "s" : m < 60 ? m + "m " + (s % 60) + "s" : h + "h " + (m % 60) + "m"; }; // 不到 1 秒写 <1s（同左边对话里的）
-  var kfmt = function (n) { return n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1) + "M" : n >= 1e3 ? (n / 1e3).toFixed(n >= 1e4 ? 0 : 1) + "k" : String(n || 0); };
+  var kfmt = function (n) { return window.TSU_FMT_TOK ? TSU_FMT_TOK(n) : String(n || 0); };
   var SPIN = ["·", "✢", "✳\uFE0E", "✶", "✻", "✽", "✽", "✻", "✶", "✳\uFE0E", "✢", "·"]; // ✳ 后面带 U+FE0E（文字样式）：iPad、iPhone 上不带的话它画成绿底的 emoji ✳️
   var spin = function () { return SPIN[Math.floor(Date.now() / 120) % SPIN.length]; };
   var termapp = function () { return root.classList.contains("termapp"); };
@@ -131,16 +131,28 @@
     return it.map(function (x) { return { id: x.id, subject: x.subject, status: x.status, activeForm: x.activeForm }; });
   }
   var TWRAP = {}; // 任务清单里点开换行的那几项（agent:id）
-  var todoHead = function (it) { var d = it.filter(function (x) { return x.status === "completed"; }).length, g = it.filter(function (x) { return x.status === "in_progress"; }).length; return "任务 · " + d + " 完成 · " + g + " 进行中 · " + (it.length - d - g) + " 待办"; };
+  var todoHead = function () { return "步骤"; };
+  function todoStatsHtml(it) {
+    var done = it.filter(function (x) { return x.status === "completed"; }).length;
+    var doing = it.filter(function (x) { return x.status === "in_progress"; }).length;
+    var open = it.length - done - doing;
+    var chips = [];
+    if (doing) chips.push('<span class="st-fstat doing">' + esc(enUI() ? doing + " in progress" : doing + " 进行中") + "</span>");
+    if (open) chips.push('<span class="st-fstat">' + esc(enUI() ? open + " pending" : open + " 待办") + "</span>");
+    if (done) chips.push('<span class="st-fstat done">' + esc(enUI() ? done + " completed" : done + " 已完成") + "</span>");
+    return chips.length ? '<div class="st-fstats">' + chips.join("") + "</div>" : "";
+  }
   // 清单的一行行：在做的在前、没开始的其次，做完的收成「n 项已完成」
-  function todoRowsHtml(it, aid) {
+  function todoRowsHtml(it, aid, opts) {
+    var flat = !!(opts && opts.flat), raw = !!(opts && opts.raw);
     var done = it.filter(function (x) { return x.status === "completed"; }), doing = it.filter(function (x) { return x.status === "in_progress"; }), open = it.filter(function (x) { return x.status !== "completed" && x.status !== "in_progress"; });
     var row = function (x) {
       // 字形同 Claude Code 的任务清单：■ 进行中（橙）、◻ 待办（灰）、✔ 完成（绿，划掉）——▶ 是后台任务在跑，不用在这里
       // 放不下的：点一下换行展开全文，再点一下收回（按 agent + 这一项记着，重画也不丢）
-      var d = x.status === "completed", g = d ? "✔" : x.status === "in_progress" ? "■" : "◻", t0 = x.subject || x.activeForm || "", t = trT(t0, aid), ti = trTitle(t, t0), wk = aid + ":" + (x.id || t0), wr = !!TWRAP[wk];
-      return '<div class="st-todoi ' + (d ? "done" : x.status === "in_progress" ? "doing" : "open") + (wr ? " wrap" : "") + '" data-st="todo-wrap-' + esc(wk) + '"><i class="st-tg ' + (d ? "st-tgok" : x.status === "in_progress" ? "st-tgdo" : "st-dim") + '">' + g + "</i>" + (d ? '<s class="st-cut"' + ti + ">" + esc(t) + "</s>" : '<span class="st-cut"' + ti + ">" + esc(t) + "</span>") + "</div>";
+      var d = x.status === "completed", g = d ? "✔" : x.status === "in_progress" ? "■" : "◻", t0 = x.subject || x.activeForm || "", t = raw ? t0 : trT(t0, aid), ti = raw ? "" : trTitle(t, t0), wk = aid + ":" + (x.id || t0), wr = !flat && !!TWRAP[wk];
+      return '<div class="st-todoi ' + (d ? "done" : x.status === "in_progress" ? "doing" : "open") + (wr ? " wrap" : "") + '"' + (flat ? "" : ' data-st="todo-wrap-' + esc(wk) + '"') + '><i class="st-tg ' + (d ? "st-tgok" : x.status === "in_progress" ? "st-tgdo" : "st-dim") + '">' + g + "</i>" + (d ? '<s class="st-cut"' + ti + ">" + esc(t) + "</s>" : '<span class="st-cut"' + ti + ">" + esc(t) + "</span>") + "</div>";
     };
+    if (flat) return '<div class="st-todo">' + done.concat(doing, open).map(row).join("") + "</div>";
     return '<div class="st-todo">' + doing.concat(open).map(row).join("") + (done.length ? '<div class="st-todoi st-tdone" data-st="tasks-done"><i class="st-dchev' + (TDONE ? " open" : "") + '"></i><span>' + esc(done.length + " 项已完成") + "</span></div>" + (TDONE ? done.map(row).join("") : "") : "") + "</div>";
   }
   // 正在运行（前台）：左边对话里最后那一块工具调用（同一套标题、计数、收起，跟「后台任务」「子 Agent」一样）
@@ -150,7 +162,10 @@
   // 真的还在跑：状态是 running，而且在正在答的这一问里（会话重读、这一问已经完了还挂着 running 的，算跑完）
   var fgRun = function (p, rt) { if (p.status !== "running" || !rt) return false;
     var turn = rt.stream?.turn;
-    if (!turn && rt.agent?.connector === "agy" && rt.state() === "working") turn = rt.session().turns.at(-1);
+    if (!turn && rt.agent?.connector === "agy" && rt.state() === "working") {
+      if (rt.plannerFrame && !rt.plannerFrame.done && Number.isFinite(p.step) && rt.plannerFrame.step > p.step) return false;
+      turn = rt.session().turns.at(-1);
+    }
     return !!turn?.parts?.includes(p); };
   var FG_GRP = function (p) { return (p.name === "Read" || p.name === "Grep" || p.name === "Glob" || p.name === "LS" || /^mcp__/.test(p.name) || (p.name === "Bash" && !p.sys)) && !(p.edits && p.edits.length); };
   // Count foreground calls across the loaded session, including its live turn.
@@ -239,9 +254,10 @@
       c = TDC[aid + ":" + k0];
       body = c && c.d ? tdBody(t, c.d) : '<div class="td-none">读取中…</div>';
     } else {
-      var log = (t.log || []).slice(-10).map(function (x) { return x.text || x.summary || x.name || ""; }).filter(Boolean).join("\n"), o = String(t.result || t.error || log || "");
-      body = o ? '<pre class="td-out">' + esc(o.length > 2400 ? "…" + o.slice(-2400) : o) + "</pre>" : '<div class="td-none">还没有输出</div>';
+      var log = (t.log || []).slice(-10).map(function (x) { return x.text || x.summary || x.name || ""; }).filter(Boolean).join("\n"), o = String(t.result || t.error || log || "").trim();
+      body = o ? '<pre class="td-out">' + esc(o.length > 2400 ? "…" + o.slice(-2400) : o) + "</pre>" : "";
     }
+    if (!head && !body) return "";
     return '<div class="td-det">' + (head ? '<pre class="td-cmd">' + esc(head.slice(0, 600)) + "</pre>" : "") + body + "</div>";
   }
   // 画出来：一块一块（标题行 + 内容）；没有东西可画就是空字符串。收起没收起不在字符串里（放进去以后 applyFold 按记下的加 class）
@@ -342,22 +358,41 @@
       return '<div class="st-sanest" style="--nd:' + depth + '">' + kids.slice().sort(taskOrder).map(function (k) { var op = !!TDET[kAid + ":" + tkey(k)], me = d.main && k.id === d.main.me; return subRow(k, kAid, "st-frow" + (op ? " wrap" : "") + (me ? " st-me" : ""), "sub-open") + nestRows(k, kAid, depth + 1); }).join("") + "</div>";
     };
     var row1 = function (x) { var ra = x.kind === "shell" ? aid : saAid, op = !!TDET[ra + ":" + tkey(x)], me = d.main && x.id === d.main.me; return (x.kind === "shell" ? taskRow(x, aid, "st-frow" + (op ? " wrap" : ""), "task-det") : subRow(x, ra, "st-frow" + (op ? " wrap" : "") + (me ? " st-me" : ""), /^(cc|cx|agy):/.test(ra) ? "sub-open" : "task-det")) + (op ? taskDet(x, ra) : "") + nestRows(x, ra, 1); };
-    // 在跑的一行行列着；跑完的（完成、失败、停了）收成一行「n 个已结束」，点开看（同任务清单的「n 项已完成」）
+    // 在跑的一行行列着；跑完的（完成、失败、停了）收成一行「n 个已结束」，点开看（同任务清单的「n 项已完成」）；统计数字全部收进展开后的顶部小胶囊条里
+    var liveBadge = function (n) {
+      return n > 0 ? '<span class="st-flive" title="' + esc(enUI() ? n + " running" : n + " 运行中") + '"><i class="st-flivedot"></i>' + n + "</span>" : "";
+    };
+    var procStats = function (items) {
+      if (!items || !items.length) return "";
+      var running = items.filter(function (x) { return x.status === "running"; }).length;
+      var unknown = items.filter(function (x) { return x.status === "unknown"; }).length;
+      var finished = items.length - running - unknown;
+      var chips = [];
+      if (running) chips.push('<span class="st-fstat run">' + esc(enUI() ? running + " running" : running + " 运行中") + "</span>");
+      if (unknown) chips.push('<span class="st-fstat warn">' + esc(enUI() ? unknown + " unknown" : unknown + " 状态未知") + "</span>");
+      if (finished) chips.push('<span class="st-fstat">' + esc(enUI() ? finished + " finished" : finished + " 已结束") + "</span>");
+      return chips.length ? '<div class="st-fstats">' + chips.join("") + "</div>" : "";
+    };
     var rows = function (l, k, rf) {
       rf = rf || row1;
       var live = l.filter(x => x.status === "running" || x.status === "unknown"), fin = l.filter(x => x.status !== "running" && x.status !== "unknown"), open = !!FDONE[aid + ":" + k];
-      return live.map(rf).join("") + (fin.length ? '<div class="st-todoi st-tdone" data-st="fam-done-' + k + '"><i class="st-dchev' + (open ? " open" : "") + '"></i>' + esc(fin.length + " 个已结束") + "</div>" + (open ? fin.map(rf).join("") : "") : "");
+      return procStats(l) + live.map(rf).join("") + (fin.length ? '<div class="st-todoi st-tdone" data-st="fam-done-' + k + '"><i class="st-dchev' + (open ? " open" : "") + '"></i>' + esc(fin.length + " 个已结束") + "</div>" + (open ? fin.map(rf).join("") : "") : "");
     };
-    var head = function (name, items) {
-      const running = items.filter(x => x.status === "running").length, unknown = items.filter(x => x.status === "unknown").length;
-      return name + " · " + running + " 运行中 · " + (items.length - running - unknown) + " 已结束" + (unknown ? " · " + unknown + " 状态未知" : "");
-    }; // 几个在跑、几个跑完：两个数都写（同任务清单那一行）
+    var runningOf = function (items) { return (items || []).filter(function (x) { return x.status === "running"; }).length; };
     var cur = d.todo.filter(function (x) { return x.status === "in_progress"; })[0];
     // 正在运行（前台）：一条一行，同后台任务那一行（在跑的 ● 闪、写用时；跑完的打勾、划掉、写用了多久）；不是命令的写工具名（Fetch、Update……）
     //   点一下换行看全，下面是完整的命令 / 路径（再点收回）
     var FGN = { Read: "Read", Edit: "Update", MultiEdit: "Update", Write: "Write", Grep: "Search", Glob: "Search", WebFetch: "Fetch", WebSearch: "Web Search", NotebookEdit: "Update", LS: "List" };
     var fgRtm = null; try { fgRtm = TSU_AGENTS.runtime(aid); } catch (e) { fgRtm = null; }
     var fgItems = d.fg.map(function (p) { return { p: p, status: fgRun(p, fgRtm) ? "running" : p.status === "error" ? "error" : "done", t0: p.t0 || 0 }; }).sort(taskOrder);
+    if (fgRtm?.agent?.connector === "agy" && fgRtm.runningCommands?.length && !fgItems.some(x => x.status === "running")) {
+      var liveFg = fgRtm.runningCommands.filter(c => c && (c.cmd || c.summary)).map(c => {
+        var cmd = String(c.cmd || "").trim(), summary = String(c.summary || "").trim();
+        var t0 = Number(c.t0) || fgRtm.activitySince || 0;
+        return { p: { kind: "tool", id: "rc:" + c.id, name: "Bash", status: "running", commandSummary: summary, input: { command: cmd, description: summary && summary !== cmd ? summary : "" }, t0: t0 }, status: "running", t0: t0 };
+      });
+      if (liveFg.length) fgItems = liveFg.concat(fgItems);
+    }
     // The terminal can announce a command before its transcript row arrives.
     var waitingForCommandRow = fgRtm?.agent?.connector === "agy" && fgRtm.terminalWorking &&
       /Running command\b/i.test(fgRtm.liveStatus || "") && !fgItems.some(x => x.status === "running");
@@ -391,10 +426,15 @@
     }));
     if (famTui() && P && P.toHtml) return familyTuiHtml(P, d, fgItems);
     // 右上角「TUI / 图形」的切换先关掉（TUI 的样子不能折叠，没做好）：<div class="st-fmode"><button … data-st="fam-tui">TUI</button></div>
+    var todoDoing = d.todo.filter(function (x) { return x.status === "in_progress"; }).length;
+    var bgProcs = d.sh.filter(function (x) { return !x.daemon; });
+    var daemonProcs = d.sh.filter(function (x) { return !!x.daemon; });
     return '<div class="st-fam" data-aid="' + esc(aid) + '">' + goalHtml + mainHtml +
-      (d.fgOn ? sec("fg", fgItems.length && !waitingForCommandRow ? head("正在运行", fgItems) : "正在运行", "", waitingForCommandRow ? '<div class="st-prw st-frow"><i class="st-tg st-fgdot">●</i> Running command…</div>' + rows(fgItems, "fg", fgRow) : fgItems.length ? rows(fgItems, "fg", fgRow) : '<div class="st-dim st-fgnone">还没有运行过命令</div>') : "") +
-      (d.todo.length ? sec("todo", todoHead(d.todo), cur ? (function (s0) { var t = trT(s0, aid); return '<span class="st-fcur"' + trTitle(t, s0) + ">" + esc(t) + "</span>"; })(cur.activeForm || cur.subject) : "", todoRowsHtml(d.todo, aid)) : "") +
-      (d.schedules.length ? sec("cron", head("定时任务", d.schedules), "", rows(d.schedules, "cron", function (x) {
+      (d.todo.length ? sec("todo", todoHead(d.todo), (cur ? (function (s0) { var t = trT(s0, aid); return '<span class="st-fcur"' + trTitle(t, s0) + ">" + esc(t) + "</span>"; })(cur.activeForm || cur.subject) : "") + liveBadge(todoDoing), todoStatsHtml(d.todo) + todoRowsHtml(d.todo, aid)) : "") +
+      (d.fgOn ? sec("fg", "前台进程", liveBadge(waitingForCommandRow ? 1 : runningOf(fgItems)), waitingForCommandRow ? '<div class="st-prw st-frow"><i class="st-tg st-fgdot">●</i> Running command…</div>' + rows(fgItems, "fg", fgRow) : fgItems.length ? rows(fgItems, "fg", fgRow) : '<div class="st-dim st-fgnone">还没有运行过命令</div>') : "") +
+      (bgProcs.length ? sec("bg", "后台进程", liveBadge(runningOf(bgProcs)), rows(bgProcs, "bg")) : "") +
+      (daemonProcs.length ? sec("daemon", "常驻进程", liveBadge(runningOf(daemonProcs)), rows(daemonProcs, "daemon")) : "") +
+      (d.schedules.length ? sec("cron", "定时计划", liveBadge(runningOf(d.schedules)), rows(d.schedules, "cron", function (x) {
         var start = Date.parse(x.createdAt), end = Date.parse(x.endedAt);
         var due = x.once && Number(x.duration) > 0 ? start + Number(x.duration) * 1000 : NaN;
         var stamp = Number.isFinite(end) ? end : Number.isFinite(due) ? due : start;
@@ -403,10 +443,9 @@
         var timing = x.cron && !Number.isFinite(end) ? x.cron : time;
         return '<div class="st-prw st-frow">' + taskIco(x) + ' <span class="st-cut" title="' + esc(x.desc) + '">' + esc(x.desc) + '</span><span class="st-fill"></span><span class="st-dim" title="' + esc(x.cron && timing === x.cron ? x.cron : label + " " + time) + '">' + esc(timing) + '</span></div>';
       })) : "") +
-      (d.sh.length ? sec("bg", head("后台任务", d.sh), "", rows(d.sh, "bg")) : "") +
-      (workflowRows.length ? sec("workflows", head("工作流", workflowRows), "", workflowRows.map(({key, tasks}) =>
-        sec("workflow-" + key, head(key, tasks), "", rows(tasks, key))).join("")) : "") +
-      (ordinaryAgents.length ? sec("sub", head("子 Agent", ordinaryAgents), "", rows(ordinaryAgents, "sub")) : "") +
+      (workflowRows.length ? sec("workflows", "工作流", liveBadge(runningOf(workflowRows)), workflowRows.map(({key, tasks}) =>
+        sec("workflow-" + key, key, liveBadge(runningOf(tasks)), rows(tasks, key))).join("")) : "") +
+      (ordinaryAgents.length ? sec("sub", "子 Agent", liveBadge(runningOf(ordinaryAgents)), rows(ordinaryAgents, "sub")) : "") +
       (infoOn ? sec("info", "详情", "", TSU_CCINFO.summaryHtml(aid.slice(3), familyChanged)) : "") + "</div>";
   }
   // 右侧栏这一块的 TUI 样子（右上角「TUI / 图形」换，只记在这台设备上，不进设置）：同 Claude Code 终端里的写法——
@@ -431,7 +470,7 @@
     var tw = pane?.win || T()?.front?.(), h = familyHost();
     if (!tw) return;
     if (section && famFolded(aid, section)) toggleFamFold(aid, section);
-    if (h === "side") { var ch = false; if (sideAuto(tw)) { tw.sideForce = tw.ws.active; ch = true; } if (!L.side) { L.side = true; ch = true; } if (L.sideLevel === "global") { L.sideLevel = "agent"; ch = true; } if (ch) { saveL(); render(tw); } }
+    if (h === "side") { var ch = false; if (sideAuto(tw)) { tw.sideForce = tw.ws.active; ch = true; } if (!L.side) { L.side = true; ch = true; } if (L.sideLevel === "global") { L.sideLevel = "meta"; ch = true; } if (ch) { saveL(); render(tw); } }
     else if (h === "drawer" && pane) window.TSU_TDRAWER?.paint(pane);
     else if (h === "card") { var tg = tw.el.querySelector('.ca-tog[data-c="tasks"]:not(.on)'); if (tg) tg.click(); }
   }
@@ -479,7 +518,7 @@
     if (document.hidden) return;
     allWins().forEach(function (w) {
       var P = agentPaneFor(w), aid = P && P.program && P.program.agentId, s = famSubs.get(w); // 跟着的那个 agent（编辑区当前的不是 agent 时，是最近用的那个）
-      if (!s || s.aid !== aid) {
+      if (!s || s.aid !== aid || s.pane !== P) {
         if (s && s.off) s.off();
         var rt = null;
         if (aid && window.TSU_AGENTS) try { rt = TSU_AGENTS.runtime(aid); } catch (e) { rt = null; }
@@ -488,12 +527,21 @@
           if (type === "tasks" || type === "status" || type === "state") { cancelAnimationFrame(raf); raf = requestAnimationFrame(function () { familyPaint(w); }); }
           else if (type === "turn" && !turnT) turnT = setTimeout(function () { turnT = 0; turnAt = performance.now(); familyPaint(w); }, Math.max(0, 400 - (performance.now() - turnAt)));
         }) : null;
-        famSubs.set(w, { aid: aid, off: typeof off === "function" ? off : null, rt: rt });
+        // A disposed window disappears from allWins() before the next tick.
+        // Tie its task subscription and queued paints to the pane itself.
+        function detach() {
+          P?.closeSignal?.removeEventListener("abort", detach);
+          cancelAnimationFrame(raf);
+          clearTimeout(turnT);
+          if (typeof off === "function") off();
+          famSubs.delete(w);
+        }
+        famSubs.set(w, { aid: aid, pane: P, off: detach, rt: rt });
+        P?.closeSignal?.addEventListener("abort", detach, {once:true});
       }
       // 每秒一遍只为用时在走：没东西在跑就不重画（以前每秒把整份任务清单、几百条后台任务拼一遍）
       var rt1 = (famSubs.get(w) || {}).rt;
       if (aid && rt1 && (rt1.stream || (rt1.tasks || []).some(function (x) { return x.status === "running"; }))) familyPaint(w);
-      if (getv("statusBar") && agentUsage(P && P.program) !== (w._aguTxt || "")) statusSoon(w); // 状态栏左边那段用量、上下文变了
       // 面板的 Agent 那一层跟着的 agent 换了（关了标签页、换了编辑器组）而没有重画：跟上
       if (footOn() && w.st) { var fsp = w.sidePane, fid = P && sideAgent(P); if (fid ? !fsp || !fsp.program || fsp.program.agentId !== fid || !fsp.el.isConnected || fsp.el.hidden : fsp && !fsp.el.hidden) renderPanel(w); }
     });
@@ -527,7 +575,7 @@
       A.setCfg("connectorFooter", Object.assign({}, acfg().connectorFooter, { [(agent.connector || "paimon") + ".sideGoal"]: sideGoalEnabled(agent) ? "off" : "on" }));
       familyChanged();
     } } : null;
-    return [goalItem, { label: "任务清单", icon: MI0.checklist || MI0.status, keys: "⌃T", checked: on, run: function () { TODO_T = {}; A.setCfg("taskList", !on); if (!on) revealFamily(); familyChanged(); } }, chk("bgList", "后台任务", MI0.term), chk("subList", "子 Agent", MI0.fork || MI0.agent),
+    return [goalItem, { label: "步骤", icon: MI0.checklist || MI0.status, keys: "⌃T", checked: on, run: function () { TODO_T = {}; A.setCfg("taskList", !on); if (!on) revealFamily(); familyChanged(); } }, chk("bgList", "后台进程", MI0.term), chk("subList", "子 Agent", MI0.fork || MI0.agent),
       /^cc:/.test(aid || "") && !/^cc:sub-/.test(aid || "") && window.TSU_CCINFO ? { label: "详情", icon: MI0.info, checked: acfg().infoList === true, run: function () { A.setCfg("infoList", acfg().infoList !== true); familyChanged(); } } : null, // 默认不开
       { sep: true }, trItem].filter(Boolean);
   }
@@ -656,8 +704,11 @@
     // 右侧栏：和左边的侧栏是同一种东西——标题行（对话 · ··· 显示哪些内容）、上面是分区（任务清单、上下文……）、下面是对话（输入框）
     // 标题行左边「Agent | 全局」两层：Agent——跟着编辑区当前的那个 agent（下面的分区、输入框）；全局——全局助手（globalagent.js：看各个 agent、调布局）
     // 标题行：跟着的那个 agent 的名字（sideBody 放进来）、「···」。没有 Agent / 全局 的切换（全局助手在面板的「助手」视图里）
-    side.innerHTML = '<span class="st-shdr"><span class="st-act st-acttop st-sidelv"><button data-st="side-lv-agent" aria-label="详情">' + MI.info + '</button></span><span class="st-fill"></span><button class="st-hbtn" data-st="side-views" title="更多操作"></button></span><div class="st-shdr st-sidehdr"></div><div class="st-sbody"></div><div class="st-sactsplit" hidden></div><div class="st-sact tr-host" hidden></div><div class="st-scomp" hidden></div><div class="st-sglob" hidden></div>';
-    side.querySelector(".st-sidelv button").hidden = localStorage.getItem("st-secondary-details-hidden") === "true";
+    var metaTabIco = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="2.8" width="11" height="10.4" rx="1.6"/><path d="M5.2 6h5.6M5.2 8.2h3.6M5.2 10.4h4.6"/></svg>';
+    if (!L.sideMetaDef) { L.sideMetaDef = true; L.sideLevel = "meta"; saveL(); }
+    side.innerHTML = '<span class="st-shdr"><span class="st-act st-acttop st-sidelv"><button data-st="side-lv-meta" class="st-sidelv-tab" aria-label="Metadata" title="Metadata">' + metaTabIco + '<span>Metadata</span></button><button data-st="side-lv-agent" class="st-sidelv-tab" aria-label="History" title="History">' + MI.history + '<span>History</span></button></span><span class="st-fill"></span><button class="st-hbtn" data-st="side-views" title="更多操作"></button></span><div class="st-shdr st-sidehdr"></div><div class="st-smeta" hidden></div><div class="st-sbody"></div><div class="st-meta-view" hidden></div><div class="st-sactsplit" hidden></div><div class="st-sact tr-host" hidden></div><div class="st-scomp" hidden></div><div class="st-sglob" hidden></div>';
+    side.querySelector('[data-st="side-lv-agent"]').hidden = localStorage.getItem("st-secondary-details-hidden") === "true";
+    side.querySelector('[data-st="side-lv-meta"]').hidden = localStorage.getItem("st-secondary-meta-hidden") === "true";
     // 摆法（.tlab 是一张网格，见 studio.css）：主侧栏 | 编辑区 在上，面板在下面、从主侧栏底下一直到编辑区（同 VS Code 面板「左对齐」）；
     // 右侧栏在最右边，从顶一直到底
     lab.appendChild(grip);
@@ -695,6 +746,10 @@
     panel.querySelector(".st-ptop").addEventListener("dblclick", function (e) { if (footOn() || e.target.closest("button, [data-st], input")) return; fitPanel(tw); fitTerms(tw); saveL(); });
     side.addEventListener("click", function (e) { click(tw, e); });
     status.addEventListener("click", function (e) { click(tw, e); });
+    status.addEventListener("pointerover", previewStat);
+    status.addEventListener("pointerout", leaveStat);
+    status.addEventListener("pointercancel", cancelStatPreview);
+    status.addEventListener("scroll", () => popEl?.placeStat?.());
     panel.addEventListener("contextmenu", function (e) { var r = e.target.closest(".st-trow"); if (!r) return; e.preventDefault(); e.stopPropagation(); termMenu(tw, +r.dataset.st.slice(5), { x: e.clientX, y: e.clientY }); });
     panel.querySelector(".st-ptop").addEventListener("contextmenu", function (e) { if (footOn()) return; var b = e.target.closest("[data-st]"); toolbarMenu(e, "panel", [{ id: "panel-max", label: "最大化面板大小", icon: ICO.max }], b && b.dataset.st === "panel-max" ? "panel-max" : null, function () { renderPanel(tw); }); }); // Agent 那一层：交给下面那个（只管这一层的）
     // 面板的 Agent 那一层上右键（标题行、在跑的那一行、子 Agent、输入框那一带）：显示哪几块、Agent / 全局、隐藏面板。输入框里、选着字时照常
@@ -717,7 +772,7 @@
       e.preventDefault(); e.stopPropagation();
       menu(function () { return e.target.closest(".st-sidelv,.st-aside > .st-shdr:first-child") ? secondaryActivityMenu(tw, side) : asideMenu(tw); }, { x: e.clientX, y: e.clientY });
     });
-    status.addEventListener("contextmenu", function (e) { e.preventDefault(); menu(function () { return statusMenu(tw); }, { x: e.clientX, y: e.clientY }); });
+    status.addEventListener("contextmenu", function (e) { cancelStatPreview(); if (popEl?.statAnchor) closePop(); e.preventDefault(); menu(function () { return statusMenu(tw); }, { x: e.clientX, y: e.clientY }); });
 
     return S;
   }
@@ -750,13 +805,14 @@
   }
   function action(tw, what, el) {
     famPress = false; // 点完了（click 在 pointerup 之后）：这一下要的重画马上做——以前按着的标记要等 pointerup 的下一拍才清，这一下的重画被跳过，等下一秒的定时重画才展开（「n 个已结束」点了要等一两秒）
-    if (what === "reload") return location.reload();
+    if (what === "stat-chart") return openStatChart(el, true);
+    if (what === "reload") return reloadAllForUpdate();
     if (what === "apply-update") return applyOfferedUpdate();
     if (what === "app-update") return appUpdateNow();
     if (what === "rdp-opts" && window.TSU_RDP && TSU_RDP.options) { var rp = tw && tw.ws ? tw.ws.active : null; if (rp && rp.program && rp.program.page === "macdesk" && window.TSU_MACDESK) return TSU_MACDESK.options(rp.program); return TSU_RDP.options(rp && rp.program); }
     if (what === "preview-close") { parts(tw).previewImg = null; return render(tw); }
     if (what === "side-close") return toggleSide(tw, false);
-    if (/^side-lv-/.test(what)) { L.sideLevel = what === "side-lv-global" ? "global" : "agent"; saveL(); return render(tw); } // 以前辅助侧栏的「Agent / 全局」：没有了
+    if (/^side-lv-/.test(what)) { L.sideLevel = what === "side-lv-meta" ? "meta" : "agent"; saveL(); if (L.sideLevel === "meta") window.TSU_LEDGER?.sync?.(true); return render(tw); }
     if (what === "side-views") return menu(function () { return asideMenu(tw); }, { el: el, side: "below-end" });
     if (what === "panel-close") return togglePanel(tw, false);
     if (/^ptab-/.test(what)) return panelTab(tw, what.slice(5)); // 面板的视图：agent 的底部 · 终端 · Agent 活动
@@ -779,7 +835,29 @@
     if (/^agent-done-/.test(what)) { var ad = what.slice(11); ACTD[ad] = !ACTD[ad]; return renderPanel(tw); }
     if (/^todo-wrap-/.test(what)) { if (String(window.getSelection() || "").trim()) return; var wk0 = what.slice(10); if (TWRAP[wk0]) delete TWRAP[wk0]; else TWRAP[wk0] = 1; return familyChanged(); } // 任务清单的一项：换行展开全文 / 收回
     if (what === "tasks-done") return toggleTodoDone(); // 任务清单里「n 项已完成」：展开 / 收起（侧栏、卡片、抽屉一起）
-    if (/^fam-done-(bg|sub|fg|cron|task-\d+)$/.test(what)) { var fs0 = el && el.closest ? el.closest(".st-fsec") : null, fk = (fs0 ? fs0.dataset.aid : "") + ":" + what.slice(9); FDONE[fk] = !FDONE[fk]; return familyChanged(); } // 「n 个已结束」：展开 / 收起
+    if (/^fam-done-(bg|daemon|sub|fg|cron|task-\d+)$/.test(what)) { var fs0 = el && el.closest ? el.closest(".st-fsec") : null, fk = (fs0 ? fs0.dataset.aid : "") + ":" + what.slice(9); FDONE[fk] = !FDONE[fk]; return familyChanged(); } // 「n 个已结束」：展开 / 收起
+    if (/^hist-filt-(all|files|cmd|err)$/.test(what)) {
+      histFilter = what.slice(10);
+      return render(tw);
+    }
+    if (/^hist-jump-(\d+)$/.test(what)) {
+      var hIdx = +what.slice(10), hAp = agentPaneFor(tw);
+      if (hAp) {
+        if (hAp !== tw.ws.active) { if (tw.ws.show) tw.ws.show(hAp); else if (tw.ws.activate) tw.ws.activate(hAp); }
+        var hRt = (hAp.program && hAp.program.rt) || (window.TSU_AGENTS && hAp.program && hAp.program.agentId ? TSU_AGENTS.runtime(hAp.program.agentId) : null);
+        var hTurns = (hRt && hRt.session && hRt.session().turns) || [];
+        var hTurn = hTurns[hIdx];
+        if (hTurn && hAp.program && hAp.program.reveal) hAp.program.reveal(hTurn);
+        if (el && el.classList) {
+          var hList = el.closest(".st-ht-list");
+          if (hList) hList.querySelectorAll(".st-ht-row.is-picked").forEach(function (n) { n.classList.remove("is-picked"); });
+          el.classList.add("is-picked");
+          clearTimeout(el._hpt);
+          el._hpt = setTimeout(function () { el.classList.remove("is-picked"); }, 1400);
+        }
+      }
+      return;
+    }
     if (what === "side-agent") { var ap = agentPaneFor(tw); if (ap && ap !== tw.ws.active) { if (tw.ws.show) tw.ws.show(ap); if (ap.focus) ap.focus(); } return; } // 辅助侧栏标题行上 agent 的名字：切到它的标签页
     if (what === "new-agent") return newAgent(tw);
     if (what === "fam-tui") { localStorage.setItem("tsu-fam-tui", famTui() ? "0" : "1"); return familyChanged(); } // 右侧栏这一块：TUI ↔ 图形
@@ -825,24 +903,67 @@
   // 右侧栏（Agent 那一层）的 ···：这里只放这个 agent 的「任务」一家子——勾选显示哪几块（同设置、对话 ··· 里的「显示」）。对话、输入框不放这里
   function sideMenu(tw) { return asideMenu(tw, true); }
   // 辅助侧栏上右键 / ···：Agent 那一层——这里显示哪几块（任务清单 ⌃T、后台任务；子 Agent 在面板里时就不在这里列）；两层：Agent / 全局；隐藏辅助侧栏
+  function sideLv() { return (L.sideLevel || "meta") === "agent" ? "agent" : "meta"; }
   function secondaryActivityMenu(tw, side) {
     const button = side.querySelector('[data-st="side-lv-agent"]');
+    const metaBtn = side.querySelector('[data-st="side-lv-meta"]');
     const mainRight = getv("sideBarPos") === "right";
     return [
-      { label: "详情", icon: MI.info, checked: !button.hidden, run: function () {
+      metaBtn ? { label: "Metadata", icon: MI.info, checked: !metaBtn.hidden, run: function () {
+        metaBtn.hidden = !metaBtn.hidden;
+        localStorage.setItem("st-secondary-meta-hidden", String(metaBtn.hidden));
+        if (metaBtn.hidden && sideLv() === "meta" && button && !button.hidden) { L.sideLevel = "agent"; saveL(); render(tw); }
+      } } : null,
+      { label: "History", icon: MI.history, checked: !button.hidden, run: function () {
         button.hidden = !button.hidden;
         localStorage.setItem("st-secondary-details-hidden", String(button.hidden));
+        if (button.hidden && sideLv() === "agent" && metaBtn && !metaBtn.hidden) { L.sideLevel = "meta"; saveL(); render(tw); }
       } },
       { sep: true },
       actMenu(tw).find(item => item.label === "活动栏大小"),
       { label: mainRight ? "将辅助侧栏移到右侧" : "将辅助侧栏移到左侧", icon: mainRight ? MI.sideR : MI.sideL,
         run: function () { setv("sideBarPos", mainRight ? "left" : "right"); } }
-    ];
+    ].filter(Boolean);
   }
   function asideMenu(tw, dots) {
-    var P = agentPaneFor(tw), aid = P && P.program && P.program.agentId, g = (L.sideLevel || "agent") === "global";
-    var fam = famToggles(aid).filter(function (x) { return !(x.label === "子 Agent" && subsInFoot(tw)); });
-    return fam.concat([{ sep: true }, { label: "隐藏辅助侧栏", icon: MI.sideR, keys: "⌥⌘I", run: function () { toggleSide(tw, false); } }]);
+    var P = agentPaneFor(tw), aid = P && P.program && P.program.agentId;
+    var hideItem = { label: "隐藏辅助侧栏", icon: MI.sideR, keys: "⌥⌘I", run: function () { toggleSide(tw, false); } };
+    if (sideLv() === "meta") {
+      var en = enUI(), items = [];
+      var refreshIco = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d="M13 8a5 5 0 1 1-1.3-3.4M13.2 2.7v2.7h-2.7"/></svg>';
+      items.push({ label: en ? "Refresh metadata" : "刷新元数据", icon: refreshIco, run: function () { window.TSU_LEDGER?.sync?.(true); render(tw); } });
+      var sid = aid ? agentSessionId(aid) : "";
+      if (sid) items.push({ label: en ? "Copy Session ID" : "复制 Session ID", icon: COPY_ICO, run: function () { navigator.clipboard?.writeText?.(sid).catch(function () {}); } });
+      var A0 = window.TSU_AGENTS, rt0 = aid && A0 && A0.runtime ? A0.runtime(aid) : null, ses0 = rt0 && rt0.session ? rt0.session() : null;
+      var cwd0 = (ses0 && ses0.cwd) || (rt0 && rt0.cwd && rt0.cwd()) || "";
+      if (cwd0) items.push({ label: en ? "Copy directory" : "复制工作目录", icon: COPY_ICO, run: function () { navigator.clipboard?.writeText?.(cwd0).catch(function () {}); } });
+      return items.concat([{ sep: true }, hideItem]);
+    }
+    var enH = enUI();
+    var revOn = localStorage.getItem("st-hist-rev") === "1";
+    var famOn = localStorage.getItem("st-hist-fam") === "1";
+    var histItems = [
+      { label: enH ? "Newest first" : "倒序排列", checked: revOn, run: function () { localStorage.setItem("st-hist-rev", revOn ? "0" : "1"); render(tw); } },
+      { label: enH ? "Jump to latest turn" : "跳到最新一轮", disabled: !aid, run: function () {
+        if (!P) return;
+        var hRt = (P.program && P.program.rt) || (aid && window.TSU_AGENTS && TSU_AGENTS.runtime ? TSU_AGENTS.runtime(aid) : null);
+        var hTurns = (hRt && hRt.session && hRt.session().turns) || [];
+        for (var hi = hTurns.length - 1; hi >= 0; hi--) {
+          if (hTurns[hi] && !hTurns[hi].compact && (hTurns[hi].ask !== undefined || hTurns[hi].error)) {
+            if (P !== tw.ws.active && tw.ws.show) tw.ws.show(P);
+            if (P.program && P.program.reveal) P.program.reveal(hTurns[hi]);
+            break;
+          }
+        }
+      } },
+      { sep: true },
+      { label: enH ? "Show live tasks & processes" : "显示任务与后台详情", checked: famOn, run: function () { localStorage.setItem("st-hist-fam", famOn ? "0" : "1"); render(tw); } },
+    ];
+    if (famOn) {
+      var fam = famToggles(aid).filter(function (x) { return !(x.label === "子 Agent" && subsInFoot(tw)); });
+      if (fam.length) histItems.push({ label: enH ? "Detail sections" : "详情区块", items: fam });
+    }
+    return histItems.concat([{ sep: true }, hideItem]);
   }
   // agent 的底部上右键：显示哪几块（运行状态行、状态信息、子 Agent）、隐藏面板——只管这一块
   function footMenu(tw) {
@@ -1016,18 +1137,16 @@
   function statusMenu(tw) {
     var P = tw.ws.active, items = [{ label: "隐藏状态栏", icon: MI.status, run: function () { setv("statusBar", false); } }];
     // 最右边的系统状态：显示哪几个（勾掉就不读那一样）。不放「打开活动监视器」（用户 2026-10-28：谁要这个；点状态栏上的数就打开它）
-    var on0 = statsOn();
-    var agP0 = agentPaneFor(tw);
-    if (agP0 && agP0.program && agP0.program.agentId) {
-      var ag0 = aguOn(), infoOn = acfg().footInfo !== false;
-      items = items.concat([{ sep: true }, { header: true, label: infoOn ? "当前 Agent（状态信息关着时显示）" : "当前 Agent" }], AGU.map(function (x) {
-        var on = ag0.indexOf(x[0]) >= 0;
-        return { label: x[1], checked: on, disabled: infoOn, run: function () { setv("statusAgent", AGU.map(function (y) { return y[0]; }).filter(function (k) { return k === x[0] ? !on : ag0.indexOf(k) >= 0; })); allWins().forEach(function (w) { statusSoon(w); }); } };
-      }));
-    }
-    items = items.concat([{ sep: true }, { header: true, label: "系统状态" }], STATS.map(function (x) {
+    var on0 = statsOn(true);
+    const systemItems = STATS.filter(([key]) => statAvailable(key));
+    items = items.concat([{ sep: true }, { header: true, label: "系统状态" }], systemItems.map(function (x) {
       var on = on0.indexOf(x[0]) >= 0;
-      return { label: x[1], checked: on, run: function () { var nx = STATS.map(function (y) { return y[0]; }).filter(function (k) { return k === x[0] ? !on : on0.indexOf(k) >= 0; }); setv("statusStats", nx); LOAD.busy = false; loadTick(); allWins().forEach(function (w) { statusSoon(w); }); } };
+      return { label: enUI() ? x[2] : x[1], checked: on, run: function () {
+        const rate = RATE_KEYS.includes(x[0]);
+        const nx = STATS.map(y => y[0]).filter(k => RATE_KEYS.includes(k) === rate && (k === x[0] ? !on : on0.includes(k)));
+        setv(rate ? "statusRates" : "statusStats", nx);
+        loadTick();
+      } };
     }));
     var els = list(P).filter(function (el) {
       if (!TYPES[el.type]) return false;
@@ -1042,14 +1161,14 @@
   }
   // 顶栏右键：顶栏上的每一样（地址栏、布局控件，以及平时不放的新建标签页、标签页概览）显示 / 隐藏，同 VS Code
   const titleNewTabAvailable = false;
-  var TITLE_ITEMS = [["address", "地址栏"], ["newTab", "新建标签页"], ["layout", "布局控件"], ["overview", "标签页概览"]];
+  var TITLE_ITEMS = [["address", "地址栏"], ["newTab", "新建标签页"], ["layout", "布局控件"], ["overview", "标签页概览"], ["control", "控制中心"], ["notifications", "通知"]];
   var TBP = null; // 预览：指着的那一项临时换过来
   var titleOn = function (k, real) { if (k === "newTab" && !titleNewTabAvailable) return false; if (!real && TBP && k in TBP) return TBP[k]; var t = getv("titleBar") || {}; return k in t ? !!t[k] : !!SET_DEF.titleBar[k]; };
   function applyTitle() { TITLE_ITEMS.forEach(function (x) { root.classList.toggle("st-tb-" + x[0], titleOn(x[0])); }); }
   function titleMenu() {
     return TITLE_ITEMS.filter(([key]) => key !== "newTab" || titleNewTabAvailable).map(function (x) {
       var on = titleOn(x[0], true);
-      const icon = {address: MI.web, layout: LAY_ICONS.custom, newTab: ICO.plus, overview: LAY_ICONS.overview}[x[0]];
+      const icon = {address: MI.web, layout: LAY_ICONS.custom, newTab: ICO.plus, overview: LAY_ICONS.overview, control: LAY_ICONS.control, notifications: LAY_ICONS.notifications}[x[0]];
       return { label: x[1], icon, svg: x[0] === "address" ? undefined : icon, checked: on, run: function () { var t = Object.assign({}, SET_DEF.titleBar, getv("titleBar") || {}); t[x[0]] = !on; setv("titleBar", t); }, preview: function (p) { TBP = p ? (function () { var o = {}; o[x[0]] = !on; return o; })() : null; applyTitle(); } };
     });
   }
@@ -1061,19 +1180,44 @@
 
   // ---- TUI 的小菜单（放在哪、状态栏点开的一块）：等宽字、一圈细线、❯ 指着的那项 ----
   var popEl = null;
-  function closePop() { if (popEl) { popEl.remove(); popEl = null; } }
-  function popAt(html, x, y, below) {
+  function closePop() {
+    if (!popEl) return;
+    popEl.detachListeners?.();
+    if (popEl.statAnchor) {
+      cancelStatPreview();
+      popEl.statAnchor.setAttribute("aria-expanded","false");
+      window.removeEventListener("resize", popEl.placeStat);
+      window.removeEventListener("blur", dismissStatPreview);
+    }
+    popEl.remove();
+    popEl = null;
+  }
+  function popAt(html, x, y, below, io = false) {
     closePop();
     var box = popEl = document.createElement("div");
-    box.className = "st-pop terminal-style-ui";
-    box.innerHTML = html;
+    box.className = "st-pop terminal-style-ui" + (io ? " agy-quota-popup st-io-pop" : "");
+    if (io) box.append(html);
+    else box.innerHTML = html;
     document.body.appendChild(box);
     var w = box.offsetWidth, h = box.offsetHeight;
     box.style.left = Math.max(6, Math.min(innerWidth - w - 6, x)) + "px";
     box.style.top = Math.max(6, below ? y : y - h - 6) + "px";
     setTimeout(function () {
-      var off = function (e) { if (!box.contains(e.target)) { closePop(); document.removeEventListener("pointerdown", off, true); document.removeEventListener("keydown", esc2, true); } };
-      var esc2 = function (e) { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closePop(); document.removeEventListener("pointerdown", off, true); document.removeEventListener("keydown", esc2, true); } };
+      if (box !== popEl) return;
+      const off = e => {
+        if (box.querySelector(".st-io-chart") && e.target.closest('[data-st="stat-chart"]')) return;
+        if (!box.contains(e.target)) closePop();
+      };
+      const esc2 = e => {
+        if (e.key !== "Escape") return;
+        e.preventDefault();
+        e.stopPropagation();
+        closePop();
+      };
+      box.detachListeners = () => {
+        document.removeEventListener("pointerdown", off, true);
+        document.removeEventListener("keydown", esc2, true);
+      };
       document.addEventListener("pointerdown", off, true);
       document.addEventListener("keydown", esc2, true);
     }, 0);
@@ -1108,32 +1252,353 @@
     return all.filter(isAg)[0] || null;
   }
   var agentName = function (aid) { var a = null; try { a = aid && window.TSU_AGENTS ? TSU_AGENTS.get(aid) : null; } catch (e) { a = null; } return (a && a.name) || ""; };
-  // 辅助侧栏的 Agent 那一层：跟着的那个 agent 的「任务」一家子（任务清单、后台任务、子 Agent），上面可能还有一张点开看的图片——别的不放
-  // （以前能把对话、输入框放进来；现在输入框在 agent 底部，对话在编辑区：有规律）。标题行写着是哪个 agent（点一下切到它的标签页）
+  // 辅助侧栏会话 metadata（可扩展条目列表：当前显示 Session ID，后续可按项追加更多元数据）
+  function agentSessionId(aid) {
+    if (!aid) return "";
+    var rt = null;
+    try { rt = window.TSU_AGENTS ? TSU_AGENTS.runtime(aid) : null; } catch (e) { rt = null; }
+    var sid = (rt && rt.sid) || (rt && rt.session && rt.session() && rt.session().id) || "";
+    if (!sid) sid = String(aid).replace(/^(?:cc|cx|pi|agy|dsh|ty):/, "");
+    if (String(aid).indexOf("cx:") === 0 && window.TSU_CODEX && TSU_CODEX.real) {
+      sid = TSU_CODEX.real(sid) || sid;
+    }
+    return String(sid || "");
+  }
+  var COPY_ICO = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="5.5" width="7.5" height="7.5" rx="1.5"/><path d="M10.5 5.5V4a1.5 1.5 0 0 0-1.5-1.5H4A1.5 1.5 0 0 0 2.5 4v5A1.5 1.5 0 0 0 4 10.5h1.5"/></svg>';
+  var CHECK_ICO = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3.2 8.4l3.1 3.1 6.5-6.8"/></svg>';
+  function bindCopyHost(el) {
+    if (!el || el._copyBound) return;
+    el._copyBound = true;
+    el.addEventListener("click", function (ev) {
+      var btn = ev.target && ev.target.closest && ev.target.closest(".st-scopy");
+      if (!btn) return;
+      ev.preventDefault();
+      ev.stopPropagation();
+      var val = btn.dataset.copyVal || "", lbl = btn.dataset.copyLabel || "";
+      if (!val) return;
+      var done = function () {
+        btn.classList.add("copied");
+        btn.innerHTML = CHECK_ICO;
+        clearTimeout(btn._ct);
+        btn._ct = setTimeout(function () { btn.classList.remove("copied"); btn.innerHTML = COPY_ICO; }, 1400);
+        toast(lbl ? (enUI() ? "Copied " + lbl : "已复制" + lbl) : (enUI() ? "Copied" : "已复制"));
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(val).then(done, function () {});
+      }
+    });
+  }
+  function sessionMetaDetailHtml(AP, aid) {
+    var en = enUI();
+    if (!aid) return '<div class="st-empty st-noag"><div>' + (en ? "No open session" : "没有打开的会话") + '</div><div class="st-dim">' + (en ? "Open a session to inspect its token ledger and metadata." : "打开一个会话即可查看 Token 明细与元数据。") + "</div></div>";
+    var sid = agentSessionId(aid) || aid;
+    var rt = AP && AP.program && AP.program.rt || (window.TSU_AGENTS && TSU_AGENTS.runtime ? TSU_AGENTS.runtime(aid) : null);
+    var ses = rt && rt.session ? rt.session() : null;
+    var info = (rt && rt.info) || {};
+    var conn = aid.startsWith("agy:") ? "Google Antigravity"
+      : aid.startsWith("cx:") ? "Codex"
+      : aid.startsWith("cc:") ? "Claude Code"
+      : aid.startsWith("pi:") ? "pi"
+      : aid.startsWith("dsh:") ? "DeepSeek Harness"
+      : aid.startsWith("ty:") ? "Teyvat"
+      : "Paimon";
+    var item = null;
+    try {
+      if (aid.startsWith("agy:") && window.TSU_AGY?.list) item = TSU_AGY.list().find(function (x) { return x.sessionId === sid; });
+      else if (aid.startsWith("cx:") && window.TSU_CODEX?.list) item = TSU_CODEX.list().find(function (x) { return x.id === sid; });
+      else if (aid.startsWith("cc:") && window.TSU_CC?.list) item = TSU_CC.list().find(function (x) { return x.id === sid; });
+      else if (aid.startsWith("pi:") && window.TSU_PI?.list) item = TSU_PI.list().find(function (x) { return x.id === sid; });
+      else if (aid.startsWith("dsh:") && window.TSU_DSH?.list) item = TSU_DSH.list().find(function (x) { return x.id === sid; });
+      else if (aid.startsWith("ty:") && window.TSU_TEYVAT?.list) item = TSU_TEYVAT.list().find(function (x) { return x.id === sid; });
+    } catch (_) {}
+    var rowHtml = function (k, vHtml, opt) {
+      opt = opt || {};
+      var cp = opt.copy ? '<button type="button" tabindex="-1" class="st-scopy" data-copy-val="' + esc(opt.copy) + '" data-copy-label="' + esc(opt.copyLabel || k) + '" title="' + esc(en ? "Copy " + k : "复制 " + k) + '">' + COPY_ICO + "</button>" : "";
+      return '<div class="st-meta-row"><span class="st-meta-k">' + esc(k) + '</span><span class="st-meta-v' + (opt.cls ? " " + opt.cls : "") + '"' + (opt.title ? ' title="' + esc(opt.title) + '"' : "") + ">" + vHtml + "</span>" + cp + "</div>";
+    };
+    var tokPair = function (n) {
+      var fmt = window.TSU_FMT_TOK ? TSU_FMT_TOK(n) : String(n);
+      return esc(Number(n).toLocaleString()) + (n >= 1000 ? '<span class="st-meta-sub">(' + esc(fmt) + ")</span>" : "");
+    };
+    var LGD = window.TSU_LEDGER;
+    var rec = LGD && LGD.row ? LGD.row(aid) : null;
+    if (!rec && LGD && LGD.seed) LGD.seed();
+    var tokRows = "";
+    if (rec) {
+      var inT = rec[0] || 0, outT = rec[1] || 0, cacheT = rec[2] || 0, cwT = rec[3] || 0, novel = rec[4] || 0;
+      var rk = LGD.rank(novel || (inT + outT));
+      tokRows += rowHtml(en ? "Rank" : "评级", esc(rk[1]), { cls: "rank ts-lg-r" + rk[2] });
+      if (inT || outT || cacheT) {
+        tokRows += rowHtml(en ? "Input (uncached)" : "输入（不含缓存读）", tokPair(inT));
+        if (cwT > 0) tokRows += rowHtml(en ? "Cache write" : "缓存写入", tokPair(cwT));
+        tokRows += rowHtml(en ? "Output" : "输出", tokPair(outT));
+        tokRows += rowHtml(en ? "Cache read" : "缓存读取", tokPair(cacheT));
+        if (inT + cacheT > 0) {
+          var ratio = ((cacheT / (inT + cacheT)) * 100).toFixed(1) + "%";
+          tokRows += rowHtml(en ? "Cache hit ratio" : "缓存命中率", esc(ratio));
+        }
+        tokRows += rowHtml(en ? "Total" : "合计", tokPair(inT + outT + cacheT));
+      }
+      if (novel > 0) tokRows += rowHtml(en ? "Exp (novel)" : "履历（新词）", tokPair(novel));
+    } else {
+      var pending = LGD && LGD.pending && LGD.pending() > 0;
+      tokRows = '<div class="st-meta-row"><span class="st-meta-k">' + (pending ? (en ? "Syncing ledger…" : "正在同步 Token 履历…") : (en ? "No token records" : "暂无 Token 统计")) + "</span></div>";
+    }
+    var infoRows = rowHtml(en ? "Connector" : "连接器", esc(conn));
+    infoRows += rowHtml("Session ID", esc(sid), { cls: "mono", title: sid, copy: sid, copyLabel: " Session ID" });
+    var model = info.model || ses?.model || item?.model || "";
+    var effort = info.reasoningEffort || item?.reasoningEffort || "";
+    if (model) infoRows += rowHtml(en ? "Model" : "模型", esc(effort ? model + " · " + effort : model), { title: effort ? model + " · " + effort : model });
+    var cwd = info.cwd || ses?.cwd || (rt && rt.cwd && rt.cwd()) || item?.cwd || "";
+    if (cwd) {
+      var h0 = home();
+      var shortCwd = h0 && (cwd === h0 || cwd.indexOf(h0 + "/") === 0) ? "~" + cwd.slice(h0.length) : cwd;
+      infoRows += rowHtml(en ? "Directory" : "工作目录", esc(shortCwd), { cls: "mono", title: cwd, copy: cwd, copyLabel: en ? "directory" : "目录" });
+    }
+    var working = !!window.TSU_BROWSER?.tabActive(AP) || !!(rt && (rt.stream || (rt.state && rt.state() === "working")));
+    var stText = rt?.readOnly || item?.readOnly ? (en ? "Read-only" : "只读")
+      : item?.archived ? (en ? "Archived" : "已归档")
+      : working ? (en ? "Active" : "活跃中")
+      : (en ? "Idle" : "空闲");
+    infoRows += rowHtml(en ? "Status" : "状态", esc(stText));
+    if (ses && Array.isArray(ses.turns)) infoRows += rowHtml(en ? "Turns" : "对话轮次", esc(String(ses.turns.length)));
+    var upd = item?.updatedAt ? Date.parse(item.updatedAt) : (item?.mtime || item?.updated || 0);
+    if (upd && Number.isFinite(upd)) {
+      var dStr = new Date(upd).toLocaleString(en ? "en-US" : "zh-CN", { hour12: false });
+      infoRows += rowHtml(en ? "Updated" : "最近活跃", esc(dStr), { title: dStr });
+    }
+    var srcPath = item?.path || item?.file || info.path || "";
+    if (srcPath) {
+      var shortP = home() && srcPath.indexOf(home() + "/") === 0 ? "~" + srcPath.slice(home().length) : srcPath;
+      infoRows += rowHtml(en ? "Source" : "日志文件", esc(shortP), { cls: "mono", title: srcPath, copy: srcPath, copyLabel: en ? "path" : "路径" });
+    }
+    return '<div class="st-meta-sec">' + tokRows + "</div>" +
+      '<div class="st-meta-sec">' + infoRows + "</div>";
+  }
+  window.addEventListener("tsu-ledger-updated", function () {
+    if (L.side && sideLv() === "meta") allWins().forEach(renderSoon);
+  });
+  function agentMetadata(AP, aid) {
+    if (!aid) return [];
+    var rows = [];
+    var sid = agentSessionId(aid);
+    if (sid) rows.push({ key: "sessionId", label: "Session ID", hideLabel: true, value: sid, copy: sid, copyLabel: " Session ID", mono: true });
+    return rows;
+  }
+  var histFilter = "all";
+  var HT_EDIT_RE = /^(Edit|MultiEdit|Write|NotebookEdit|edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content|apply_patch)$/i;
+  var HT_CMD_RE = /^(Bash|shell|local_shell|run_command|exec_command|command_status)$/i;
+  var HT_SUB_RE = /^(Agent|Task|invoke_subagent|subagent)$/i;
+  function htClock(ms) {
+    if (!ms || !Number.isFinite(ms)) return "";
+    var d = new Date(ms);
+    return ("0" + d.getHours()).slice(-2) + ":" + ("0" + d.getMinutes()).slice(-2);
+  }
+  function htDur(ms) {
+    if (!ms || ms < 1000) return "";
+    var s = Math.round(ms / 1000);
+    if (s < 60) return s + "s";
+    var m = Math.floor(s / 60);
+    if (m < 60) return m + "m" + (s % 60 ? " " + (s % 60) + "s" : "");
+    return Math.floor(m / 60) + "h " + (m % 60) + "m";
+  }
+  function htTok(n) {
+    if (!n || n <= 0) return "";
+    if (n >= 1e6) return (n / 1e6).toFixed(1).replace(/\.0$/, "") + "M";
+    if (n >= 1e3) return (n / 1e3).toFixed(n >= 1e4 ? 0 : 1).replace(/\.0$/, "") + "k";
+    return String(Math.round(n));
+  }
+  function htFilePath(p) {
+    var inp = p && p.input;
+    if (!inp || typeof inp !== "object") return "";
+    var raw = inp.file_path || inp.path || inp.Path || inp.TargetFile || inp.notebook_path || inp.target || "";
+    if (typeof raw !== "string" || !raw) return "";
+    var clean = raw.replace(/\\/g, "/").replace(/\/+$/, "");
+    var base = clean.split("/").pop() || clean;
+    return base.slice(0, 48);
+  }
+  function historyTimelineHtml(AP, aid) {
+    var en = enUI();
+    if (!aid || !AP) return "";
+    var rt = (AP.program && AP.program.rt) || (window.TSU_AGENTS && TSU_AGENTS.runtime ? TSU_AGENTS.runtime(aid) : null);
+    var ses = rt && rt.session ? rt.session() : null;
+    var turns = (ses && ses.turns) || [];
+    var liveTurn = rt && rt.stream ? rt.stream.turn : null;
+    var items = [], prevBeforeComp = false, nAll = 0, nFiles = 0, nCmd = 0, nErr = 0;
+    for (var i = 0; i < turns.length; i++) {
+      var t = turns[i];
+      if (!t) continue;
+      if (t.compact) {
+        items.push({ kind: "sep", at: t.at || 0, label: en ? "Context compacted" : "上下文已压缩" });
+        prevBeforeComp = false;
+        continue;
+      }
+      if (prevBeforeComp && !t.beforeCompaction) {
+        items.push({ kind: "sep", at: t.at || 0, label: en ? "Context compacted" : "上下文已压缩" });
+      }
+      prevBeforeComp = !!t.beforeCompaction;
+      var hasErr = !!(t.error || (window.TSU_TERM && TSU_TERM.turnHasError && TSU_TERM.turnHasError(t)));
+      var askRaw = t.ask != null ? String(t.ask) : "";
+      var askClean = askRaw.replace(/\s+/g, " ").trim();
+      if (t.system && !hasErr && !askClean) continue;
+      if (t.ask === undefined && !hasErr && !(t.parts && t.parts.length)) continue;
+      var files = new Set(), cmdN = 0, subN = 0, errN = t.error ? 1 : 0, firstT = 0, lastT = 0;
+      var parts = t.parts || [];
+      for (var j = 0; j < parts.length; j++) {
+        var p = parts[j];
+        if (!p) continue;
+        if (p.t0 && (!firstT || p.t0 < firstT)) firstT = p.t0;
+        if (p.t1 && p.t1 > lastT) lastT = p.t1;
+        if (p.status === "error" || p.isError || p.is_error) { errN++; hasErr = true; }
+        if (p.kind !== "tool") continue;
+        var pn = String(p.name || "");
+        if (HT_EDIT_RE.test(pn)) {
+          var bn = htFilePath(p);
+          files.add(bn || ("file-" + files.size));
+        } else if (HT_CMD_RE.test(pn)) cmdN++;
+        else if (HT_SUB_RE.test(pn)) subN++;
+      }
+      var live = liveTurn === t;
+      var ms = Number(t.ms || t.duration || (t.stats && t.stats.ms) || 0);
+      if (!ms && !live) {
+        var endAt = t.last || (t.stats && t.stats.at) || lastT || 0;
+        var startAt = t.at || firstT || 0;
+        if (endAt > startAt && endAt - startAt < 86400000) ms = endAt - startAt;
+      }
+      var u = t.usage || (t.stats && t.stats.usage) || t.stats || null;
+      var tok = 0;
+      if (u && typeof u === "object") {
+        tok = (Number(u.input_tokens || u.in || u.input || 0) || 0) + (Number(u.output_tokens || u.out || u.output || 0) || 0);
+      }
+      var title = askClean || (t.system ? (en ? "System event" : "系统事件") : hasErr ? (en ? "Request error" : "请求异常") : (en ? "Turn #" + (nAll + 1) : "第 " + (nAll + 1) + " 轮"));
+      if (title.length > 110) title = title.slice(0, 109) + "…";
+      var fileNames = Array.from(files).filter(function (f) { return f.indexOf("file-") !== 0; });
+      nAll++;
+      if (files.size > 0) nFiles++;
+      if (cmdN > 0) nCmd++;
+      if (hasErr) nErr++;
+      items.push({
+        kind: "turn", idx: i, num: nAll, title: title, at: t.at || firstT || 0,
+        live: live, hasErr: hasErr, errN: errN,
+        filesN: files.size, fileTip: fileNames.slice(0, 12).join(", ") + (fileNames.length > 12 ? " …" : ""),
+        cmdN: cmdN, subN: subN, ms: ms, tok: tok,
+      });
+    }
+    var pills = [
+      ["all", en ? "All" : "全部", nAll],
+      ["files", en ? "Files" : "改文件", nFiles],
+      ["cmd", en ? "Commands" : "命令", nCmd],
+      ["err", en ? "Errors" : "错误", nErr],
+    ];
+    var bar = '<div class="st-ht-bar" role="tablist">' + pills.map(function (pl) {
+      var on = histFilter === pl[0];
+      return '<button type="button" role="tab" aria-selected="' + on + '" class="st-ht-pill' + (on ? " on" : "") + (pl[0] === "err" && pl[2] > 0 ? " has-err" : "") + '" data-st="hist-filt-' + pl[0] + '">' +
+        esc(pl[1]) + (pl[2] > 0 && pl[0] !== "all" ? '<span class="st-ht-pc">' + pl[2] + "</span>" : "") + "</button>";
+    }).join("") + "</div>";
+    var rev = localStorage.getItem("st-hist-rev") === "1";
+    var view = items.filter(function (it) {
+      if (it.kind === "sep") return histFilter === "all";
+      if (histFilter === "files") return it.filesN > 0;
+      if (histFilter === "cmd") return it.cmdN > 0;
+      if (histFilter === "err") return it.hasErr;
+      return true;
+    });
+    if (rev) view = view.slice().reverse();
+    // Collapse consecutive or edge compaction dividers
+    var clean = [];
+    for (var k = 0; k < view.length; k++) {
+      if (view[k].kind === "sep" && (!clean.length || clean[clean.length - 1].kind === "sep")) continue;
+      clean.push(view[k]);
+    }
+    while (clean.length && clean[clean.length - 1].kind === "sep") clean.pop();
+    var body;
+    if (!nAll) {
+      body = '<div class="st-ht-empty">' + esc(en ? "No turns recorded yet" : "暂无对话记录") + "</div>";
+    } else if (!clean.length) {
+      body = '<div class="st-ht-empty">' + esc(en ? "No matching turns" : "没有符合筛选条件的轮次") + "</div>";
+    } else {
+      body = '<div class="st-ht-list">' + clean.map(function (it) {
+        if (it.kind === "sep") {
+          return '<div class="st-ht-sep"><span>' + esc(it.label) + (it.at ? " · " + htClock(it.at) : "") + "</span></div>";
+        }
+        var chips = [];
+        if (it.filesN > 0) chips.push('<span class="st-ht-chip"' + (it.fileTip ? ' title="' + esc(it.fileTip) + '"' : "") + ">" + (en ? it.filesN + (it.filesN === 1 ? " file" : " files") : "改 " + it.filesN + " 文件") + "</span>");
+        if (it.cmdN > 0) chips.push('<span class="st-ht-chip">' + (en ? it.cmdN + " cmd" : it.cmdN + " 命令") + "</span>");
+        if (it.subN > 0) chips.push('<span class="st-ht-chip">' + (en ? it.subN + " sub" : it.subN + " 子代理") + "</span>");
+        if (it.errN > 0) chips.push('<span class="st-ht-chip is-err">' + (en ? it.errN + " err" : it.errN + " 错误") + "</span>");
+        var dTxt = it.live ? (en ? "running" : "运行中") : htDur(it.ms);
+        if (dTxt) chips.push('<span class="st-ht-chip is-dim">' + esc(dTxt) + "</span>");
+        var tTxt = htTok(it.tok);
+        if (tTxt) chips.push('<span class="st-ht-chip is-dim">' + esc(tTxt) + " tok</span>");
+        var stCls = it.live ? " is-live" : it.hasErr ? " is-err" : "";
+        return '<button type="button" class="st-ht-row' + stCls + '" data-st="hist-jump-' + it.idx + '" title="' + esc(it.title) + '">' +
+          '<span class="st-ht-rail"><i class="st-ht-dot"></i></span>' +
+          '<span class="st-ht-main">' +
+            '<span class="st-ht-top"><span class="st-ht-title">' + esc(it.title) + '</span>' +
+            (it.at ? '<span class="st-ht-time">' + htClock(it.at) + "</span>" : "") + "</span>" +
+            (chips.length ? '<span class="st-ht-meta">' + chips.join('<span class="st-ht-mid">·</span>') + "</span>" : "") +
+          "</span></button>";
+      }).join("") + "</div>";
+    }
+    return '<div class="st-ht">' + bar + body + "</div>";
+  }
   function sideBody(tw, S) {
     var sc = S.side.querySelector(".st-scomp");
     if (sc && !sc.hidden) { sc.hidden = true; S.sideShown = false; }
     S.side.classList.remove("chat");
     var AP = agentPaneFor(tw), aid = AP && AP.program.agentId, nm = agentName(aid);
+    var hdr = S.side.querySelector(".st-sidehdr");
+    bindCopyHost(hdr);
     var lab = S.side.querySelector(".st-sagent");
-    if (!lab) { lab = document.createElement("span"); lab.className = "st-sagent"; S.side.querySelector(".st-sidehdr").prepend(lab); }
-    var lh = aid ? '<span class="st-cut">' + esc(nm || aid) + "</span>" : "";
+    if (!lab) { lab = document.createElement("span"); lab.className = "st-sagent"; hdr.prepend(lab); }
+    var displayName = nm || aid || "";
+    var lh = aid ? '<span class="st-cut">' + esc(displayName) + "</span>" : "";
     if (lab.dataset.h !== lh) { lab.dataset.h = lh; lab.innerHTML = lh; }
     lab.hidden = !aid;
     lab.classList.toggle("away", !!aid && AP !== tw.ws.active);
     lab.classList.toggle("busy", !!window.TSU_BROWSER?.tabActive(AP)); // 在跑：标志是橙的；闲着是灰的
-    var fam = familyHost() === "side" && AP ? familyHtml(AP, subsInFoot(tw) ? ["todo", "bg"] : null) : ""; // 子 Agent 在面板的 Agent 那一层时，这里只放任务清单、后台任务
-    var empty = aid ? "" :
-      '<div class="st-empty st-noag"><div>没有打开的 agent</div><div class="st-dim">打开或新建一个 agent，这里是它的任务清单、后台任务和子 Agent</div>' + (!window.TSU_CONNECTORS || TSU_CONNECTORS.on("paimon") ? '<button type="button" class="st-btn" data-st="new-agent">新建 Agent</button>' : "") + "</div>"; // Paimon Code 连接器关了：没有「新建 Agent」
-    var html = (S.previewImg ? '<div class="st-sec st-prev"><div class="st-prevh"><span class="st-cut">预览 · ' + esc(S.previewImg.title || "") + '</span><span class="st-fill"></span><span class="st-x" data-st="preview-close" title="关闭预览">×</span></div><div class="st-prevb"><img src="' + esc(S.previewImg.src) + '" alt=""></div></div>' : "") +
-      (fam || (S.previewImg ? "" : empty));
+    var nameCopy = hdr.querySelector(".st-scopy-name");
+    if (!nameCopy) {
+      nameCopy = document.createElement("button");
+      nameCopy.type = "button";
+      nameCopy.tabIndex = -1;
+      nameCopy.className = "st-scopy st-scopy-name";
+      nameCopy.innerHTML = COPY_ICO;
+      hdr.appendChild(nameCopy);
+    }
+    nameCopy.hidden = !aid || !displayName;
+    nameCopy.dataset.copyVal = displayName;
+    nameCopy.dataset.copyLabel = enUI() ? "name" : "名称";
+    nameCopy.title = enUI() ? "Copy name" : "复制名称";
+    var metaEl = S.side.querySelector(".st-smeta");
+    if (metaEl) metaEl.hidden = true;
+    var metaView = S.side.querySelector(".st-meta-view");
+    var isMetaTab = sideLv() === "meta";
     var sb = S.side.querySelector(".st-sbody");
+    if (isMetaTab && metaView) {
+      if (metaEl) metaEl.hidden = true;
+      sb.hidden = true;
+      metaView.hidden = false;
+      bindCopyHost(metaView);
+      var mvh = sessionMetaDetailHtml(AP, aid);
+      if (metaView.dataset.h !== mvh) { metaView.dataset.h = mvh; metaView.innerHTML = mvh; }
+      return;
+    }
+    if (metaView) metaView.hidden = true;
+    var timeline = aid && AP ? historyTimelineHtml(AP, aid) : "";
+    var showFam = localStorage.getItem("st-hist-fam") === "1";
+    var fam = showFam && familyHost() === "side" && AP ? familyHtml(AP, subsInFoot(tw) ? ["todo", "bg"] : null) : "";
+    var enEmpty = enUI();
+    var empty = aid ? "" :
+      '<div class="st-empty st-noag"><div>' + (enEmpty ? "No open session" : "没有打开的会话") + '</div><div class="st-dim">' + (enEmpty ? "Open or start a session to browse turns and jump straight to milestones." : "打开或新建一个会话，这里会显示每轮时间线并支持一键跳转。") + "</div>" + (!window.TSU_CONNECTORS || TSU_CONNECTORS.on("paimon") ? '<button type="button" class="st-btn" data-st="new-agent">' + (enEmpty ? "New Agent" : "新建 Agent") + "</button>" : "") + "</div>";
+    var html = (S.previewImg ? '<div class="st-sec st-prev"><div class="st-prevh"><span class="st-cut">预览 · ' + esc(S.previewImg.title || "") + '</span><span class="st-fill"></span><span class="st-x" data-st="preview-close" title="关闭预览">×</span></div><div class="st-prevb"><img src="' + esc(S.previewImg.src) + '" alt=""></div></div>' : "") +
+      (timeline || fam ? timeline + fam : (S.previewImg ? "" : empty));
     sb.hidden = false;
     if (S.sideHtml !== html && !famPress) { var top = sb.scrollTop; S.sideHtml = html; sb.innerHTML = html; applyFold(sb); sb.scrollTop = top; }
   }
-  // 正按在「任务」一家子上：先不换内容（每秒重画一次用时；这时换了，这一下点击就丢了）
+  // 正按在「任务」一家子或时间线上：先不换内容（每秒重画一次用时；这时换了，这一下点击就丢了）
   var famPress = false;
-  document.addEventListener("pointerdown", function (e) { famPress = !!(e.target && e.target.closest && e.target.closest(".st-fam")); }, true);
+  document.addEventListener("pointerdown", function (e) { famPress = !!(e.target && e.target.closest && e.target.closest(".st-fam, .st-ht")); }, true);
   ["pointerup", "pointercancel"].forEach(function (t) { document.addEventListener(t, function () { setTimeout(function () { famPress = false; }, 0); }, true); });
   // 新建一个 agent，在新标签页里开（同标签栏「+」里的「新建 Agent」；Claude App 风格是开一张新会话的草稿）
   function newAgent(tw) {
@@ -1145,7 +1610,14 @@
   }
   function render(tw) {
     if (!tw || !tw.open || !termapp()) return;
-    if (!tw.stViewBack) { tw.stViewBack = true; if (L.leftView && L.leftView !== "agents" && (VIEWS[L.leftView] || /^(search|extensions)$/.test(L.leftView))) setTimeout(function () { showView(tw, L.leftView, false, true); }, 0); } // 上次主侧栏里开着的视图
+    if (!tw.stViewBack) {
+      tw.stViewBack = true;
+      if (tw.side && tw.side.takeLegacyTabsPref && tw.side.takeLegacyTabsPref()) { L.leftView = "tabs"; saveL(); }
+      var initV = (L.leftView && (L.leftView === "tabs" || L.leftView === "agents" || VIEWS[L.leftView] || /^(search|extensions)$/.test(L.leftView))) ? L.leftView : "agents";
+      tw.stView = initV;
+      if (tw.side && tw.side.setView) tw.side.setView(initV);
+      setTimeout(function () { showView(tw, initV, false, true); }, 0);
+    }
     var S = parts(tw), P = tw.ws.active, els = list(P);
     if (tw.sideForce && tw.sideForce !== P) tw.sideForce = null; // 离开了点开过侧栏的那一页：下次再来照旧收起
     var sideV = sideVis(tw);
@@ -1159,7 +1631,8 @@
       var hb0 = S.side.querySelector('[data-st="side-views"]');
       if (!hb0.innerHTML) hb0.innerHTML = ICO.more;
       S.side.classList.toggle("st-lv-global", lvG);
-      S.side.querySelectorAll(".st-sidelv > button").forEach(function (b) { b.classList.toggle("on", b.dataset.st === (lvG ? "side-lv-global" : "side-lv-agent")); });
+      var curLv = sideLv() === "meta" ? "side-lv-meta" : "side-lv-agent";
+      S.side.querySelectorAll(".st-sidelv > button").forEach(function (b) { b.classList.toggle("on", b.dataset.st === curLv); });
       gh.hidden = !lvG;
     }
     // 一块出错不连累别的（后面的标题栏布局按钮、面包屑照样画）；错还是报出去
@@ -1190,31 +1663,144 @@
     try { syncAct(tw); } catch (e) { later(e); }
     layBar(tw);
     crumbs(tw);
+    syncWorkspaceMinSize(tw, S);
   }
-  // ---- 状态栏最右边：整机的 CPU、GPU、内存、磁盘剩余（同菜单栏上的系统状态小工具；用户 2026-10-13）——右键状态栏选显示哪几个，点一下打开活动监视器。
-  //   App 里两秒问一次原生（system.load：不起进程）；老版本的 App、Linux 版用一条很轻的命令兜底。窗口看不见、状态栏关着时不读 ----
-  var STATS = [["cpu", "处理器", "CPU"], ["gpu", "图形处理器", "GPU"], ["mem", "内存", "Memory"], ["disk", "磁盘剩余", "Disk Free"]];
-  // ---- 状态栏左边：当前标签页的 agent 的 5 小时 / 7 天用量和上下文（输入框下面那行「状态信息」关着时，放到这里；用户 2026-10-28）——右键状态栏选显示哪几样 ----
-  var showAgentUsageInStatusBar = false;
-  var AGU = [["five", "5 小时用量", "5-Hour Usage"], ["week", "7 天用量", "7-Day Usage"], ["ctx", "上下文", "Context"]];
-  var aguOn = function () { var s0 = getv("statusAgent"); return Array.isArray(s0) ? s0 : AGU.map(function (x) { return x[0]; }); };
-  function agentUsage(prog) {
-    var aid = prog && prog.agentId, A = window.TSU_AGENTS;
-    if (!showAgentUsageInStatusBar || !aid || !A || !A.runtime || acfg().footInfo !== false) return "";
-    var rt = null; try { rt = A.runtime(aid); } catch (e) { rt = null; }
-    if (!rt) return "";
-    var on = aguOn(), L0 = null, c = null;
-    try { L0 = rt.limits ? rt.limits() : null; c = rt.ctx ? rt.ctx() : null; } catch (e) { return ""; }
-    // 同右边的系统状态一样的写法（名字 数，一样的颜色、间距）：5 小时 63%　7 天 8%　上下文 19%
-    var en = enUI(), pc = function (v) { return typeof v === "number" && isFinite(v) ? Math.round(v) + "%" : ""; }, bits = [];
-    var item = function (k, name, v, tip) { bits.push('<span class="st-item st-agu" data-agu="' + k + '" title="' + esc(tip) + '">' + esc(name + " " + v) + "</span>"); };
-    if (on.indexOf("five") >= 0 && L0 && pc(L0.five)) item("five", en ? "5h" : "5 小时", pc(L0.five), en ? "5-hour usage limit used" : "5 小时用量已用");
-    if (on.indexOf("week") >= 0 && L0 && pc(L0.week)) item("week", en ? "7d" : "7 天", pc(L0.week), en ? "7-day usage limit used" : "7 天用量已用");
-    if (on.indexOf("ctx") >= 0 && c && c.window && c.tokens) item("ctx", en ? "Context" : "上下文", Math.round(c.pct) + "%", en ? "Context window used" : "上下文已用");
-    return bits.join('<span class="st-gap"></span>');
+  // 非聚焦模式下窗口最小宽高 = 聚焦内容区最小宽高（380×300）+ 当前可见外围区（活动栏、主侧栏、辅助侧栏、顶栏、状态栏）
+  var lastMinSig = "", minSizeRaf = 0;
+  function bindMinSizeWatch(tw, S) {
+    var lab = (S && S.lab) || (tw && tw.el && tw.el.querySelector(".tlab"));
+    if (!lab || lab._minWatched) return;
+    lab._minWatched = true;
+    var kick = function () { syncWorkspaceMinSize(tw, parts(tw)); };
+    try {
+      var mo = new MutationObserver(kick);
+      mo.observe(lab, { attributes: true, attributeFilter: ["class", "style"] });
+      var pan = tw.el.querySelector(".st-panel");
+      if (pan) mo.observe(pan, { attributes: true, attributeFilter: ["class", "style"] });
+      var st = tw.el.querySelector(".st-status");
+      if (st) mo.observe(st, { attributes: true, attributeFilter: ["hidden", "style"] });
+    } catch (e) {}
+    try {
+      if (typeof ResizeObserver === "function") {
+        var ro = new ResizeObserver(kick);
+        [".st-act", ".tside", ".st-aside", ".st-panel"].forEach(function (sel) {
+          var n = tw.el.querySelector(sel);
+          if (n) ro.observe(n);
+        });
+      }
+    } catch (e) {}
   }
-  var LOAD = { v: null, busy: false, prev: null };
-  var statsOn = function () { var s0 = getv("statusStats"); return Array.isArray(s0) ? s0 : STATS.map(function (x) { return x[0]; }); };
+  function syncWorkspaceMinSize(tw, S) {
+    if (!tw || !tw.el) return;
+    bindMinSizeWatch(tw, S);
+    if (!window.nadosNative?.local || root.classList.contains("st-focus") || root.classList.contains("st-phone")) return;
+    if (minSizeRaf) cancelAnimationFrame(minSizeRaf);
+    minSizeRaf = requestAnimationFrame(function () {
+      minSizeRaf = 0;
+      if (!tw || !tw.open || root.classList.contains("st-focus")) return;
+      var el = tw.el, lab = (S && S.lab) || el.querySelector(".tlab");
+      var ecol = el.querySelector(".st-ecol");
+      var ecolR = ecol ? ecol.getBoundingClientRect() : null;
+      var wOf = function (node) { return node && node.offsetParent ? Math.round(node.getBoundingClientRect().width) : 0; };
+      var hOf = function (node) { return node && node.offsetParent ? Math.round(node.getBoundingClientRect().height) : 0; };
+      var sideHidden = !!(lab && (lab.classList.contains("off") || lab.classList.contains("ts-drawer")));
+      var asideShown = !!(lab && lab.classList.contains("st-aside-on"));
+      var actW = wOf(el.querySelector(".st-act"));
+      var sideW = sideHidden ? 0 : (wOf(el.querySelector(".tside")) + wOf(el.querySelector(".ts-grip")) + 6);
+      var asideW = asideShown ? (wOf(el.querySelector(".st-aside")) + wOf(el.querySelector(".tlab > .st-grip"))) : 0;
+      var padX = lab ? Math.round((parseFloat(getComputedStyle(lab).paddingLeft) || 0) + (parseFloat(getComputedStyle(lab).paddingRight) || 0) + 4) : 12;
+      var fallbackChromeW = actW + sideW + asideW + padX;
+      var chromeW = (ecolR && ecolR.width > 382) ? Math.max(0, Math.round(innerWidth - ecolR.width)) : fallbackChromeW;
+      var barH = hOf(el.querySelector(".bar"));
+      var statusH = hOf(el.querySelector(".st-status"));
+      var panelNode = el.querySelector(".st-panel.on");
+      var panelH = panelNode && panelNode.offsetParent ? Math.min(160, hOf(panelNode)) : 0;
+      var padY = lab ? Math.round((parseFloat(getComputedStyle(lab).paddingTop) || 0) + (parseFloat(getComputedStyle(lab).paddingBottom) || 0) + 4) : 8;
+      var fallbackChromeH = barH + statusH + panelH + padY;
+      var chromeH = (ecolR && ecolR.height > 302) ? Math.max(0, Math.round(innerHeight - ecolR.height)) : fallbackChromeH;
+      var minW = 380 + chromeW;
+      var minH = 300 + chromeH;
+      var sig = minW + "x" + minH;
+      if (sig === lastMinSig) return;
+      lastMinSig = sig;
+      nadosNative.call("window.minSize", { w: minW, h: minH }).catch(function () {});
+    });
+  }
+  function kickMinSize() {
+    var tw = window.TSU_TERM && TSU_TERM.front && TSU_TERM.front();
+    if (tw) syncWorkspaceMinSize(tw, parts(tw));
+  }
+  document.addEventListener("studio-focus-group", function () { lastMinSig = ""; setTimeout(kickMinSize, 30); });
+  window.addEventListener("pointerup", function () { setTimeout(kickMinSize, 0); }, true);
+  window.addEventListener("resize", kickMinSize);
+  // ---- 状态栏右侧的系统读数，右键可逐项显示或隐藏。
+  //   App 里两秒问一次原生（system.load：不起进程）；老版本的 App、Linux 版用一条很轻的命令兜底。Mac 后台只保留低频采样，状态栏关着时不读 ----
+  const RATE_KEYS = ["diskIO", "networkIO"];
+  const STATS = [
+    ["cpu", "处理器", "CPU"], ["gpu", "图形处理器", "GPU"], ["mem", "内存", "Memory"],
+    ["disk", "磁盘剩余", "Disk Free"], ["diskIO", "磁盘读写", "Disk Read / Write"],
+    ["networkIO", "网络上行与下行", "Network Upload / Download"], ["battery", "电池", "Battery"]
+  ];
+  const LOAD = { v: null, busy: false, prev: null, rates: {}, battery: null, nextBattery: 0, readingBattery: false };
+  function statAvailable(key) {
+    if (key === "battery") return !!LOAD.battery;
+    return !RATE_KEYS.includes(key) || !!appInfo?.systemIO;
+  }
+  function statsOn(includeUnavailable = false) {
+    // Keep the existing selection (including a hidden battery) when adding rates.
+    const saved = getv("statusStats"), rates = getv("statusRates");
+    return STATS.map(x => x[0]).filter(key => {
+      if (!includeUnavailable && !statAvailable(key)) return false;
+      if (RATE_KEYS.includes(key)) return !Array.isArray(rates) || rates.includes(key);
+      return !Array.isArray(saved) || saved.includes(key);
+    });
+  }
+  // Use a separate baseline per window and device. A new drive, an interface
+  // reset or a long pause should never show as a burst of traffic.
+  function byteRates(key, devices, now, maxInterval) {
+    const previous = LOAD.rates[key];
+    if (key === "networkIO" && (!devices || !previous || now <= previous.time || now - previous.time > maxInterval))
+      networkSamples.length = 0;
+    if (!devices) { delete LOAD.rates[key]; return null; }
+    const seconds = previous ? (now - previous.time) / 1000 : 0;
+    if (previous && seconds >= 0 && seconds < .1) return LOAD.v?.[key] || null;
+    LOAD.rates[key] = { time: now, devices };
+    if (!previous || seconds <= 0 || seconds > maxInterval / 1000) return null;
+    const totals = [0, 0];
+    for (const [id, pair] of Object.entries(devices)) {
+      const before = previous.devices[id];
+      if (!before) continue;
+      for (let i = 0; i < 2; i++) {
+        let delta = pair[i] - before[i];
+        // Some macOS interfaces expose only the low word even in if_data64.
+        if (key === "networkIO" && before[i] >= 0xc0000000 && before[i] < 0x100000000 && pair[i] < 0x40000000) delta += 0x100000000;
+        if (delta > 0) totals[i] += delta / seconds;
+      }
+    }
+    if (key === "networkIO") {
+      networkSamples.push({start:previous.time, end:now, rates:totals});
+      const since = now - 6000;
+      while (networkSamples[0].end <= since) networkSamples.shift();
+      const elapsed = now - Math.max(since, networkSamples[0].start);
+      return totals.map((_, i) => networkSamples.reduce((sum, s) =>
+        sum + s.rates[i] * (s.end - Math.max(since, s.start)), 0) / elapsed);
+    }
+    return totals;
+  }
+  // Battery changes much less often than CPU. Keep the last sample when
+  // unchecked so it can still be re-enabled from the menu.
+  function sampleBattery() {
+    if (LOAD.readingBattery || Date.now() < LOAD.nextBattery || !appInfo?.commands?.includes("system.status")) return;
+    if (LOAD.battery && !statsOn().includes("battery")) return;
+    LOAD.readingBattery = true;
+    window.nadosNative.call("system.status", {}).then(status => {
+      const battery = status?.battery;
+      LOAD.battery = Number.isFinite(battery?.level) ? battery : null;
+      LOAD.nextBattery = Date.now() + (LOAD.battery ? 15000 : 300000);
+      allWins().forEach(statusSoon);
+    }).catch(() => { LOAD.nextBattery = Date.now() + 30000; })
+      .finally(() => { LOAD.readingBattery = false; });
+  }
   var enUI = function () { return !!(window.TSU_I18N && TSU_I18N.lang && TSU_I18N.lang() === "en"); };
   // Keep one sampler while the status bar is visible. Each line on stdin requests
   // one sample, so hiding the window never leaves a polling loop in PowerShell.
@@ -1270,27 +1856,186 @@
     active.write(mode+"\n").catch(() => { if (windowsSampler === active) stopWindowsSampler(); });
     return promise;
   }
-  document.addEventListener("visibilitychange", () => { if (document.hidden) stopWindowsSampler(); });
+  const statHistory = Object.fromEntries(STATS.map(([key]) => [key, []]));
+  const networkSamples = [];
+  const statNames = {cpu:"CPU", gpu:"GPU", mem:"Mem", disk:"Disk", battery:"Battery"};
+  // Bound writes to one hour-sized shard. Keep recent raw samples for short sessions.
+  const hourMs = 3600000;
+  let statStore, lastSave = 0, historyFile = "", restoring = false, writing = false, lastBackup = 0, archivedUntil = 0;
+  // Keep a bounded disk copy independent of WebKit's origin and cache.
+  async function restoreStatFile(store) {
+    const local = LOC();
+    if (!local || window.nadosNative?.remote || !local.ready) return;
+    restoring = true;
+    try {
+      const host = await local.ready;
+      if (store !== statStore || !host?.home || window.nadosNative?.platform !== "macos") return;
+      const path = host.home + "/Library/Application Support/Vibing Studio/resource-history-v1.json";
+      historyFile = path;
+      const saved = JSON.parse(new TextDecoder().decode(await local.read(path, {max:4000000})));
+      if (store !== statStore) return;
+      const now = Date.now();
+      for (const [key, samples] of Object.entries(statHistory)) {
+        if (!Array.isArray(saved?.[key])) continue;
+        const merged = new Map(samples.map(s => [s.time,s]));
+        for (const row of saved[key]) {
+          if (!Array.isArray(row) || !row.every(Number.isFinite)) continue;
+          const [time,...rates] = row;
+          if (time > now-24*hourMs && time <= now && rates.length === (RATE_KEYS.includes(key) ? 2 : 1)) {
+            lastBackup = Math.max(lastBackup, time);
+            if (!merged.has(time)) merged.set(time,{time,rates});
+          }
+        }
+        statHistory[key] = Array.from(merged.values()).sort((a,b) => a.time-b.time);
+      }
+      archivedUntil = 0;
+      const chart = popEl?.querySelector(".st-io-chart");
+      if (chart) updateStatCharts(chart);
+    } catch (_) { /* First launch or missing backup. Keep the hourly cache. */ }
+    finally {
+      if (store === statStore) {
+        restoring = false;
+        if (Date.now()-lastBackup >= 60000) backupStats(Date.now());
+      }
+    }
+  }
+  function backupStats(now) {
+    if (!historyFile || restoring || writing || !Object.values(statHistory).some(a => a.length)) return;
+    const data = {};
+    for (const [key,samples] of Object.entries(statHistory)) {
+      data[key] = samples.map(s => [s.time,...s.rates.map(Math.round)]);
+    }
+    writing = true;
+    LOC().write(historyFile, JSON.stringify(data)).then(() => { lastBackup = now; },
+      err => console.warn("Resource history write failed",err)).finally(() => { writing = false; });
+  }
+  function restoreStats(now) {
+    const store = LOC()?.hostKey?.("st-stats-v1") || "st-stats-v1";
+    if (store === statStore) return;
+    statStore = store;
+    historyFile = "";
+    archivedUntil = lastBackup = lastSave = 0;
+    restoreStatFile(store);
+    for (const samples of Object.values(statHistory)) samples.length = 0;
+    for (let h = Math.floor(now/hourMs)-24; h <= Math.floor(now/hourMs); h++) {
+      try {
+        const saved = JSON.parse(localStorage.getItem(store + ":" + h%25) || "null");
+        if (saved?.hour !== h) continue;
+        for (const [key, samples] of Object.entries(statHistory)) {
+          for (const [time, ...rates] of saved[key] || []) {
+            if (time > now-24*hourMs && time <= now && rates.every(Number.isFinite) &&
+                rates.length === (RATE_KEYS.includes(key) ? 2 : 1)) samples.push({time,rates});
+          }
+        }
+      } catch (_) {}
+    }
+  }
+  function saveStats(now) {
+    if (!statStore || now === lastSave) return;
+    const hour = Math.floor(now/hourMs), saved = {hour};
+    for (const [key, samples] of Object.entries(statHistory)) {
+      saved[key] = [];
+      for (let i = samples.length-1; i >= 0 && samples[i].time >= hour*hourMs; i--)
+        saved[key].push([samples[i].time, ...samples[i].rates.map(Math.round)]);
+      saved[key].reverse();
+    }
+    try { localStorage.setItem(statStore + ":" + hour%25, JSON.stringify(saved)); } catch (_) {}
+    lastSave = now;
+    if (now-lastBackup >= 60000) backupStats(now);
+  }
+  window.addEventListener("pagehide", () => saveStats(Date.now()));
+  function recordStats(now, on, v) {
+    restoreStats(now);
+    const archive = Math.floor((now-300000)/30000)*30000;
+    const values = {cpu:v.cpu, gpu:v.gpu, mem:v.memUsed, disk:v.diskFree, battery:LOAD.battery?.level,
+      diskIO:v.diskIO, networkIO:v.networkIO};
+    for (const [key, value] of Object.entries(values)) {
+      const samples = statHistory[key];
+      if (on.includes(key) && value != null) {
+        const rates = Array.isArray(value) ? value : [value];
+        if (rates.every(Number.isFinite) && now > (samples.at(-1)?.time || 0)) samples.push({time:now,rates});
+      }
+      while (samples.length && samples[0].time < now - 24*hourMs) samples.shift();
+      // Archive complete buckets with the same averages shown in the 1h view.
+      // Dropping all but the last reading changed the shape five minutes later.
+      if (archive > archivedUntil && samples.length > 1) {
+        let end = samples.length;
+        while (end && samples[end-1].time >= archive) end--;
+        let start = end;
+        while (start && samples[start-1].time >= archivedUntil) start--;
+        if (end-start > 1) {
+          const kept = chartSamples(samples.slice(start,end),30000);
+          samples.splice(start,end-start,...kept.map(({time,rates}) => ({time,rates})));
+        }
+      }
+    }
+    archivedUntil = archive;
+    if (now-lastSave >= 10000 || Math.floor(now/hourMs) !== Math.floor(lastSave/hourMs)) saveStats(now);
+    if (lastBackup && now-lastBackup < 10000 && on.some(k => statHistory[k]?.length === 1 && statHistory[k][0].time === now)) backupStats(now);
+    const chart = popEl?.querySelector(".st-io-chart");
+    if (chart) updateStatCharts(chart);
+  }
+  function pauseLoad(keepPinned = false) {
+    networkSamples.length = 0;
+    if (popEl?.statAnchor && !(keepPinned && popEl.pinned)) closePop();
+    LOAD.rates = {};
+    stopWindowsSampler();
+  }
+  let nextHiddenSample = 0;
+  document.addEventListener("visibilitychange", () => {
+    nextHiddenSample = 0;
+    if (document.hidden) {
+      saveStats(Date.now());
+      backupStats(Date.now());
+      pauseLoad(true);
+    } else loadTick();
+  });
   function loadTick() {
-    if (document.hidden || !termapp() || !getv("statusBar") || !statsOn().length) { stopWindowsSampler(); return; }
     if (LOAD.busy) return;
     var N = window.nadosNative, cmds = (appInfo && appInfo.commands) || [];
+    const background = document.hidden || !allWins().some(w => w.st?.status?.offsetParent);
+    if (!termapp() || !getv("statusBar") || (background &&
+        (N?.platform !== "macos" || N.remote || !cmds.includes("system.load")))) {
+      pauseLoad(background && getv("statusBar"));
+      return;
+    }
+    if (background && Date.now() < nextHiddenSample) return;
+    nextHiddenSample = background ? Date.now() + 15000 : 0;
     if (N && N.call && !appInfo) { LOAD.busy = true; nativeInfo().then(function () { LOAD.busy = false; loadTick(); }); return; }
+    if (N?.call) sampleBattery();
+    const on = statsOn();
+    if (!on.length) { pauseLoad(); return; }
+    if (on.every(k => k === "battery")) {
+      stopWindowsSampler();
+      recordStats(Date.now(), on, {});
+      return;
+    }
     const nativeLoad = N?.call && cmds.includes("system.load");
     let p;
     if (N?.platform === "windows" && LOC()?.proc) {
-      const gpu = statsOn().includes("gpu");
+      const gpu = on.includes("gpu");
       if (nativeLoad && !gpu) stopWindowsSampler();
       p = nativeLoad ? Promise.all([N.call("system.load"), gpu ? readWindowsSample("gpu") : {}]).then(([basic, extra])=>Object.assign(basic,extra))
         : readWindowsSample(gpu ? "all" : "basic");
-    } else p = nativeLoad ? N.call("system.load") : LOC()?.exec ? loadByShell() : null;
+    } else p = nativeLoad ? N.call("system.load", {diskIO: on.includes("diskIO"), networkIO: on.includes("networkIO")}) : LOC()?.exec ? loadByShell() : null;
     if (!p) return;
     LOAD.busy = true;
     p.then(function (v) {
-      if (!v) return;
-      if (!LOAD.v && v.cpu == null && cmds.includes("system.load")) setTimeout(loadTick, 160);
+      if (!v || !getv("statusBar")) return;
+      // Wall time includes Mac sleep. Discard that gap instead of attributing
+      // all traffic during sleep to the first tick after waking.
+      const now = Date.now();
+      let warm = !LOAD.v && v.cpu == null && nativeLoad;
+      for (const key of RATE_KEYS) {
+        const counters = v[key];
+        v[key] = byteRates(key, counters, now, background ? 25000 : 8000);
+        if (counters && !v[key]) warm = true;
+      }
+      recordStats(now, on, v);
+      if (warm && !background) setTimeout(loadTick, 300);
       if (v.cpu == null && LOAD.v?.cpu != null) v.cpu = LOAD.v.cpu;
       LOAD.v = v;
+      if (background && !popEl?.statAnchor) return;
       allWins().forEach(function (w) { statusSoon(w); });
     }, function () {}).finally(function () { LOAD.busy = false; });
   }
@@ -1320,22 +2065,238 @@
       return v;
     });
   }
-  function statsHtml(pane) {
-    var v = LOAD.v, on = statsOn(), en = enUI();
-    if (!v || !on.length) return "";
-    var gbValue = function (b) { var g = b / 1073741824; return g >= 100 ? String(Math.round(g)) : g.toFixed(1); };
-    var gb = function (b) { return gbValue(b) + "GB"; };
-    var name = { cpu: "CPU", gpu: "GPU", mem: "Mem", disk: "Disk" };
-    var item = function (k, txt, tip) { return '<span data-stat="' + k + '" title="' + esc(tip) + '"><span>' + esc(name[k]) + '</span><span class="st-stat-value">' + esc(txt) + "</span></span>"; };
-    var out = [];
-    on.forEach(function (k) {
-      if (k === "cpu") out.push(item(k, v.cpu == null ? "—" : Math.round(v.cpu) + "%", en ? "CPU usage (all cores)" : "处理器使用率（所有核心）"));
-      if (k === "gpu" && v.gpu != null) out.push(item(k, Math.round(v.gpu) + "%", en ? "GPU usage" : "图形处理器使用率"));
-      if (k === "mem" && v.memUsed != null) out.push(item(k, (v.memTotal > 0 ? gbValue(v.memUsed) + "/" + gb(v.memTotal) : gb(v.memUsed)) + " Occupied", (en ? "Memory used " : "已使用内存 ") + gb(v.memUsed) + (v.memTotal ? (en ? " of " : " / 共 ") + gb(v.memTotal) : "")));
-      if (k === "disk" && v.diskFree != null) out.push(item(k, gb(v.diskFree) + " Left", (en ? "Free on the startup disk: " : "启动盘剩余 ") + gb(v.diskFree) + (v.diskTotal ? (en ? " of " : " / 共 ") + gb(v.diskTotal) : "")));
-    });
-    var size = pane && pane.foot && parseFloat(pane.foot.style.getPropertyValue("--ttu-font-size"));
-    return out.length ? '<span class="st-stat-group"' + (size > 0 ? ' style="--st-reading-size:' + size + 'px"' : "") + '>' + out.join("") + "</span>" : "";
+  function rateText(bytes) {
+    if (bytes > 0 && bytes < 10000) return "<0.01";
+    const mb = bytes / 1e6;
+    return mb.toFixed(mb >= 1000 ? 0 : mb >= 100 ? 1 : 2);
+  }
+  // Fixed wall-clock buckets keep earlier points still as new samples arrive.
+  // Never average across a suspension or draw through a missing interval.
+  function chartSamples(history, interval) {
+    const result = [];
+    let last, bucket;
+    for (const s of history) {
+      const gap = last && s.time - last.time > 65000;
+      const id = Math.floor(s.time / interval);
+      if (!bucket || gap || bucket.id !== id) {
+        bucket = {id, time:s.time, rates:s.rates.slice(), count:1, gap};
+        result.push(bucket);
+      } else {
+        bucket.count++;
+        bucket.time = s.time;
+        for (let i=0; i<s.rates.length; i++) bucket.rates[i] += (s.rates[i]-bucket.rates[i]) / bucket.count;
+      }
+      last = s;
+    }
+    return result;
+  }
+  function statScale(key, samples, previous) {
+    const values = samples.flatMap(s => s.rates);
+    const high = Math.max(0, ...values);
+    let min = 0, max = 100;
+    if (key === "mem" || key === "disk") {
+      const unit = 1024 ** 3;
+      const low = Math.min(high, ...values);
+      const center = Math.round((high+low) / unit) * unit / 2;
+      const half = Math.max(key === "mem" ? 1.5 : 1, Math.ceil((high-low)/unit*1.2 + .5) / 2) * unit;
+      min = Math.max(0, center-half);
+      max = center+half;
+    } else if (RATE_KEYS.includes(key)) {
+      const step = 10 ** Math.floor(Math.log10(Math.max(10000, high)));
+      max = [1,2,5,10,20].find(n => n*step >= high*1.05)*step;
+    }
+    if (previous && values.length) {
+      if (Math.min(...values) >= previous.yMin && high <= previous.yMax) return previous;
+      min = Math.min(min, previous.yMin);
+      max = Math.max(max, previous.yMax);
+    }
+    return {yMin:min, yMax:max};
+  }
+  function updateStatCharts(stack) {
+    const on = statsOn();
+    const selected = stack.dataset.stat;
+    const keys = selected === "more" ? RATE_KEYS : [selected];
+    if (!keys.some(k => on.includes(k))) return closePop();
+    const mode = stack.dataset.range;
+    const spanMs = mode === "24h" ? 24*hourMs : mode === "1h" ? hourMs : 300000;
+    const interval = mode === "24h" ? 600000 : mode === "1h" ? 30000 : 4000;
+    const end = Date.now();
+    for (const key of keys) {
+      const prev = stack.querySelector('[data-series="' + key + '"]');
+      if (!on.includes(key)) { prev?.remove(); continue; }
+      const same = prev?.dataset.range === mode;
+      if (same && prev.matches(".is-scrub, :has(button:active)")) continue;
+      const history = statHistory[key].filter(s => s.time >= end-spanMs);
+      const last = history.at(-1);
+      const now = last && end-last.time < 8000 ? last.time : end;
+      const samples = chartSamples(history, interval);
+      const paired = RATE_KEYS.includes(key);
+      const names = key === "diskIO" ? ["R", "W"] : ["↑", "↓"];
+      const rate = (i, v) => names[i] + " " + (v == null ? "—" : rateText(v));
+      const bytes = key === "mem" || key === "disk";
+      const format = v => bytes ? (v / 1073741824).toFixed(2) + " GB" : Math.round(v) + "%";
+      const points = i => samples.map(s => ({t:s.time, v:s.rates[i], gap:s.gap}));
+      const scale = statScale(key, samples, same && prev.statScale);
+      const clock = t => new Date(t).toTimeString().slice(0,8);
+      const ticks = (mode === "5m" ? [0,.2,.4,.6,.8,1] : [0,.25,.5,.75,1]).map(frac => ({
+        frac, align:frac === 0 ? "l" : frac === 1 ? "r" : "",
+        label:frac === 1 ? "now" : clock(now - (1-frac)*spanMs).slice(0, 5)
+      }));
+      const card = TSU_TERM.timelineCard({
+        mode, switchOnPlot:false, choices:[["5m","5m"],["1h","1h"],["24h","24h"]],
+        onSelect(next) {
+          stack.dataset.range = next;
+          try { localStorage.setItem("st-stat-range:" + selected, next); } catch (_) {}
+          updateStatCharts(stack);
+        },
+        pts:points(0), secondary:paired ? points(1) : null, now, dataEnd:last?.time ?? now,
+        tStart:now-spanMs, spanMs, ticks, snap:true,
+        label:paired ? (key === "diskIO" ? "Disk" : "Network") : statNames[key],
+        ...scale, gapMs:Infinity,
+        fmtVal:paired ? (a,b) => rate(0,a) + "  " + rate(1,b) + " MB/s" : format,
+        fmtTime:clock
+      }, prev);
+      card.statScale = last ? scale : null;
+      card.dataset.range = mode;
+      card.dataset.series = key;
+      if (paired) {
+        let readout = card.querySelector(".st-stat-readout");
+        if (!readout) {
+          readout = document.createElement("div");
+          readout.className = "st-stat-readout";
+          readout.innerHTML = '<span class="qt-series-0"></span><span class="qt-series-1"></span>';
+          card.append(readout);
+        }
+        names.forEach((_, i) => { readout.children[i].textContent = rate(i, last?.rates[i]) + " MB/s"; });
+      }
+      if (!prev) stack.append(card);
+    }
+    if (popEl?.contains(stack)) popEl.placeStat();
+  }
+  let previewTimer = 0, leaveTimer = 0;
+  function cancelStatPreview() {
+    clearTimeout(previewTimer);
+    clearTimeout(leaveTimer);
+  }
+  function dismissStatPreview() {
+    cancelStatPreview();
+    if (popEl?.statAnchor && !popEl.pinned) closePop();
+  }
+  function previewStat(e) {
+    const button = e.target.closest("[data-stat]");
+    if (!button || button.contains(e.relatedTarget) || e.pointerType === "touch" || e.buttons) return;
+    if (popEl && (!popEl.statAnchor || popEl.pinned)) return;
+    cancelStatPreview();
+    if (popEl?.statAnchor === button) return;
+    previewTimer = setTimeout(() => {
+      if (button.isConnected && button.matches(":hover") && (!popEl || popEl.statAnchor && !popEl.pinned))
+        openStatChart(button, false);
+    }, popEl ? 65 : 140);
+  }
+  function leaveStat(e) {
+    const anchor = e.target.closest("[data-stat]") || e.currentTarget;
+    if (anchor.contains(e.relatedTarget)) return;
+    cancelStatPreview();
+    if (popEl?.statAnchor && !popEl.pinned)
+      leaveTimer = setTimeout(dismissStatPreview, 180);
+  }
+  function openStatChart(button, pin) {
+    if (popEl?.statAnchor === button) {
+      cancelStatPreview();
+      if (pin && popEl.pinned) return closePop();
+      if (pin) popEl.pinned = true;
+      return popEl;
+    }
+    cancelStatPreview();
+    const stack = document.createElement("div");
+    stack.className = "st-io-chart qt-charts";
+    stack.dataset.stat = button.dataset.stat;
+    stack.dataset.range = "5m";
+    try {
+      const range = localStorage.getItem("st-stat-range:" + stack.dataset.stat);
+      if (["5m","1h","24h"].includes(range)) stack.dataset.range = range;
+    } catch (_) {}
+    updateStatCharts(stack);
+    if (!stack.childElementCount) return;
+    const box = popAt(stack, 0, 0, false, true);
+    box.statAnchor = button;
+    box.pinned = pin;
+    button.setAttribute("aria-expanded","true");
+    box.placeStat = () => {
+      if (popEl !== box) return;
+      if (!button.isConnected || !button.offsetWidth) return closePop();
+      const r = button.getBoundingClientRect();
+      const x = r.left + (r.width - box.offsetWidth)/2;
+      box.style.left = Math.max(6, Math.min(innerWidth - box.offsetWidth - 6, x)) + "px";
+      box.style.top = Math.max(6, r.top - box.offsetHeight - 6) + "px";
+    };
+    box.addEventListener("pointerenter", cancelStatPreview);
+    box.addEventListener("pointerleave", leaveStat);
+    window.addEventListener("resize", box.placeStat);
+    window.addEventListener("blur", dismissStatPreview);
+    box.placeStat();
+    return box;
+  }
+  // Keep the actual hit targets alive across samples, even if other status items change.
+  function updateStats(S, pane) {
+    const v = LOAD.v || {}, on = statsOn(), readings = new Map();
+    const gbValue = b => (b / 1073741824).toFixed(b >= 100 * 1073741824 ? 0 : 1);
+    const gb = b => gbValue(b) + "GB";
+    for (const key of on) {
+      if (key === "cpu" || key === "gpu") {
+        if (key === "cpu" || v[key] != null) readings.set(key, v[key] == null ? "—" : Math.round(v[key]) + "%");
+      } else if (key === "mem" && v.memUsed != null) {
+        readings.set(key, (v.memTotal > 0 ? gbValue(v.memUsed) + "/" + gb(v.memTotal) : gb(v.memUsed)) + " Occupied");
+      } else if (key === "disk" && v.diskFree != null) {
+        readings.set(key, gb(v.diskFree) + " Left");
+      } else if (RATE_KEYS.includes(key)) {
+        readings.set("more", STATS.filter(([k]) => RATE_KEYS.includes(k) && on.includes(k))
+          .map(stat => stat[enUI() ? 2 : 1]).join(" · "));
+      } else if (key === "battery" && LOAD.battery) {
+        const { level, charging, plugged } = LOAD.battery;
+        const state = charging ? "Charging" : !plugged ? "Discharging" : level >= 100 ? "Charged" : "Not Charging";
+        readings.set(key, level + "% (" + state + ")");
+      }
+    }
+    if (!S.meters && !readings.size) return;
+    if (!S.meters) {
+      S.meters = document.createElement("span");
+      S.meters.className = "st-stat-group";
+      S.status.append(S.meters);
+    }
+    const group = S.meters;
+    for (const button of Array.from(group.children)) {
+      if (readings.has(button.dataset.stat)) continue;
+      if (popEl?.statAnchor === button) closePop();
+      button.remove();
+    }
+    group.hidden = !readings.size;
+    const size = pane?.foot?.style.getPropertyValue("--ttu-font-size") || "";
+    if (group.style.getPropertyValue("--st-reading-size") !== size)
+      group.style.setProperty("--st-reading-size", size);
+    let i = 0;
+    for (const [key,value] of readings) {
+      let button = group.children[i++];
+      if (button?.dataset.stat !== key) {
+        const before = button;
+        button = document.createElement("button");
+        button.type = "button";
+        button.dataset.stat = key;
+        button.dataset.st = "stat-chart";
+        button.setAttribute("aria-expanded","false");
+        if (key === "more") {
+          button.className = "st-io-more";
+          button.innerHTML = ICO.more;
+        }
+        group.insertBefore(button, before || null);
+      }
+      if (key === "more") {
+        if (button.getAttribute("aria-label") !== value) button.setAttribute("aria-label",value);
+      } else {
+        const text = statNames[key] + " " + value;
+        if (button.textContent !== text) button.textContent = text;
+      }
+    }
   }
   // 状态栏（窗口最下面一整行，同 VS Code）：左边在哪、在做什么；右边状态、上下文、模型、文件的语言。
   //   转圈、「几秒」在走的时候每 240ms 只重画这一行（以前整个窗口的东西——面板、右侧栏、标题栏——都跟着重画一遍，菜单开着指一下都卡）
@@ -1345,6 +2306,7 @@
     var showStats = !S.status.hidden && statsOn().length > 0;
     if (showStats && !S.statsVisible) queueMicrotask(loadTick);
     S.statsVisible = showStats;
+    if (!showStats && popEl?.statAnchor && S.status.contains(popEl.statAnchor)) closePop();
     var updates = [];
     const showFooterUpdates = false;
     const offer = updateOffer();
@@ -1388,12 +2350,14 @@
       // 连着的远程桌面：分辨率、帧率、码率、编码、往返时间（每秒更新）；点一下出「连接选项」
       if (prog && prog.page === "rdp" && window.TSU_RDP && TSU_RDP.statusLine) { var rdl = TSU_RDP.statusLine(prog); if (rdl) rightI.push('<span class="st-item st-stat" data-st="rdp-opts" title="' + esc(enUI() ? "Connection options" : "连接选项") + '">' + esc(rdl) + "</span>"); }
       if (prog && prog.page === "macdesk" && window.TSU_MACDESK) { var mdl = TSU_MACDESK.statusLine(prog); if (mdl) rightI.push('<span class="st-item st-stat" data-st="rdp-opts" title="' + esc(enUI() ? "Connection options" : "连接选项") + '">' + esc(mdl) + "</span>"); }
-      var agP = agentPaneFor(tw), agu = agentUsage(agP && agP.program); tw._aguTxt = agu; if (agu) left.unshift(agu);
       rightI.push(...updates);
-      var stx = statsHtml(tw.ws && tw.ws.active);
-      if (stx) rightI.push(stx); // 最右边：整机的 CPU、GPU、内存、磁盘
       var sh = left.join('<span class="st-gap"></span>') + '<span class="st-fill"></span>' + rightI.join('<span class="st-gap"></span>');
-      if (S.statusHtml !== sh) { S.statusHtml = sh; S.status.innerHTML = sh; }
+      if (S.statusHtml !== sh) {
+        S.statusHtml = sh;
+        while (S.status.firstChild && S.status.firstChild !== S.meters) S.status.firstChild.remove();
+        S.status.insertAdjacentHTML("afterbegin", sh);
+      }
+      updateStats(S, P);
     }
   }
 
@@ -1403,17 +2367,19 @@
   // 悬停的小图按「哪张图」（data-img 键）认，不按元素认：对话每秒重画、[Image #N] 那个元素被换掉时——
   //   同一张图就只把位置对到新元素上（不重建、不闪）；鼠标下面已经不是这张图了（元素没了、滚走了、移开了）就收掉，不会卡在屏幕上
   var peekEl = null, peekFor = null, peekKey = "", peekT = 0, LB = null, ptX = -1, ptY = -1;
-  var IMGREF = '.st-imgref, a[href*="#vs-img:"]'; // [Image #N]，和读图工具那行「Read image (…)」的链接
-  var peekKeyOf = function (ref) { var d = (ref && ref.dataset) || {}, h = /#vs-img:(\w+)/.exec((ref && ref.getAttribute && ref.getAttribute("href")) || ""); return h ? h[1] : d.img || d.src || ""; };
-  function peekHide(now) {
+  var IMGREF = '.st-imgref, .st-citeref, a[href*="#vs-img:"]'; // [Image #N]、[Citing #N]，和读图工具那行「Read image (…)」的链接
+  var peekKeyOf = function (ref) { var d = (ref && ref.dataset) || {}, h = /#vs-img:(\w+)/.exec((ref && ref.getAttribute && ref.getAttribute("href")) || ""); return h ? h[1] : d.cite ? "cite:" + d.cite : d.img || d.src || ""; };
+  function peekHide() {
     clearTimeout(peekT);
-    var go = function () { if (peekEl) peekEl.remove(); peekEl = null; peekFor = null; peekKey = ""; };
-    if (now) go(); else peekT = setTimeout(go, 80);
+    peekEl?.remove();
+    peekEl = null; peekFor = null; peekKey = "";
   }
+  const imageProblem = path => path ? (enUI() ? "Image not found at its original location" : "原位置找不到图片") :
+    (enUI() ? "Unable to display this image" : "无法显示这张图片");
   function peekPlace() {
     if (!peekEl || !peekFor || !peekFor.isConnected) return;
     var im = peekEl.firstChild;
-    if (im && !im.complete) return; // 图还没解码好：onload 时再放
+    if (im && im.tagName === "IMG" && !im.naturalWidth) return;
     var r = peekFor.getBoundingClientRect(), w = peekEl.offsetWidth, h = peekEl.offsetHeight, x = Math.min(Math.max(8, r.left), innerWidth - w - 8), y = r.top - h - 8;
     if (y < 8) y = Math.min(innerHeight - h - 8, r.bottom + 8); // 上面放不下：放下面
     peekEl.style.left = Math.round(x) + "px"; peekEl.style.top = Math.round(y) + "px"; peekEl.classList.add("on");
@@ -1423,63 +2389,102 @@
     if (!peekEl) return;
     if (!peekFor || !peekFor.isConnected) {
       var el = ptX >= 0 ? document.elementFromPoint(ptX, ptY) : null, r = el && el.closest && el.closest(IMGREF);
-      if (r && peekKeyOf(r) === peekKey) { peekFor = r; peekPlace(); } else return peekHide(true);
+      if (r && peekKeyOf(r) === peekKey) { peekFor = r; peekPlace(); } else return peekHide();
     }
-    setTimeout(peekWatch, 200);
+    peekT = setTimeout(peekWatch, 200);
   }
   function imgPeek(ref, on) {
-    clearTimeout(peekT);
-    if (!on) return peekHide(true); // 鼠标离开就收（不再等 80ms——看着像卡了一下）
+    if (!on) return peekHide();
     if (LB) return;
     var k = peekKeyOf(ref);
     if (!k) return;
-    if (peekEl && peekKey === k) { if (peekFor !== ref) { peekFor = ref; peekPlace(); } return; } // 同一张图：不重建
-    if (peekEl) peekEl.remove();
+    if (peekEl && peekKey === k) { if (peekFor !== ref) { peekFor = ref; peekPlace(); } return; } // 同一张图/引用：不重建
+    peekHide();
     peekFor = ref; peekKey = k;
+    if (k.startsWith("cite:")) {
+      var cite = window.TSU_CITE && TSU_CITE.get(k.slice(5));
+      if (!cite) { peekFor = null; peekKey = ""; return; }
+      peekEl = document.createElement("div");
+      peekEl.className = "st-imgpeek st-citepeek";
+      var lines = cite.text.split("\n");
+      var hdr = document.createElement("div");
+      hdr.className = "st-citepeek-hdr";
+      hdr.textContent = (ref.dataset.name || ("Citing #" + cite.no)) + " · " + (lines.length + (en() ? (lines.length === 1 ? " line" : " lines") : " 行"));
+      var pre = document.createElement("pre");
+      pre.className = "st-citepeek-body";
+      var previewText = lines.slice(0, 14).join("\n");
+      if (previewText.length > 900) previewText = previewText.slice(0, 900) + "…";
+      else if (lines.length > 14) previewText += "\n…";
+      pre.textContent = previewText;
+      peekEl.appendChild(hdr);
+      peekEl.appendChild(pre);
+      document.body.appendChild(peekEl);
+      peekPlace();
+      peekT = setTimeout(peekWatch, 200);
+      return;
+    }
     peekEl = document.createElement("div");
     peekEl.className = "st-imgpeek";
-    var im = new Image(); im.alt = ""; im.decoding = "async"; const src = TSU_IMG.srcOf(ref); if (src) im.src = src; // blob: 地址：同一张图只解码一次；解码不占主线程
+    var im = new Image(); im.alt = ""; im.decoding = "async";
     peekEl.appendChild(im);
     document.body.appendChild(peekEl);
-    im.onload = peekPlace;
-    if (src) { if (im.complete) peekPlace(); }
-    else TSU_IMG.loadUrl(k).then(url => {
-      if (peekKey === k && peekEl?.firstChild === im) {
-        if (url) im.src = url; else peekHide(true);
+    const current = () => peekKey === k && peekEl?.firstChild === im;
+    const unavailable = () => {
+      if (!current()) return;
+      const path = TSU_IMG.missingPath(k);
+      peekEl.classList.add("st-citepeek");
+      const caption = document.createElement("div");
+      caption.className = "st-citepeek-body";
+      caption.textContent = imageProblem(path);
+      peekEl.replaceChildren(caption);
+      if (path) {
+        const detail = document.createElement("div");
+        detail.className = "st-citepeek-hdr st-imgpeek-path";
+        detail.textContent = tilde(path);
+        peekEl.prepend(detail);
       }
-    });
-    setTimeout(peekWatch, 200);
+      peekPlace();
+    };
+    im.onload = () => { if (current()) peekPlace(); };
+    im.onerror = unavailable;
+    const src = TSU_IMG.srcOf(ref);
+    if (src) im.src = src;
+    else TSU_IMG.loadUrl(k).then(url => {
+      if (!current()) return;
+      if (url) im.src = url; else unavailable();
+    }, unavailable);
+    peekT = setTimeout(peekWatch, 200);
   }
   // 鼠标在哪：移到别处（不是这张图的 [Image #N]）就收；滚动、按下、按键、窗口失焦也收
   document.addEventListener("mousemove", function (e) {
     ptX = e.clientX; ptY = e.clientY;
     if (!peekEl) return;
     var r = e.target.closest && e.target.closest(IMGREF);
-    if (!r || peekKeyOf(r) !== peekKey) peekHide(true);
-    else if (r !== peekFor) { clearTimeout(peekT); peekFor = r; peekPlace(); }
+    if (!r || peekKeyOf(r) !== peekKey) peekHide();
+    else if (r !== peekFor) { peekFor = r; peekPlace(); }
   }, true);
-  ["mousedown", "keydown"].forEach(function (t) { document.addEventListener(t, function () { if (peekEl) peekHide(true); }, true); });
+  ["mousedown", "keydown"].forEach(function (t) { document.addEventListener(t, peekHide, true); });
   // 滚动（手滚、对话自己跟着往下滚）：鼠标下面还是这张图就跟着挪过去，不是了就收
   document.addEventListener("scroll", function () {
     if (!peekEl) return;
     var el = ptX >= 0 ? document.elementFromPoint(ptX, ptY) : null, r = el && el.closest && el.closest(IMGREF);
-    if (r && peekKeyOf(r) === peekKey) { peekFor = r; peekPlace(); } else peekHide(true);
+    if (r && peekKeyOf(r) === peekKey) { peekFor = r; peekPlace(); } else peekHide();
   }, true);
-  window.addEventListener("blur", function () { if (peekEl) peekHide(true); });
+  window.addEventListener("blur", peekHide);
   // 存在文件里的图（这边附的截图）刚读好：正浮着的就是它的话换上
   window.addEventListener("tsu-img", function (e) {
     if (!peekEl || peekKey !== (e.detail || "")) return;
     var im = peekEl.querySelector("img"), u = TSU_IMG.url(peekKey);
-    if (im && u && im.src !== u) { im.onload = peekPlace; im.src = u; }
+    if (im && u && im.src !== u) im.src = u;
   });
-  function lightbox(src) {
+  function lightbox(src, key) {
     var same = LB && LB.src === src;
     if (LB) { modalClose(LB.M); if (same) return; }
     if (!src) return;
-    if (peekEl) peekHide(true);
+    peekHide();
     var box = document.createElement("div");
     box.className = "st-lbwin";
-    var im = new Image(); im.alt = ""; im.decoding = "async"; im.src = src;
+    var im = new Image(); im.alt = ""; im.decoding = "async";
     box.appendChild(im);
     var onKey = function (e) { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); } };
     var close = function () { if (LB && LB.box === box) { lbShut = Date.now(); modalClose(LB.M); } };
@@ -1488,22 +2493,104 @@
     M.layer.addEventListener("click", function (e) { if (!box.contains(e.target)) close(); }); // 图片以外（毛玻璃、四周）点一下就关
     document.addEventListener("keydown", onKey, true);
     LB = { M: M, box: box, src: src };
+    im.onerror = () => {
+      if (LB?.box !== box) return;
+      close();
+      toast(imageProblem());
+    };
+    im.onload = () => TSU_IMG.remember(key);
+    im.src = src;
     void M.layer.offsetWidth; M.layer.classList.add("on"); // 先按没开的样子排一次版，再加 on：过渡照样有（不靠 requestAnimationFrame——窗口在后面时它不跑）
+  }
+  function citeModal(cite, title) {
+    var src = "cite:" + cite.text;
+    var same = LB && LB.src === src;
+    if (LB) { modalClose(LB.M); if (same) return; }
+    peekHide();
+    var box = document.createElement("div");
+    box.className = "st-citebox";
+    var hdr = document.createElement("div");
+    hdr.className = "st-citebox-hdr";
+    var lines = cite.text.split("\n");
+    var ttl = document.createElement("span");
+    ttl.className = "st-citebox-title";
+    ttl.textContent = (title || ("Citing #" + cite.no)) + " · " + lines.length + (en() ? (lines.length === 1 ? " line" : " lines") : " 行");
+    var acts = document.createElement("div");
+    acts.className = "st-citebox-acts";
+    var copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.textContent = en() ? "Copy" : "复制";
+    copyBtn.addEventListener("click", function () {
+      if (navigator.clipboard?.writeText) navigator.clipboard.writeText(cite.text).catch(function () {});
+      copyBtn.textContent = en() ? "Copied" : "已复制";
+      setTimeout(function () { if (copyBtn.isConnected) copyBtn.textContent = en() ? "Copy" : "复制"; }, 1200);
+    });
+    var closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.textContent = "×";
+    closeBtn.title = en() ? "Close" : "关闭";
+    acts.appendChild(copyBtn);
+    acts.appendChild(closeBtn);
+    hdr.appendChild(ttl);
+    hdr.appendChild(acts);
+    var body = document.createElement("pre");
+    body.className = "st-citebox-body";
+    body.textContent = cite.text;
+    box.appendChild(hdr);
+    box.appendChild(body);
+    var onKey = function (e) { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); } };
+    var close = function () { if (LB && LB.box === box) { lbShut = Date.now(); modalClose(LB.M); } };
+    closeBtn.addEventListener("click", close);
+    var M = modalOpen(box, { cls: "st-lb", noInert: true, onBackdrop: close, onClose: function () { document.removeEventListener("keydown", onKey, true); if (LB && LB.box === box) LB = null; } });
+    M.layer.addEventListener("click", function (e) { if (!box.contains(e.target)) close(); });
+    document.addEventListener("keydown", onKey, true);
+    LB = { M: M, box: box, src: src };
+    void M.layer.offsetWidth; M.layer.classList.add("on");
   }
   // 整页听一次：[Image #N]（TUI 对话、Claude App、GUI 里带 data-src 的）悬停浮出、点了放大；右侧栏预览里的图点了也放大
   document.addEventListener("mouseover", function (e) { var r = e.target.closest && e.target.closest(IMGREF); if (r) imgPeek(r, true); }, true);
   document.addEventListener("mouseout", function (e) { var r = e.target.closest && e.target.closest(IMGREF); if (r && !(e.relatedTarget && r.contains(e.relatedTarget))) imgPeek(r, false); }, true);
   // 刚在毛玻璃上按下关掉的：这一下的 click 会落到底下那个 [Image #N] 上——别又打开（反复点就开开关关、越堆越卡）
   var lbShut = 0, imageClick = 0;
+  function imageUnavailable(key, at, request) {
+    const path = TSU_IMG.missingPath(key);
+    if (!path || !nativePick() || !SLOC()?.exec) return toast(imageProblem(path));
+    const label = enUI() ? "Locate Image…" : "重新定位图片…";
+    menu([
+      {label: imageProblem(path), disabled: true},
+      {label, run: async () => {
+        try {
+          const [file] = await nadosNative.call("fs.chooseFiles", {
+            types: ["public.image"], multiple: false, prompt: enUI() ? "Choose" : "选择"
+          }) || [];
+          if (!file || request !== imageClick) return;
+          const src = await TSU_IMG.relink(key, file);
+          if (request !== imageClick) return;
+          if (!src) return toast(imageProblem());
+          lightbox(src);
+        } catch (_) { if (request === imageClick) toast(imageProblem()); }
+      }}
+    ], at);
+  }
   document.addEventListener("click", function (e) {
     var t = e.target.closest && e.target.closest(IMGREF + ", .st-prevb img, .gv-imgs img, studio-attachment-thumb img");
     if (!t) return;
     e.preventDefault(); e.stopPropagation();
     if (!LB && Date.now() - lbShut < 350) return;
-    var request = ++imageClick, src = TSU_IMG.srcOf(t);
-    if (src) lightbox(src);
-    else TSU_IMG.loadUrl(peekKeyOf(t)).then(function (url) {
-      if (url && request === imageClick && t.isConnected) lightbox(url);
+    const request = ++imageClick;
+    if (t.matches(".st-citeref")) {
+      var cite = window.TSU_CITE && TSU_CITE.get(t.dataset.cite);
+      if (cite) citeModal(cite, t.dataset.name);
+      return;
+    }
+    const key = peekKeyOf(t), src = TSU_IMG.srcOf(t);
+    if (src) return lightbox(src, key);
+    const at = {x:e.clientX, y:e.clientY}, pane = t.closest(".tpane");
+    TSU_IMG.loadUrl(key).catch(() => "").then(url => {
+      // A streaming redraw can replace the clicked span while the file is loading.
+      if (request !== imageClick || !(pane || t).getClientRects().length) return;
+      if (url) lightbox(url, key);
+      else imageUnavailable(key, at, request);
     });
   }, true);
 
@@ -1528,10 +2615,31 @@
   function developmentUpdateLabel(version = updateOffer()?.version) {
     return / Dev \d+$/.test(version || "") ? version : "";
   }
+  function reloadAllForUpdate() {
+    var fallback = function () {
+      try { localStorage.setItem("vs-ui-reload-all", String(Date.now())); } catch (_) {}
+      var flush = window.TSU_FLUSH ? Promise.resolve(window.TSU_FLUSH()).catch(function () {}) : Promise.resolve();
+      Promise.race([flush, new Promise(function (r) { setTimeout(r, 450); })]).then(function () { location.reload(); });
+    };
+    var N = window.nadosNative;
+    if (N && N.call) {
+      N.call("window.reloadAll").then(function (r) {
+        if (!r || !r.ok) fallback();
+      }, fallback);
+      return;
+    }
+    fallback();
+  }
+  window.addEventListener("storage", function (e) {
+    if (e.key !== "vs-ui-reload-all" || !e.newValue) return;
+    if (window.TSU_WIN && TSU_WIN.standby) { location.reload(); return; }
+    var flush = window.TSU_FLUSH ? Promise.resolve(window.TSU_FLUSH()).catch(function () {}) : Promise.resolve();
+    flush.then(function () { location.reload(); });
+  });
   async function applyOfferedUpdate() {
     if (updateReady) await refreshPendingVersion();
     const offer = updateOffer();
-    if (offer?.reload) location.reload();
+    if (offer?.reload) reloadAllForUpdate();
     else if (offer) return appUpdateNow();
   }
   var siteVerJ = function () { return fetch("version.json", { cache: "no-store", credentials: "same-origin" }).then(function (r) { return r.ok ? r.json() : null; }).then(verJ, function () { return null; }); };
@@ -2128,14 +3236,19 @@
   // 在跑的那条用了多久：字不写进 HTML（不然每秒都不一样，整块每秒重画——指着的、点着的、收起的动画都被打断），放 data-t0，由 tickDurs 就地改字
   function taskRow(x, aid, cls, open) {
     var run = x.status === "running", took = run ? "" : x.ms ? dur(x.ms) : x.t1 ? dur(x.t1 - x.t0) : "", at = aid ? "@" + aid : "";
-    var lab = x.desc || x.cmd || x.id, tl = x.desc && x.desc !== x.cmd ? trT(x.desc, aid) : lab; // 任务翻译：只翻说明，命令原样
+    var cmd = String(x.cmd || "").trim(), rawDesc = String(x.desc || "").trim(), summary = String(x.summary || "").trim();
+    var clockMatch = /^(\[\d{2}:\d{2}:\d{2}\]\s+)/.exec(rawDesc), clockPrefix = clockMatch ? clockMatch[1] : (x.clock ? "[" + x.clock + "] " : "");
+    var bareDesc = clockMatch ? rawDesc.slice(clockMatch[1].length).trim() : (x.clock && rawDesc.indexOf("[" + x.clock + "] ") === 0 ? rawDesc.slice(x.clock.length + 3).trim() : rawDesc);
+    var trSrc = (summary && summary !== cmd) ? summary : (bareDesc && bareDesc !== cmd ? bareDesc : "");
+    var lab = rawDesc || cmd || x.id;
+    var tl = trSrc ? (clockPrefix && trSrc.indexOf(clockPrefix) !== 0 ? clockPrefix + trT(trSrc, aid) : trT(trSrc, aid)) : lab; // 任务翻译：剥离时间戳前缀后与气泡/对话正文共用同一缓存 key，只翻说明不翻命令
     return '<div class="st-prw' + (cls ? " " + cls : "") + '" data-st="' + (open || "task-open") + "-" + esc(tkey(x) + at) + '">' + taskIco(x) + " " + (run ? '<span class="st-cut"' + trTitle(tl, lab) + ">" + esc(tl) + "</span>" : '<s class="st-cut"' + trTitle(tl, lab) + ">" + esc(tl) + "</s>") /* 跑完的（完成、失败、停了）：同任务清单做完的，划掉 */ + '<span class="st-fill"></span><span class="st-dim' + (run ? ' st-tick" data-t0="' + (x.t0 || 0) : "") + '">' + esc(took) + "</span>" +
       "</div>"; // （以前行尾有个像复选框的「停止」：多数任务停不了，看着又像勾选框——去掉）
   }
   // 子 Agent 一行（同 Claude Code 的 agents 面板：「○ fork  Checking x.ts for …   4m 21s · ↓ 907.1k tokens」）：
   //   ○ 白色空心圆是子 agent（▶ 只给后台命令）；种类（fork、Explore……）淡的；在跑的写它在干嘛（最近一次工具调用），名字（说明）进去才看到（指着时也有）；
   //   跑完的淡色、划掉，写它的说明；右边用时 · ↓ token（同 Claude Code：最近一次的输入含缓存 + 一路的输出；跑完的用通知里的数）
-  var tokN = function (n) { n = +n || 0; return n >= 1e6 ? (n / 1e6).toFixed(1).replace(/\.0$/, "") + "m" : n >= 1e3 ? (n / 1e3).toFixed(1).replace(/\.0$/, "") + "k" : String(n); };
+  var tokN = function (n) { return window.TSU_FMT_TOK ? TSU_FMT_TOK(n) : String(+n || 0); };
   // fork（直接分叉出去的子 agent）：一个分叉的小图标代替「○ fork」（省地方）；别的种类照旧 ○ + 淡色的种类名
   var FORK_ICO = '<svg class="st-forki" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M5 5.372v.878c0 .414.336.75.75.75h4.5a.75.75 0 0 0 .75-.75v-.878a2.25 2.25 0 1 1 1.5 0v.878a2.25 2.25 0 0 1-2.25 2.25h-1.5v2.128a2.251 2.251 0 1 1-1.5 0V8.5h-1.5A2.25 2.25 0 0 1 3.5 6.25v-.878a2.25 2.25 0 1 1 1.5 0ZM5 3.25a.75.75 0 1 0-1.5 0 .75.75 0 0 0 1.5 0Zm6.75.75a.75.75 0 1 0 0-1.5.75.75 0 0 0 0 1.5Zm-3 8.75a.75.75 0 1 0-1.5 0 .75.75 0 0 0 1.5 0Z"/></svg>';
   function subagentIcon(forked, gutter = false) {
@@ -2486,7 +3599,7 @@
     save: IC('<path d="M3 3h8.2L13 4.8V13H3z"/><path d="M5.5 3v3h4.5V3M5.5 13V9.5h5V13"/>'),
     done: IC('<path d="M3.2 8.4l3 3 6.6-6.6"/>'),
     reveal: IC('<path d="M2 4.5h4l1.4 1.5H14v6.5H2z"/>'),
-    open: IC('<path d="M9.5 2.5h4v4M13.5 2.5L8 8M12 9.5v3.5H3V4h3.5"/>'), // 用默认 App 打开
+    open: IC('<path d="M7.2 3.8H4.2A1.4 1.4 0 0 0 2.8 5.2v6.6a1.4 1.4 0 0 0 1.4 1.4h6.6a1.4 1.4 0 0 0 1.4-1.4V8.8M9.6 2.8h3.6v3.6M13.2 2.8L7.6 8.4"/>'), // 用默认 App 打开
     dock: IC('<rect x="2.5" y="2.5" width="11" height="11" rx="1.5"/><path d="M9.5 6.5L6 10M6 7v3h3"/>'),
     max: IC('<path d="M3 6V3h3M10 3h3v3M13 10v3h-3M6 13H3v-3"/>'),
     restore: IC('<path d="M6 3v3H3M10 3v3h3M10 13v-3h3M6 13v-3H3"/>'),
@@ -2527,14 +3640,18 @@
     host.tabIndex = -1;
     return V;
   }
-  // 打开一页：已经开着同一页就切过去，不然新标签页
-  function openPage(tw, kind, arg) {
+  // 打开一页：已经开着同一页就切过去（background 时保持当前焦点不动），不然新标签页
+  function openPage(tw, kind, arg, opts) {
     tw = tw || (T() && T().front());
     if (!tw) return;
+    var bg = !!(opts && opts.background);
     var hit = null;
     tw.ws.tabs.forEach(function (t, i) { tw.ws.leaves(t.root).forEach(function (l) { var pr = l.pane.program; if (!hit && pr && pr.page === kind && (pr.arg || null) === (arg || null)) hit = { i: i, p: l.pane }; }); });
-    if (hit) { tw.ws.select(hit.i); tw.ws.activate(hit.p); hit.p.focus(); return hit.p; }
-    var P = tw.ws.active, p = tw.ws.newTab({ sh: { cwd: P && P.shell && P.shell.cwd ? P.shell.cwd() : "" }, page: kind, arg: arg });
+    if (hit) {
+      if (!bg) { tw.ws.select(hit.i); tw.ws.activate(hit.p); hit.p.focus(); }
+      return hit.p;
+    }
+    var P = tw.ws.active, p = tw.ws.newTab({ sh: { cwd: P && P.shell && P.shell.cwd ? P.shell.cwd() : "" }, page: kind, arg: arg }, bg ? { background: true } : undefined);
     return p;
   }
 
@@ -3023,22 +4140,27 @@
   //      Claude App——框下面弹出一张圆角的小卡片（右边对齐），选中的那项右边一个 ✓，字体的选项用它自己的字；
   //      macOS——系统的弹出菜单（App 里是原生的 NSMenu，选中的那项打勾）。选不了的项灰着、写原因 ----
   var DD = null, menuRevision = 0;
-  function closeDD(back) { menuRevision++; if (!DD) return; var d = DD; DD = null; d.el.remove(); d.btn.classList.remove("open", "up"); document.removeEventListener("pointerdown", d.out, true); if (back) d.btn.focus({ preventScroll: true }); }
+  function closeDD(back) { menuRevision++; if (!DD) return; var d = DD; DD = null; d.el.remove(); d.btn.removeAttribute("aria-controls"); d.btn.removeAttribute("aria-activedescendant"); d.btn.setAttribute("aria-expanded", "false"); d.btn.classList.remove("open", "up"); document.removeEventListener("pointerdown", d.out, true); if (back) d.btn.focus({ preventScroll: true }); }
   function openDD(btn, f, pick, trigger) {
     closeDD();
     btn.focus({ preventScroll: true }); // 焦点留在这个下拉框上（↑↓ 回车在列表里走；关了回到它）——不去搜索框
-    var os = f.options || [], na = f.na || {}, sty = ssStyle();
+    var os = f.options || [], na = f.na || {}, sty = f.popover ? "popover" : ssStyle();
     if (sty === "macos") {
       return menu(os.map(function (o) { return { label: o[1] + (na[o[0]] ? "（" + na[o[0]] + "）" : ""), checked: o[0] === f.value, radio: true, disabled: !!na[o[0]], run: function () { pick(o[0]); } }; }), { el: btn, side: "below" });
     }
     var ok = function (j) { return os[j] && !na[os[j][0]]; };
-    var sel = Math.max(0, os.findIndex(function (o) { return o[0] === f.value; })), el = document.createElement("div"), pop = sty === "claude" || sty === "vscode";
-    el.className = "ss-ddlist" + (pop ? " ss-pop" : "");
+    var sel = Math.max(0, os.findIndex(function (o) { return o[0] === f.value; })), el = document.createElement("div"), pop = f.popover || sty === "claude" || sty === "vscode";
+    el.className = "ss-ddlist" + (pop ? " ss-pop" : "") + (f.popover ? " st-scope-menu" : "");
+    el.setAttribute("role", "listbox");
+    el.id = "st-open-dropdown";
+    btn.setAttribute("aria-controls", el.id);
+    btn.setAttribute("aria-expanded", "true");
     var paint = function () {
+      btn.setAttribute("aria-activedescendant", "st-dropdown-option-" + sel);
       var o = os[sel], dsc = !pop && o && o[2] ? o[2] : "";
       el.innerHTML = '<div class="ss-ddrows">' + os.map(function (o2, j) {
         var off = na[o2[0]];
-        return '<div class="ss-ddi' + (j === sel && !off ? " on" : "") + (o2[0] === f.value ? " cur" : "") + (off ? " na" : "") + '" data-j="' + j + '"><span' + optFont(f, o2) + ">" + esc(o2[1]) + "</span>" +
+        return '<div role="option" id="st-dropdown-option-' + j + '" aria-selected="' + (o2[0] === f.value) + '" aria-disabled="' + !!off + '" class="ss-ddi' + (j === sel && !off ? " on" : "") + (o2[0] === f.value ? " cur" : "") + (off ? " na" : "") + '" data-j="' + j + '"><span' + optFont(f, o2) + ">" + esc(o2[1]) + "</span>" +
           (off ? "<em>" + esc(off) + "</em>" : "<em>" + [!pop && o2[0] === f.value ? "当前" : "", !pop && f.def !== undefined && o2[0] === f.def ? "默认" : ""].filter(Boolean).join(" · ") + "</em>") + (pop ? '<i class="ss-ddk"></i>' : "") + "</div>"; // 右边淡淡写着「当前」（和「默认」）
       }).join("") + "</div>" + (dsc ? '<div class="ss-dddesc">' + esc(dsc) + "</div>" : "");
     };
@@ -3337,6 +4459,19 @@
     if (M.o.onClose) M.o.onClose();
     if (M.o.settings) document.dispatchEvent(new Event("st-settings-closed"));
   }
+  // 自愈守卫：若任何 .st-modal 意外从 body 移除而未走 modalClose，立刻清理残留 MODALS 与 #desktop.inert，杜绝窗口“僵死”
+  if (typeof MutationObserver === "function" && document.body) {
+    new MutationObserver(function () {
+      if (!MODALS.length) return;
+      var detached = MODALS.filter(function (m) { return !m.layer.isConnected; });
+      if (detached.length) detached.forEach(function (m) { try { modalClose(m); } catch (_) {} });
+      if (!MODALS.length) {
+        Array.prototype.forEach.call(document.body.children, function (el) {
+          if (el.inert) el.inert = false;
+        });
+      }
+    }).observe(document.body, { childList: true });
+  }
   // 焦点跑到了模态层外面（也不在它上面弹出来的东西里）：拉回窗口里
   document.addEventListener("focusin", function (e) {
     var M = MODALS[MODALS.length - 1];
@@ -3535,9 +4670,9 @@
       }
       if (LOC() && extOf(path) === "ipynb" && !f.dirty) out.push({ icon: ICO.open, title: "在 JupyterLab 中打开", run: function () { T().run("jupyter lab " + shq(path), path.slice(0, path.lastIndexOf("/"))); } });
       if (LOC()) {
-        out.push({icon:ICO.reveal, title:revealLabel(), run:() => revealFile(path)});
         out.push({icon:ICO.open, title:winText("打开", "Open"), run:() =>
           window.nadosNative.call("fs.openWith", {path}).catch(err => toast(err.message))});
+        out.push({icon:ICO.reveal, title:revealLabel(), run:() => revealFile(path)});
       }
       return out;
     },
@@ -3555,8 +4690,12 @@
       var mk = htmlPreview ? "html-preview" : notebook ? "notebook" : f.kind + (f.kind === "text" ? (rich ? ":rich" : ":code") : "");
       if (host.dataset.mode !== mk || !host.querySelector(".st-fbody")) {
         releaseFileBody(host.querySelector(".st-fbody"));
-        host.innerHTML = '<div class="st-fbody"></div>';
+        const header = f.kind === "jsonl-pages" ? '<div class="st-file-header"><nav class="st-jsonl-pager"></nav></div>'
+          : f.kind === "legacy-text" ? '<div class="st-dim st-pad">' +
+            winText("只读预览 · 文件不是有效的 UTF-8，暂按 GB18030 显示。", "Read-only preview · Invalid UTF-8. Displaying as GB18030.") + '</div>' : "";
+        host.innerHTML = header + '<div class="st-fbody"></div>';
         host.dataset.mode = mk;
+        paneCrumbs(P);
         if (!host.bound) {
           host.bound = true;
           host.addEventListener("contextmenu", e => {
@@ -3581,7 +4720,12 @@
       if (f.kind === "") { body.innerHTML = '<div class="st-dim st-pad st-fload">读取中…</div>'; return; } // 读得快的根本看不到这一行（CSS 里过 0.35 秒才淡出来）
       if (f.kind === "missing") { body.innerHTML = '<div class="st-dim st-pad">文件不存在：' + esc(tilde(path)) + "</div>"; return; }
       if (f.kind === "error") { body.innerHTML = '<div class="st-red st-pad">无法读取：' + esc(f.error) + '　<span class="st-k" data-fa="retry">重试</span></div>'; return; }
-      if (f.kind === "jsonl-pages") return jsonlPages(body, path, f.size);
+      if (f.kind === "jsonl-pages") return jsonlPages(body, host.querySelector(".st-jsonl-pager"), path, f.size);
+      if (f.kind === "legacy-text") return editor(body, path, function () {}, true);
+      if (f.kind === "unknown-encoding") {
+        body.textContent = winText("无法识别文件编码。请使用原应用打开，或将副本转换为 UTF-8。", "Unknown text encoding. Open in the original app or convert a copy to UTF-8.");
+        return;
+      }
       if (f.kind === "big" || f.kind === "binary") { body.innerHTML = '<div class="st-dim st-pad">' + (f.kind === "big" ? "文件太大（" + kfmt(f.size) + "B），无法预览" : "二进制文件，无法预览") + '　<span class="st-k" data-fa="reveal">' + revealLabel() + '</span></div>'; return; }
       if (htmlPreview) {
         if (window.TSU_WEB?.native() && !window.nadosNative?.remote) return nativeFile(body, path, f, V);
@@ -3643,13 +4787,13 @@
         return notebookView(body, f, P);
       }
       if (!rich) return editor(body, path, function () { P.win.syncTitles(); }, f.mode !== "edit"); // 改没改变了：标签上的 ●、「保存」按钮跟着（不重画编辑器）
-      var cw = cellW(body), cols = Math.max(24, Math.floor((body.clientWidth - 30) / cw)), light = P.win.el.classList.contains("tl"), top = body.scrollTop, html;
-      if (body.dataset.sig === f.mtime + ":" + cols + ":" + light) return;
-      body.dataset.sig = f.mtime + ":" + cols + ":" + light;
+      var cw = cellW(body), cols = Math.max(24, Math.floor((body.clientWidth - 34) / cw)), light = P.win.el.classList.contains("tl"), wrapCode = getv("codeWrap") === true, top = body.scrollTop, html;
+      if (body.dataset.sig === f.mtime + ":" + cols + ":" + light + ":" + (wrapCode ? 1 : 0)) return;
+      body.dataset.sig = f.mtime + ":" + cols + ":" + light + ":" + (wrapCode ? 1 : 0);
       var images = [];
-      try { html = window.TTU ? markdownFileHtml(f.text, path, cols, light, images) : esc(f.text); } catch (e) { html = esc(f.text); }
+      try { html = window.TTU ? markdownFileHtml(f.text, path, cols, light, images, wrapCode) : esc(f.text); } catch (e) { html = esc(f.text); }
       body.innerHTML = '<pre class="terminal-style-ui st-doc' + (light ? " ttu-light" : "") + '">' + (html || '<span class="st-dim">（空文件）</span>') + "</pre>";
-      if (images.length) mountMarkdownReferences(body, images);
+      if (images.length) mountMarkdownReferences(body, images, path);
       lineWheel(body, function () { var pre = body.querySelector(".st-doc"); return pre ? parseFloat(getComputedStyle(pre).lineHeight) || 0 : 0; }, function () { var pre = body.querySelector(".st-doc"); return pre ? pre.offsetTop + (parseFloat(getComputedStyle(pre).paddingTop) || 0) : 0; });
       body.scrollTop = top;
       if (f.line && !f.scrolled) { f.scrolled = true; body.scrollTop = Math.max(0, (f.line - 4) * 17); }
@@ -3698,7 +4842,16 @@
       });
     }, 0);
   }
-  function cellW(el) { var pr = document.createElement("span"); pr.textContent = "0".repeat(100); pr.style.cssText = "position:absolute;visibility:hidden;white-space:pre;font:12px Monaco, monospace"; el.appendChild(pr); var w = pr.offsetWidth / 100 || 7.2; pr.remove(); return w; }
+  function cellW(el) {
+    var pr = document.createElement("pre");
+    pr.className = "terminal-style-ui st-doc";
+    pr.textContent = "0".repeat(100);
+    pr.style.cssText = "position:absolute;visibility:hidden;pointer-events:none;white-space:pre;margin:0;padding:0;border:0;left:0;top:0";
+    el.appendChild(pr);
+    var w = pr.getBoundingClientRect().width / 100 || 7.2;
+    pr.remove();
+    return w;
+  }
   // 读进来：20 秒还没读完就说一声（不一直「读取中…」），能点「重试」；读完了又来的结果不要（已经超时了）
   async function readImageUrl(path, size, cancelled) {
     var parts = [];
@@ -3713,10 +4866,20 @@
     return cancelled() ? null : URL.createObjectURL(new Blob(parts, {type: MIME[ext] || "image/" + ext}));
   }
   function isImagePath(path) { return Object.hasOwn(IMG, extOf(path)); }
-  async function referencedImageUrl(path, cancelled) {
+  async function referencedImageUrl(path, cancelled, onMissing) {
     if (!LOC() || !isImagePath(path)) return null;
     var stat = await LOC().stat(path);
-    if (!stat || stat.type === "dir" || cancelled()) return null;
+    if (!stat && !cancelled() && SLOC()?.exec) {
+      // Resolve only a known file identity, never a different image with the same name.
+      const next = await renamedPath(path, FILES[path] || {});
+      if (next && next !== path && isImagePath(next) && !cancelled()) {
+        stat = await LOC().stat(next);
+        path = next;
+      }
+    }
+    if (cancelled()) return null;
+    if (!stat) { onMissing?.(); return null; }
+    if (stat.type === "dir") return null;
     return readImageUrl(path, stat.size, cancelled);
   }
   function markdownDocumentHref(href, base) {
@@ -3737,9 +4900,10 @@
     const target = markdownDocumentHref(href, base);
     return target && /^https?:\/\//i.test(target) ? target : "";
   }
-  function markdownFileHtml(source, path, width, light, images) {
+  function markdownFileHtml(source, path, width, light, images, wrapCode) {
     const theme = light ? "light" : "dark";
     const base = fileUrl(path);
+    const numberLink = TSU_MD.fileLinkNumberer();
     let next = 0xe000;
     const slots = new Map();
     function placeholder(slides) {
@@ -3771,7 +4935,7 @@
         } else if (token.type === "image") {
           tokens[i] = placeholder([token]);
         } else {
-          if (token.type === "link") token.href = markdownDocumentHref(token.href, base);
+          if (token.type === "link") token.href = numberLink(markdownDocumentHref(token.href, base));
           if (token.tokens) prepare(token.tokens, lex);
           if (token.items) prepare(token.items, lex);
           if (token.type === "table") {
@@ -3780,13 +4944,14 @@
         }
       }
     }
-    const lines = TTU.markdownLines(source, {width, theme, paddingX:0, lineNumbers:false, blockCache:false, prepareTokens:prepare});
-    const html = hlHtml(TTU.ansiToHtml(lines.join("\n"), theme, {widthOf:TTU.visibleWidth, links:true}));
+    const mdSource = window.TSU_MD?.fixTableCodePipes ? TSU_MD.fixTableCodePipes(source) : source;
+    const lines = TTU.markdownLines(mdSource, {width, theme, paddingX:0, lineNumbers:false, wrapCode:wrapCode !== false, blockCache:false, prepareTokens:prepare});
+    const html = TSU_MD.scopeFileLinks(hlHtml(TTU.ansiToHtml(lines.join("\n"), theme, {widthOf:TTU.visibleWidth, links:true})), path);
     return slots.size ? html.replace(/<span style="display:inline-block;width:[^"]+">([^<])<\/span>/gu,
       (span, char) => slots.has(char) ? '<span class="st-doc-slot" data-slot="' + slots.get(char) + '"></span>' : span) : html;
   }
 
-  function mountMarkdownReferences(body, groups) {
+  function mountMarkdownReferences(body, groups, path) {
     for (const slot of body.querySelectorAll(".st-doc-slot")) {
       const slides = groups[Number(slot.dataset.slot)];
       if (slot.closest("a[href]")) {
@@ -3795,7 +4960,7 @@
       }
       const row = document.createElement("span");
       row.className = "st-doc-refs";
-      for (const slide of slides) {
+      for (const [i, slide] of slides.entries()) {
         if (!/^https?:\/\//i.test(slide.href)) {
           row.append(slide.text || "图片");
           continue;
@@ -3803,22 +4968,24 @@
         const link = document.createElement("a");
         link.href = slide.href;
         link.textContent = slide.text || "图片";
-        if (!link.hash.startsWith("#vs-file:")) { link.target = "_blank"; link.rel = "noopener noreferrer"; }
+        if (link.hash.startsWith("#vs-file:")) Object.assign(link.dataset, TSU_MD.fileLinkData(link.hash, path, "image-" + slot.dataset.slot, i));
+        else { link.target = "_blank"; link.rel = "noopener noreferrer"; }
         row.append(link);
       }
       slot.replaceWith(row);
     }
   }
-  function jsonlPages(body, path, size) {
+  function jsonlPages(body, pager, path, size) {
     if (body.jsonlPath === path && body.firstChild) return;
     body.jsonlPath = path;
     const pageBytes = 65536, margin = 4096, pages = Math.ceil(size / pageBytes);
-    body.innerHTML = '<div class="st-jsonl"><nav><button type="button">‹</button><input type="number" min="1"><span></span><button type="button">›</button></nav><pre tabindex="0"></pre></div>';
-    const [prev, next] = body.querySelectorAll("button"), input = body.querySelector("input"), text = body.querySelector("pre");
+    pager.innerHTML = '<button type="button">‹</button><input type="number" min="1"><span></span><button type="button">›</button>';
+    body.innerHTML = '<div class="st-jsonl"><pre tabindex="0"></pre></div>';
+    const [prev, next] = pager.querySelectorAll("button"), input = pager.querySelector("input"), text = body.querySelector("pre");
     input.max = pages;
     input.setAttribute("aria-label", "页码");
     prev.title = "上一页"; next.title = "下一页";
-    body.querySelector("nav span").textContent = "/ " + pages;
+    pager.querySelector("span").textContent = "/ " + pages;
     let page = 0, generation = 0;
     function boundary(bytes, start) {
       const until = Math.min(bytes.length, start + margin);
@@ -3848,19 +5015,24 @@
   function fileRefs() {
     try { return JSON.parse(localStorage.getItem(fileRefsKey)) || {}; } catch (_) { return {}; }
   }
-  function rememberFile(path, f) {
+  function rememberImage(path, source) {
+    if (!SLOC()?.exec || (!source && fileRefs()[path])) return;
+    return rememberFile(path, FILES[path], source);
+  }
+  function rememberFile(path, f, source = path) {
     if (!LOC()?.exec) return;
-    const capture = LOC().exec({cmd: "if [ \"$(uname -s)\" = Darwin ]; then stat -f '%d:%i:%B' " + shq(path) + "; else stat -c '%d:%i:%W' -- " + shq(path) + "; fi"});
-    f.capture = capture.then(result => {
+    const capture = LOC().exec({cmd: "if [ \"$(uname -s)\" = Darwin ]; then stat -f '%d:%i:%B' " + shq(source) + "; else stat -c '%d:%i:%W' -- " + shq(source) + "; fi"}).then(result => {
       const id = result.out?.trim();
-      if (FILES[path] !== f || !/^\d+:\d+:\d+$/.test(id)) return;
-      f.ref = id;
+      if ((f && FILES[path] !== f) || !/^\d+:\d+:\d+$/.test(id)) return;
+      if (f) f.ref = id;
       const refs = fileRefs();
       if (refs[path] === id) return;
       delete refs[path];
       refs[path] = id;
       try { localStorage.setItem(fileRefsKey, JSON.stringify(Object.fromEntries(Object.entries(refs).slice(-256)))); } catch (_) {}
     }).catch(() => {});
+    if (f) f.capture = capture;
+    return capture;
   }
   async function renamedPath(path, f) {
     await f.capture;
@@ -3958,7 +5130,21 @@ else:
         var u8 = new Uint8Array(buf);
         if (ext === "pdf") { if (f.url) URL.revokeObjectURL(f.url); f.url = URL.createObjectURL(new Blob([u8], { type: "application/pdf" })); f.kind = "pdf"; return fin(); }
         for (var i = 0; i < Math.min(8000, u8.length); i++) if (u8[i] === 0) { f.kind = "binary"; return fin(); }
-        f.text = new TextDecoder("utf-8").decode(u8);
+        // Lossy decoding followed by a normal save silently destroys the original bytes.
+        // A successful fallback decode is only a guess and never grants write access.
+        f.bom = u8[0] === 0xef && u8[1] === 0xbb && u8[2] === 0xbf;
+        try {
+          f.text = new TextDecoder("utf-8", {fatal:true}).decode(u8);
+        } catch (error) {
+          if (!(error instanceof TypeError)) throw error;
+          f.mode = "view";
+          f.text = f.saved = "";
+          try {
+            f.text = new TextDecoder("gb18030", {fatal:true}).decode(u8);
+            f.kind = "legacy-text";
+          } catch (_) { f.kind = "unknown-encoding"; }
+          return fin();
+        }
         if (!f.dirty) f.saved = f.text;
         f.kind = "text";
         fin();
@@ -4133,28 +5319,58 @@ else:
     return t > sp ? "\t" : min === 2 ? "  " : "    ";
   }
   // 按行滚（阻尼，同终端里的对话 live.js）：滚轮、触控板攒够一行走一行，停在整行上（上面不露半行）；设置 › 外观 › 代码滚动选「平滑」就交给原生。
-  //   sc：滚动的那一块；rowH()：一行多高；pad()：第一行上面空出来的那一截（滚到最上面时留着）。左右滑照原生（长行要横着看）
-  function lineWheel(sc, rowH, pad) {
+  //   sc：滚动的那一块；rowH()：一行多高；pad()：第一行上面空出来的那一截（滚到最上面时留着）；axisLock：代码编辑器锁定单轴，阻止斜向误滑
+  function lineWheel(sc, rowH, pad, axisLock) {
     if (!sc || sc.stLineWheel) return;
     sc.stLineWheel = true;
-    var acc = 0;
+    var acc = 0, lockAxis = "", lockAt = 0;
     sc.addEventListener("wheel", function (e) {
-      if (e.ctrlKey || e.metaKey || !e.deltaY) return;
-      if (getv("codeScroll") === "smooth") {
-        if (e.deltaX && e.deltaMode === 0) {
+      if (e.ctrlKey || e.metaKey) return;
+      var dx = e.deltaX || 0, dy = e.deltaY || 0;
+      if (axisLock && (dx || dy)) {
+        var canX = sc.scrollWidth > sc.clientWidth + 1;
+        if (!canX) {
+          if (dx) { e.preventDefault(); dx = 0; if (!dy) return; }
+          lockAxis = "y";
+        } else {
+          var now = performance.now();
+          if (now - lockAt > 140) lockAxis = "";
+          lockAt = now;
+          if (!lockAxis) {
+            var ax = Math.abs(dx), ay = Math.abs(dy);
+            lockAxis = ax > 0 && (ay === 0 || ax > ay * 1.35) ? "x" : "y";
+          }
+          if (lockAxis === "y") dx = 0;
+          else dy = 0;
+        }
+      }
+      if (!dy) {
+        if (axisLock && dx) {
+          var h0 = rowH() || 18;
+          var unitX0 = e.deltaMode === 1 ? h0 : e.deltaMode === 2 ? sc.clientWidth : 1;
           e.preventDefault();
-          sc.scrollBy(e.deltaX, e.deltaY);
+          sc.scrollLeft += dx * unitX0;
+        }
+        return;
+      }
+      if (getv("codeScroll") === "smooth") {
+        if (axisLock ? (e.deltaX !== 0) : (dx && e.deltaMode === 0)) {
+          e.preventDefault();
+          var h1 = rowH() || 18;
+          var unitY1 = e.deltaMode === 1 ? h1 : e.deltaMode === 2 ? sc.clientHeight : 1;
+          var unitX1 = e.deltaMode === 1 ? h1 : e.deltaMode === 2 ? sc.clientWidth : 1;
+          sc.scrollBy(dx * unitX1, dy * unitY1);
         }
         return;
       }
       var h = rowH(), p0 = pad ? pad() : 0;
       if (!(h > 0)) return;
       e.preventDefault();
-      if (e.deltaX) {
+      if (dx) {
         const unitX = e.deltaMode === 1 ? h : e.deltaMode === 2 ? sc.clientWidth : 1;
-        sc.scrollLeft += e.deltaX * unitX;
+        sc.scrollLeft += dx * unitX;
       }
-      var px = e.deltaMode === 1 ? e.deltaY * h : e.deltaMode === 2 ? e.deltaY * sc.clientHeight : e.deltaY;
+      var px = e.deltaMode === 1 ? dy * h : e.deltaMode === 2 ? dy * sc.clientHeight : dy;
       if (Math.sign(px) !== Math.sign(acc)) acc = 0;
       acc += px;
       var rows = Math.trunc(acc / h);
@@ -4197,7 +5413,18 @@ else:
       if (body.ed !== ED || !root.isConnected) return;
       var text = f.text || "";
       var plainText = /\.txt$/i.test(path);
-      root.classList.toggle("st-wrap-text", plainText);
+      var shouldWrap = function () { return plainText || getv("codeWrap") === true; };
+      var wrapInit = shouldWrap();
+      root.classList.toggle("st-wrap-text", wrapInit);
+      ED.applyWrap = function () {
+        var on = shouldWrap();
+        root.classList.toggle("st-wrap-text", on);
+        if (ED.api && ED.api.view) {
+          ED.api.view.dom.classList.toggle("st-fixed-lines", !on && CSS.supports("block-size", "1lh"));
+          if (on) ED.api.view.scrollDOM.scrollLeft = 0;
+          ED.api.view.requestMeasure();
+        }
+      };
       ED.seen = text;
       // 编辑器放进影子 DOM：整页几千条样式规则不再一条条去配 CodeMirror 每次新画出来的几千个元素——快速滚动时每次重算样式从 20ms 左右降到几 ms。
       //   颜色、字体走继承下来的 CSS 变量（--st-* / --hl-*）；行号藏不藏看 --st-cm-gut（html.st-noln 设，studio.css）
@@ -4220,7 +5447,7 @@ else:
         root.style.setProperty("--st-editor-fonts", 'var(--st-mono),"Apple Symbols","Apple Color Emoji","Zapf Dingbats","Studio Unassigned"');
       }
       ED.api = CM.create(mount, {
-        text: text, name: path, readOnly: ro, wrap: plainText, plain: plainText || text.length > BIG_TEXT, indent: indentOf(text), crlf: /\r\n/.test(text.slice(0, 200000)),
+        text: text, name: path, readOnly: ro, wrap: wrapInit, plain: plainText || text.length > BIG_TEXT, indent: indentOf(text), crlf: /\r\n/.test(text.slice(0, 200000)),
         line: f.line && !f.scrolled ? f.line : 0,
         onChange: function () { if (ED.quiet) return; if (!f.dirty) { f.dirty = true; onDirty(); } clearTimeout(ED.cmpT); ED.cmpT = setTimeout(flush, 250); },
         onSave: function () { saveFile(path, onDirty); },
@@ -4236,7 +5463,7 @@ else:
         ED.gutterObserver.observe(gutter);
       }
       var cmPad = -1; // 第一行上面那一截（主题里写死的 8px）：量一次就记着——每一下滚轮都去量会逼着重算样式
-      lineWheel(cmv.scrollDOM, function () { return cmv.defaultLineHeight; }, function () { if (cmPad < 0) cmPad = parseFloat(getComputedStyle(cmv.contentDOM).paddingTop) || 0; return cmPad; }); // 只看、编辑一样
+      lineWheel(cmv.scrollDOM, function () { return cmv.defaultLineHeight; }, function () { if (cmPad < 0) cmPad = parseFloat(getComputedStyle(cmv.contentDOM).paddingTop) || 0; return cmPad; }, true); // 只看、编辑一样；代码编辑器锁定单轴防斜滑
       // 字给编辑器：别的快捷键（⌘ 开头的除外）不往外冒
       root.addEventListener("keydown", function (e) { if (!e.metaKey) e.stopPropagation(); });
       if (!ro && document.activeElement && root.closest(".tpane") && root.closest(".tpane").contains(document.activeElement)) ED.api.focus();
@@ -4276,7 +5503,7 @@ else:
         if (FILES[path] !== f) { if (fail) fail(); return; }
       }
       var go = function () {
-        return LOC().write(path, text).then(function () {
+        return LOC().write(path, f.bom ? "\uFEFF" + text : text).then(function () {
           f.saved = text; f.dirty = f.text !== text;
           rememberFile(path, f);
           return LOC().stat(path).then(function (s2) { f.mtime = s2 ? s2.mtime : Date.now(); if (then) then(); });
@@ -4456,7 +5683,14 @@ else:
       const rect = img.getBoundingClientRect(), box = view.getBoundingClientRect();
       if (!rect.width || !rect.height) return;
       edgeX = edgeY = 0;
-      targetWidth = Math.max(Math.min(16, img.naturalWidth), Math.min(img.naturalWidth * 16, target));
+      const fitScale = view.clientWidth && view.clientHeight
+        ? Math.min(1, view.clientWidth / img.naturalWidth, view.clientHeight / img.naturalHeight) : 1;
+      const fitW = img.naturalWidth * fitScale;
+      const maxNat = Math.max(img.naturalWidth, img.naturalHeight || 1);
+      const viewSpan = Math.max(view.clientWidth, view.clientHeight);
+      const minLong = viewSpan ? Math.max(96, Math.min(180, viewSpan * 0.18)) : 120;
+      const minWidth = Math.max(1, Math.min(fitW, img.naturalWidth * (minLong / maxNat)));
+      targetWidth = Math.max(minWidth, Math.min(img.naturalWidth * 16, target));
       anchor = { u: (x - rect.left) / rect.width, v: (y - rect.top) / rect.height,
         x: x - box.left, y: y - box.top };
       if (!frame) frame = requestAnimationFrame(draw);
@@ -4746,12 +5980,182 @@ else:
   }
   setInterval(ccAdapter, 2000);
   // ---- 通知（设置 › 通用 › 通知，默认关）：开着的 Agent 从在跑变成停下、App 不在前台时发一条系统通知；点它回到那个 Agent ----
+  function notifPlainText(raw, maxLen) {
+    if (!raw) return "";
+    var s = String(raw).replace(/\x1b\[[0-9;]*m/g, "").replace(/\r\n?/g, "\n");
+    var codeFallback = "";
+    s = s.replace(/```[^\n]*\n([\s\S]*?)```/g, function (_, inner) {
+      if (!codeFallback && inner) {
+        var ln = inner.split("\n").map(function (x) { return x.trim(); }).find(Boolean) || "";
+        if (ln) codeFallback = ln;
+      }
+      return "\n";
+    });
+    s = s.replace(/!\[([^\]]*)\]\([^)]+\)/g, "$1")
+      .replace(/\[([^\]]+)\]\((?:[^()\s]+|\([^)]*\))+\)/g, "$1")
+      .replace(/<[^>]+>/g, " ");
+    var lines = s.split("\n"), out = [];
+    for (var i = 0; i < lines.length; i++) {
+      var l = lines[i].trim();
+      if (!l) continue;
+      if (/^[-*_]{3,}$/.test(l)) continue;
+      if (/^\|?[\s:-]+\|[\s|:-]*$/.test(l)) continue;
+      l = l.replace(/^#{1,6}\s+/, "")
+        .replace(/^>+\s*/, "")
+        .replace(/^[-*+]\s+(?:\[[ xX]\]\s+)?/, "")
+        .replace(/`([^`]+)`/g, "$1")
+        .replace(/\*\*([^*]+)\*\*/g, "$1")
+        .replace(/__([^_]+)__/g, "$1")
+        .replace(/~~([^~]+)~~/g, "$1");
+      if (/^\|.*\|$/.test(l)) {
+        l = l.replace(/^\||\|$/g, "").split("|").map(function (c) { return c.trim(); }).filter(Boolean).join(" · ");
+      }
+      l = l.replace(/\/Users\/[^/\s]+\//g, "~/").replace(/\s+/g, " ").trim();
+      if (l) out.push(l);
+      if (out.join(" ").length > (maxLen || 220) + 80) break;
+    }
+    var joined = "";
+    for (var j = 0; j < out.length; j++) {
+      var cur = out[j];
+      if (!joined) { joined = cur; continue; }
+      var prev = out[j - 1];
+      if (/[。！？.!?；;：:，,]$/.test(prev)) joined += (/[a-zA-Z0-9.!?]$/.test(prev) ? " " : "") + cur;
+      else if (prev.length <= 28) joined += " · " + cur;
+      else joined += " " + cur;
+    }
+    if (!joined && codeFallback) joined = codeFallback.replace(/\/Users\/[^/\s]+\//g, "~/").replace(/\s+/g, " ").trim();
+    var lim = maxLen || 220;
+    if (joined.length > lim) joined = joined.slice(0, lim - 1).trimEnd() + "…";
+    return joined;
+  }
+  function notifExtractToolHint(p, en) {
+    if (!p || typeof p !== "object") return { tag: "", text: "" };
+    var pn = String(p.name || "");
+    var inp = p.input && typeof p.input === "object" ? p.input : {};
+    if (Array.isArray(inp.questions) && inp.questions.length) {
+      var q0 = inp.questions[0];
+      var qt = (q0 && (q0.question || q0.header)) ? String(q0.question || q0.header) : "";
+      if (qt) return { tag: en ? "Question" : "提问", text: notifPlainText(qt, 180) };
+    }
+    if (HT_CMD_RE.test(pn)) {
+      var cmd = inp.CommandLine || inp.command || inp.cmd || "";
+      if (typeof cmd === "string" && cmd.trim()) {
+        return { tag: en ? "Command" : "运行命令", text: notifPlainText(cmd, 180) };
+      }
+    }
+    if (HT_EDIT_RE.test(pn)) {
+      var bn = htFilePath(p);
+      if (bn) return { tag: en ? "Edit" : "修改文件", text: bn };
+    }
+    return { tag: pn ? pn.slice(0, 28) : "", text: "" };
+  }
+  function summarizeTurnForNotif(turn, rt, en) {
+    var parts = Array.isArray(turn && turn.parts) ? turn.parts : [];
+    var files = new Set(), cmdN = 0, subN = 0, errN = 0, lastToolIdx = -1, lastCmd = "";
+    for (var i = 0; i < parts.length; i++) {
+      var p = parts[i];
+      if (!p) continue;
+      if (p.status === "error" || p.isError || p.is_error) errN++;
+      if (p.kind !== "tool") continue;
+      lastToolIdx = i;
+      var pn = String(p.name || "");
+      if (HT_EDIT_RE.test(pn)) {
+        var bn = htFilePath(p);
+        if (!bn && p.input && typeof p.input.patch === "string") {
+          var pm = /\*\*\*\s+(?:Update|Add)\s+File:\s*([^\n]+)/.exec(p.input.patch);
+          if (pm) bn = pm[1].trim().replace(/\\/g, "/").split("/").pop() || "";
+        }
+        files.add(bn || ("file-" + files.size));
+      } else if (HT_CMD_RE.test(pn)) {
+        cmdN++;
+        var cRaw = p.input && (p.input.CommandLine || p.input.command || p.input.cmd);
+        if (typeof cRaw === "string" && cRaw.trim()) lastCmd = cRaw.trim();
+      } else if (HT_SUB_RE.test(pn)) {
+        subN++;
+      }
+    }
+    // Prefer final answer text after the last tool call (or phase === "final")
+    var afterTexts = [], finalTexts = [], anyLastText = "";
+    for (var j = 0; j < parts.length; j++) {
+      var tp = parts[j];
+      if (!tp || tp.kind !== "text") continue;
+      var txt = tp.text != null ? String(tp.text).trim() : "";
+      if (!txt) continue;
+      anyLastText = txt;
+      if (tp.phase === "final") finalTexts.push(txt);
+      if (j > lastToolIdx) afterTexts.push(txt);
+    }
+    var rawBody = finalTexts.length ? finalTexts.join("\n")
+      : afterTexts.length ? afterTexts.join("\n")
+      : anyLastText || (turn && turn.answer ? String(turn.answer) : "") || (rt && rt.tail ? String(rt.tail() || "") : "");
+    var body = notifPlainText(rawBody, 220);
+
+    var namedFiles = Array.from(files).filter(function (f) { return f.indexOf("file-") !== 0; });
+    var meta = [];
+    if (files.size > 0) {
+      if (namedFiles.length === 1 && files.size === 1) meta.push((en ? "edited " : "改 ") + namedFiles[0]);
+      else if (namedFiles.length === 2 && files.size === 2) meta.push((en ? "edited " : "改 ") + namedFiles.join(", "));
+      else if (namedFiles.length > 0) meta.push(en ? (files.size + " files (" + namedFiles[0] + "…)") : ("改 " + files.size + " 文件（" + namedFiles[0] + " 等）"));
+      else meta.push(en ? (files.size + " file" + (files.size > 1 ? "s" : "")) : ("改 " + files.size + " 文件"));
+    }
+    if (cmdN > 0) meta.push(en ? (cmdN + " cmd" + (cmdN > 1 ? "s" : "")) : (cmdN + " 命令"));
+    if (subN > 0) meta.push(en ? (subN + " agent" + (subN > 1 ? "s" : "")) : (subN + " 子任务"));
+    if (errN > 0) meta.push(en ? (errN + " failed") : (errN + " 失败"));
+    var detail = meta.join(" · ");
+
+    if (!body) {
+      if (namedFiles.length) {
+        body = (en ? "Updated " : "已修改 ") + namedFiles.slice(0, 4).join(", ") + (namedFiles.length > 4 ? " …" : "");
+      } else if (lastCmd) {
+        body = (en ? "Ran: " : "已执行：") + notifPlainText(lastCmd, 160);
+      } else if (detail) {
+        body = detail;
+        detail = "";
+      } else if (turn && turn.ask) {
+        body = (en ? "Replied to: " : "已处理：") + notifPlainText(turn.ask, 140);
+      }
+    }
+    return { body: body, detail: detail };
+  }
+  function summarizeWaitingForNotif(x, en) {
+    var body = notifPlainText(x && x.text ? x.text : "", 200);
+    var detail = "";
+    var isQuestion = x.kind === "question";
+    var rt = x.pane?.program?.rt;
+    if (rt && rt.session) {
+      var turns = rt.session().turns || [];
+      var last = turns.length ? turns[turns.length - 1] : null;
+      var parts = Array.isArray(last && last.parts) ? last.parts : [];
+      for (var i = parts.length - 1; i >= 0; i--) {
+        var p = parts[i];
+        if (!p) continue;
+        if (p.kind === "tool" && (p.status === "running" || p.status === "pending" || p.status === "waiting")) {
+          var hint = notifExtractToolHint(p, en);
+          if (x.kind !== "approval" && (hint.tag === "提问" || hint.tag === "Question")) isQuestion = true;
+          if (!detail && hint.tag) detail = hint.tag;
+          if (!body && hint.text) body = hint.text;
+          break;
+        }
+      }
+    }
+    var title = isQuestion
+      ? (en ? "Waiting for your answer" : "等待你的回答")
+      : x.kind === "approval" ? (en ? "Approval requested" : "等待你的批准") : (en ? "Awaiting confirmation" : "等待你的确认");
+    if (!body) body = en ? "Open session to confirm or reply" : "点此进入会话查看并回复";
+    return { title: title, detail: detail, body: body };
+  }
   var notePrev = {};
   function noteTick() {
     var mode = getv("agentNotify") || "off", T = window.TSU_TERM, A2 = window.TSU_AGENTS, N = window.nadosNative;
     if (!T || !T.panes || !A2 || !A2.runtime) return;
-    var dirtyWindows = new Set(), completions = new Map();
+    var dirtyWindows = new Set(), completions = new Map(), pinChanged;
     var seen = new Set(), focused = !document.hidden && document.hasFocus(), front = T.front();
+    var notifApi = window.TSU_NOTIF;
+    var studioFocused = notifApi && notifApi.isStudioFocused ? notifApi.isStudioFocused() : focused;
+    var canNotify = function (aid, pane) {
+      if (notifApi && notifApi.shouldNotify) return notifApi.shouldNotify(aid);
+      return !(focused && front === pane.win && front.ws.active === pane);
+    };
     T.panes().forEach(function (p) {
       var id = p.program && p.program.agentId;
       if (id && !p.side) {
@@ -4768,74 +6172,175 @@ else:
       if (first) {
         var turns = rt.session().turns || [];
         if (turns.length) {
-          var completed = 0;
+          var completed = 0, doneTurn = null;
           for (var i = turns.length - 1; i >= 0; i--) {
             var turn = turns[i];
-            if (turn.stats && !turn.error) { completed = turn.stats.at || turn.at || 0; break; }
+            if (turn.stats && !turn.error) { completed = turn.stats.at || turn.at || 0; doneTurn = turn; break; }
           }
           var prior = notePrev[id];
           const failure = p.program.errorLabel?.();
           const errorKey = failure ? String(turns.at(-1).at || turns.length) + "|" + failure : "";
-          if (prior && errorKey && prior.errorKey !== errorKey && !p.program.loadingSession && N?.call) {
+          if (prior && errorKey && prior.errorKey !== errorKey && !p.program.loadingSession) {
             const key = window.TSU_LOCAL?.hostKey?.("tsu-error-notified:" + id) || "tsu-error-notified:" + id;
             if (localStorage.getItem(key) !== errorKey) {
               localStorage.setItem(key, errorKey);
-              N.call("attention").catch(function () {});
+              var errCodeM = /\b(4\d\d|5\d\d)\b/.exec(String(failure || ""));
+              var cleanErr = String(failure || "").replace(/\/Users\/[^/\s]+\//g, "~/").replace(/Bearer\s+[A-Za-z0-9._-]+/gi, "Bearer [REDACTED]").replace(/\s+/g, " ").trim().slice(0, 200);
+              if (canNotify(id, p)) {
+                if (!studioFocused && N?.call && notifApi?.shouldPop?.({ kind: "api_error", level: "error" }) !== false) N.call("attention").catch(function () {});
+                notifApi?.push?.(id, {
+                  id: "api-err:" + id + ":" + errorKey,
+                  kind: "api_error",
+                  level: "error",
+                  title: enUI() ? "Request error" : "请求异常",
+                  detail: errCodeM ? ("HTTP " + errCodeM[1]) : "",
+                  body: cleanErr,
+                  at: Date.now(),
+                });
+              }
+              window.TSU_LEDGER?.recordError?.({
+                connector: id.includes(":") ? id.split(":")[0] : "paimon",
+                session_id: agentSessionId(id) || id,
+                model: (rt.model && rt.model()) || "",
+                status_code: errCodeM ? +errCodeM[1] : 0,
+                message: cleanErr.slice(0, 220),
+                ts_ms: Date.now(),
+              });
             }
           }
           notePrev[id] = {completed: Math.max(completed, prior?.completed || 0), errorKey};
-          if (prior && completed > prior.completed && completed >= Date.now() - 60000) completions.set(id, completed);
+          if (prior && !p.program.loadingSession && completed > prior.completed && completed >= Date.now() - 60000) {
+            completions.set(id, { at: completed, turn: doneTurn });
+          }
         }
       }
       var visible = focused && front === p.win && front.ws.active === p;
-      if (!p.tabPinned && visible && p.finishedAgent) { p.finishedAgent = ""; dirtyWindows.add(p.win); }
-      if (!completions.has(id) || (visible && !p.tabPinned)) return;
-      p.finishedAgent = id;
-      dirtyWindows.add(p.win);
-      if (focused || !first || !N || !N.call) return;
+      if (visible && p.finishedAgent) {
+        if (p.tabPinned) p.readPinnedReply();
+        else { p.finishedAgent = ""; dirtyWindows.add(p.win); }
+      }
+      var comp = completions.get(id);
+      if (!comp) return;
+      var alreadyRead = p.pinRead?.id === id && comp.at <= p.pinRead.at;
+      if (!alreadyRead && !visible) {
+        if (p.tabPinned && p.finishedAgent !== id) pinChanged = p.win;
+        p.finishedAgent = id;
+        dirtyWindows.add(p.win);
+      }
+      if (!first || !canNotify(id, p)) return;
+      var sum = summarizeTurnForNotif(comp.turn, rt, enUI());
+      notifApi?.push?.(id, {
+        id: "done:" + id + ":" + comp.at,
+        kind: "done",
+        level: "success",
+        title: (rt.agent && rt.agent.name) || (p.program.title && p.program.title()) || (enUI() ? "Turn completed" : "回复已完成"),
+        detail: sum.detail,
+        body: sum.body,
+        at: comp.at,
+      });
+      if (studioFocused || !N || !N.call) return;
+      if (notifApi?.shouldPop?.({ kind: "done", level: "success" }) === false) return;
       N.call("attention").catch(function () {});
       if (mode === "off") return;
-      var name = (rt.agent && rt.agent.name) || "Agent", tail = rt.tail ? String(rt.tail() || "") : "";
-      N.call("notify", { id: "agent:" + id + ":" + completions.get(id), title: name + " 做完了", body: tail.replace(/\s+/g, " ").slice(0, 160) }).catch(function () {});
+      var name = (rt.agent && rt.agent.name) || (p.program.title && p.program.title()) || "Agent";
+      var osBody = [sum && sum.detail, sum && sum.body].filter(Boolean).join(" — ").slice(0, 180);
+      N.call("notify", { id: "agent:" + id + ":" + comp.at, title: name, body: osBody || (enUI() ? "Turn completed" : "回复已完成") }).catch(function () {});
     });
     dirtyWindows.forEach(function (win) { win.syncTitles(); });
+    pinChanged?.persist(); // persist 保存所有窗口，同一次采集只写一次。
     Object.keys(notePrev).forEach(function (id) { if (!seen.has(id)) delete notePrev[id]; });
   }
   setInterval(noteTick, 2000);
-  // ---- 在等你的会话（问你问题、等你确认权限）：开着的标签页（V.needsYou）+ 没开着、Claude Code 登记成 waiting 的（侧栏的会话列表）----
-  //   标签页图标变蓝（browser.js 的 fav）、在跑那一行右边「● n awaiting input」（live.js）、Dock 角标写个数、新出现的发一条系统通知（不在看它的时候）
-  function needsList() {
-    var T = window.TSU_TERM, out = [], seen = {};
-    if (T && T.panes) T.panes().forEach(function (p) {
-      var pr = p.program, id = pr && pr.agentId, nd = null;
-      if (!id || seen[id] || !pr.needsYou) return;
-      try { nd = pr.needsYou(); } catch (e) { nd = null; }
-      seen[id] = 1;
-      if (nd) out.push({ aid: id, name: (pr.title && pr.title()) || id, text: nd.text || "", pane: p });
-    });
-    var cc = window.STUDIO && STUDIO.cc ? STUDIO.cc() : null;
-    ((cc && cc.list) || []).forEach(function (x) { var id = "cc:" + x.id; if (seen[id] || !x.live || x.live.status !== "waiting") return; seen[id] = 1; out.push({ aid: id, name: x.title || x.id.slice(0, 8), text: "" }); });
+  // Sample the existing connector catalogs once per tick, not on each composer repaint.
+  // A live pane takes precedence over a possibly older catalog entry.
+  let waitingSessions = [], needsSig = "", badgeSig = null;
+  function needsList() { return waitingSessions; }
+  function collectWaiting() {
+    const out = [], seen = new Set();
+    for (const pane of window.TSU_TERM?.panes() || []) {
+      const view = pane.program, aid = view?.agentId;
+      if (!aid || !view.needsYou || pane.preview) continue;
+      const key = aid.startsWith("cx:") && window.TSU_CODEX ? "cx:" + TSU_CODEX.real(aid.slice(3)) : aid;
+      if (seen.has(key)) continue;
+      const nd = view.needsYou();
+      seen.add(key);
+      if (nd) out.push({...nd, aid, name:view.title?.() || aid, pane});
+    }
+    for (const x of window.TSU_CODEX?.waitingSessions?.() || []) {
+      const aid = "cx:" + x.id;
+      if (!seen.has(aid)) out.push({aid, name:x.title, kind:x.live.inputWait === "Waiting for approval" ? "approval" : "question"});
+    }
+    for (const w of allWins()) {
+      for (const x of w.side?.waitingSessions?.() || []) {
+        const aid = "cc:" + x.id;
+        if (seen.has(aid)) continue;
+        seen.add(aid);
+        out.push({aid, name:x.title || x.id.slice(0, 8), kind:"waiting", request:x.live.statusAt});
+      }
+    }
     return out;
   }
-  var needsSig = "", needsSeen = {};
+  function syncDockBadge(needs, native) {
+    if (!native?.call) return;
+    const sessions = new Set(needs.map(item => item.aid));
+    const seen = new Set();
+    for (const pane of window.TSU_TERM?.panes() || []) {
+      const id = pane.program?.agentId;
+      if (!id || seen.has(id) || pane.side) continue;
+      seen.add(id);
+      const rt = window.TSU_AGENTS?.runtime(id), turn = rt?.session?.()?.turns?.at(-1);
+      if (turn && TSU_TERM.turnHasError(turn) && TSU_TERM.errorKind(id,turn) === "errorUnread") sessions.add(id);
+    }
+    const ids = [...sessions].sort(), sig = JSON.stringify(ids);
+    if (sig === badgeSig) return;
+    badgeSig = sig;
+    native.call("badge", {sessions:ids, text:ids.length ? String(ids.length) : ""}).catch(() => {
+      if (badgeSig === sig) badgeSig = null;
+    });
+  }
+  // Receipts go to the session, never the waiting list or the approval UI.
+  function notifySessionEvent(x, kind, level, message) {
+    const api = window.TSU_NOTIF, native = window.nadosNative;
+    const focused = api?.isStudioFocused?.() ?? (!document.hidden && document.hasFocus());
+    const visible = x.pane && !x.pane.off && document.hasFocus() && !document.hidden && x.pane.el?.offsetParent;
+    if (!(api?.shouldNotify?.(x.aid, kind) ?? !visible)) return;
+    const at = Date.now(), id = (kind === "waiting" ? "wait:" : "agent:") + x.aid + ":" + at;
+    api?.push?.(x.aid, {id, kind, level, sourceName:x.name, ...message, at, banner:focused});
+    if (focused || !native?.call || (getv("agentNotify") || "off") === "off" || api?.shouldPop?.({kind,level}) === false) return;
+    const body = [message.title, message.detail, message.body].filter(Boolean).join(" · ").slice(0, 180);
+    native.call("notify", {id, title:x.name, body}).catch(function () {});
+  }
+  document.addEventListener("tsu-cx-app-approved", function ({detail}) {
+    const en = enUI();
+    notifySessionEvent(detail, "app_access", "success", {
+      title:en ? "Access approved automatically" : "已自动授权",
+      body:en ? "Computer Use can access " + detail.app + "." : "Computer Use 已获准访问 " + detail.app + "。"
+    });
+  });
   setInterval(function () {
-    var L0 = needsList(), sig = L0.map(function (x) { return x.aid; }).sort().join("|"), N = window.nadosNative;
+    const previous = new Map(waitingSessions.map(x => [x.aid, x]));
+    const L0 = waitingSessions = collectWaiting(), N = window.nadosNative;
+    const sig = JSON.stringify(L0.map(x => [x.aid, x.kind, x.request, x.name, x.text]));
+    syncDockBadge(L0,N);
     if (sig === needsSig) return;
     needsSig = sig;
     document.dispatchEvent(new Event("vs-needs"));
     allWins().forEach(function (w) { if (w.syncTitlesSoon) w.syncTitlesSoon(); else if (w.syncTitles) w.syncTitles(); });
-    if (N && N.call) N.call("badge", { text: L0.length ? String(L0.length) : "" }).catch(function () {}); // Dock 角标：几个会话在等你
-    var now = {};
     L0.forEach(function (x) {
-      now[x.aid] = 1;
-      if (needsSeen[x.aid]) return;
-      var vis = x.pane && !x.pane.off && document.visibilityState === "visible" && document.hasFocus() && x.pane.el && x.pane.el.offsetParent; // 正看着它：不打扰
-      if (vis || !N || !N.call || (getv("agentNotify") || "off") === "off") return;
-      N.call("notify", { id: "agent:" + x.aid + ":" + Date.now(), title: x.name + " 在等你", body: x.text ? x.text.slice(0, 160) : "需要你确认或回答" }).catch(function () {});
+      const prev = previous.get(x.aid);
+      // Codex may first publish the waiting flag, then supply the question ID.
+      if (prev?.kind === x.kind && (!prev.request || !x.request || prev.request === x.request)) return;
+      notifySessionEvent(x, "waiting", "warn", summarizeWaitingForNotif(x, enUI()));
     });
-    needsSeen = now;
   }, 1500);
-  if (window.nadosNative && nadosNative.on) nadosNative.on("notification-click", function (d) { var m = /^agent:(.+):\d+$/.exec((d && d.id) || ""); if (m && window.TSU_TERM && TSU_TERM.agent) TSU_TERM.agent(m[1]); });
+  window.nadosNative?.on?.("notification-click", function (d) {
+    const m = /^(agent|wait):(.+):\d+$/.exec(d?.id || "");
+    if (!m || !window.TSU_TERM) return;
+    if (m[1] === "wait") {
+      window.TSU_NOTIF?.archive([d.id]);
+      TSU_TERM.openWaiting(m[2]);
+    } else TSU_TERM.agent(m[2]);
+  });
   // 转圈、「几秒」在走：只重画状态栏那一行（状态栏关着就什么都不做）
   setInterval(function () { if (document.hidden || !getv("statusBar")) return; allWins().forEach(function (tw) { if (!tw.open || !termapp()) return; var els = list(tw.ws.active); if (els.some(function (el) { return el.type === "status" && el.data && el.data.busy; })) { try { statusBar(tw, null, null, els); } catch (e) { /* 这一格还没搭好 */ } } }); }, 240);
 
@@ -4914,8 +6419,9 @@ else:
   }
   // 发布的默认值 = 作者自己用着的那一套（2026-09-29 照 ~/.paimon/studio.json 抄的）：做完通知、界面用系统字、活动栏精致、布局紧凑、标题栏不放地址放总览、
   //   不要状态栏 / 缩略图 / 路径导航。名字、头像、语言这些个人的不抄
-  var SET_DEF = { blankPage: "new", guiDetail: "standard", mdLineNumbers: false, linkOpen: "builtin", chatWidth: "efficient", agentNotify: "done", lang: "auto", ui: "tui", os: "vscode", devFeatures: false, claudeTheme: "system", claudeChatFont: "system", claudeMotion: "system", settingsDesc: "key", callMe: "", fullName: "", avatar: "github", statusLine: "global", defaultShell: "zsh", macDock: "bottom", macDockSize: 52, macMagnify: true, macAutoHide: false, macWidgets: true, macWall: "pub-sunset", claudeGroupByDate: true, claudeGroupBy: "connector", claudeStatus: "active", claudeEnv: [], claudeSort: "activity", claudeDots: true, claudeTime: false, claudeGroupOf: {}, claudeGroupOrder: [], claudeCards: "auto", ptTabBar: "auto", ptTitle: true, uiFont: "system", agentFont: "auto", codeFont: "", transcriptSize: "medium", tabBar: "multiple", tabBarPos: "top", editorActions: "tabbar", toolbarHidden: {}, toolbarShown: {}, codeLineNumbers: true, codeScroll: "line", activityPos: "side", activitySize: "compact", sideBarPos: "left", panelAlign: "center", quickInput: "top", density: "compact", activityItems: { agents: true, search: true, extensions: true, manage: true }, appLauncher: "menu", extensions: {}, connectors: {}, uiTui: "claude-code", uiGui: "claude-app", titleBar: { address: false, layout: true, newTab: false, overview: true }, colorScheme: "auto", highlightScheme: "auto", highlightLight: "auto", highlightDark: "auto", fontSize: 12, statusBar: true, minimap: "hide", activityBar: true, breadcrumbs: false, fullAddress: false };
+  var SET_DEF = { blankPage: "new", guiDetail: "standard", codexStream: "line", mdLineNumbers: false, sessionRankColor: true, quotaPopoverCharts: true, afterUpdateChangelog: "background", linkOpen: "builtin", chatWidth: "efficient", agentNotify: "done", notifDetail: "recommended", lang: "auto", ui: "tui", os: "vscode", devFeatures: false, claudeTheme: "system", claudeChatFont: "system", claudeMotion: "system", settingsDesc: "key", callMe: "", fullName: "", avatar: "github", statusLine: "global", defaultShell: "zsh", macDock: "bottom", macDockSize: 52, macMagnify: true, macAutoHide: false, macWidgets: true, macWall: "pub-sunset", claudeGroupByDate: true, claudeGroupBy: "connector", claudeStatus: "active", claudeEnv: [], claudeSort: "activity", claudeDots: true, claudeTime: false, claudeGroupOf: {}, claudeGroupOrder: [], claudeCards: "auto", ptTabBar: "auto", ptTitle: true, uiFont: "system", agentFont: "auto", codeFont: "", transcriptSize: "medium", tabBar: "multiple", tabBarPos: "top", tabRunningAnimation: true, editorActions: "tabbar", toolbarHidden: {}, toolbarShown: {}, codeLineNumbers: true, codeWrap: false, codeScroll: "line", activityPos: "side", activitySize: "compact", sideBarPos: "left", panelAlign: "center", quickInput: "top", density: "compact", activityItems: { tabs: true, agents: true, search: true, extensions: true, manage: true }, appLauncher: "menu", extensions: {}, connectors: {}, uiTui: "claude-code", uiGui: "claude-app", titleBar: { address: false, layout: true, newTab: false, overview: true, control: true, notifications: true }, colorScheme: "auto", highlightScheme: "auto", highlightLight: "auto", highlightDark: "auto", fontSize: 12, statusBar: true, minimap: "hide", activityBar: true, breadcrumbs: false, fullAddress: false };
   var SET_ABOUT = {
+    tabRunningAnimation: "会话运行时，在标签标题前显示点阵动画（默认开）",
     colorScheme: "配色方案：auto（跟随系统）或方案 ID（paimon-dark、paimon-light、dark-gray、solarized-dark、solarized-light），也可以自定义：{ \"type\": \"dark\", \"colors\": {…}, \"terminal\": {…} }",
     highlightScheme: "（旧的，只认自定义颜色 { \"k\": \"#…\" }）代码高亮现在分浅色、深色两套：见 highlightLight、highlightDark",
     highlightLight: "浅色模式下代码语法高亮的配色（文件与对话中的代码块）：auto（跟随配色方案）或 vscode-light、github-light、paimon-light、solarized-light（深色的几种也行）",
@@ -4923,9 +6429,9 @@ else:
     fullAddress: "地址栏平时是否显示完整地址（关：只显示站点，如 local.claude；点进地址栏总是完整地址）",
     ui: "界面：tui（终端界面，同 Claude Code 的 TUI）、gui（图形界面，同 Claude Desktop）；Agent 的运行时不变",
     extensions: "已安装的扩展（在「扩展」视图中勾选安装）：{ \"claude-code\": true }",
-    titleBar: "顶栏上显示哪些（顶栏右键可改）：address 地址栏、layout 布局控件、newTab 新建标签页、overview 标签页概览",
-    activityItems: "活动栏上显示哪些图标（活动栏右键可改）：agents、search、extensions、manage",
-    codeLineNumbers: "代码文件左侧的行号", blankPage: "新开的窗口、标签页什么都没指定时打开什么：new（新会话）、history（历史记录）", guiDetail: "图形界面对话的详细程度：brief（简洁，只看最后的回答）、standard（标准）、full（最详细，全部展开）", mdLineNumbers: "对话里代码块左侧的行号（默认不显示，同 Claude Code）", codeScroll: "代码文件的滚动：line（按行，同终端里的对话）、smooth（平滑）",
+    titleBar: "顶栏上显示哪些（顶栏右键可改）：address 地址栏、layout 布局控件、newTab 新建标签页、overview 标签页概览、notifications 通知",
+    activityItems: "活动栏上显示哪些图标（活动栏右键可改）：tabs、agents、search、extensions、manage",
+    codeLineNumbers: "代码文件左侧的行号", codeWrap: "代码文件长行自动换行（默认关）", sessionRankColor: "未展开宽列表时按 Token 履历评级为侧栏会话名称染色（默认开）", quotaPopoverCharts: "点击底栏额度时显示过去 1 小时与 24 小时剩余额度趋势图（默认开）", afterUpdateChangelog: "更新后打开更新内容：background（后台打开，不切走当前会话，默认）、foreground（前台打开并切过去）、off（不自动打开）", notifDetail: "通知详细度：recommended（推荐，仅推送后台会话，当前可见的前台会话不发通知）、verbose（最详细，前台与后台全部推送）", blankPage: "新开的窗口、标签页什么都没指定时打开什么：new（新会话）、history（历史记录）", codexStream: "Codex 回复显示方式，line 逐行显示，message 整条显示", guiDetail: "图形界面对话的详细程度：brief（简洁，只看最后的回答）、standard（标准）、full（最详细，全部展开）", mdLineNumbers: "对话里代码块左侧的行号（默认不显示，同 Claude Code）", codeScroll: "代码文件的滚动：line（按行，同终端里的对话）、smooth（平滑）",
     fontSize: "终端与对话的字号（px）", statusBar: "窗口底部的状态栏", minimap: "对话、终端与文件右侧的缩略图：show（始终显示）、scroll（仅手动滚动时浮现）、transparent（透明：无背景与边框，悬停时显示滑块）、hide（隐藏）", activityBar: "窗口最左侧的活动栏（左下角 ⚙ 为管理菜单）", breadcrumbs: "标签栏下方的路径导航（现在在哪：Agent › 会话、文件夹 › 文件）",
   };
   var SET = Object.assign({}, SET_DEF, store("st-settings", {}));
@@ -4972,9 +6478,10 @@ else:
     if (WIN_KEYS[k]) { try { sessionStorage.setItem(winK(k), String(v)); } catch (e) { /* 存不了：照全局的 */ } }
     SET[k] = v;
     keep("st-settings", SET);
-    if (k === "statusBar" || k === "statusStats") {
+    if (k === "statusBar" || k === "statusStats" || k === "statusRates") {
       allWins().forEach(function (w) { if (w.st && w.open) { statusBar(w); layBar(w); } });
     } else applySettings();
+    if (k === "notifDetail" && window.TSU_NOTIF && TSU_NOTIF.setDetail) TSU_NOTIF.setDetail(v, true);
     if (k === "appLauncher") { allWins().forEach(function (w) { syncAct(w); }); if (STUDIO.apps && STUDIO.apps.dock) STUDIO.apps.dock(); }
     if (k === "claudeTheme" || k === "colorScheme" || k === "os") document.dispatchEvent(new Event("st-theme-mode")); // 深浅色跟不跟系统变了：窗口那边（native.js）跟上
     if (FLOC()) writeKey(k);
@@ -5037,7 +6544,7 @@ else:
       if (st.mtime === setMtime) return;
       setMtime = st.mtime;
       return F.read(setFile()).then(function (b) {
-        try { var j = JSON.parse(new TextDecoder().decode(b)); if (j && typeof j === "object" && !Array.isArray(j)) { var mig = migrateMini(j); localStorage.setItem(MIG_MINI, "1"); localStorage.setItem(MIG_MINI + "2", "1"); var fzAt = +localStorage.getItem("tsu-font-at") || 0, fzNow = +localStorage.getItem("tsu-font"); if ((fzAt > st.mtime || j.fontSize == null) && fzNow && j.fontSize !== fzNow) { j.fontSize = fzNow; setTimeout(function () { writeKey("fontSize"); }, 0); } /* ⌘+ ⌘- 刚调过、文件比它旧：用调的那个（localStorage，几个窗口共用；不是这个窗口记着的，它可能是旧的），写回文件 */ SET = Object.assign({}, SET_DEF, j); fontAt = Math.max(fzAt, st.mtime); var fz = fzNow; if (fz && !localStorage.getItem("tsu-font-mig1")) { localStorage.setItem("tsu-font-mig1", "1"); if (+(j.fontSize || SET_DEF.fontSize) === SET_DEF.fontSize && fz !== SET_DEF.fontSize) { SET.fontSize = fz; setTimeout(function () { setv("fontSize", fz); }, 0); } } /* 以前 ⌘+ / ⌘- 只记在当前设备上、没写进设置：文件里还是默认的 13 时，一次性补进去 */ keep("st-settings", SET); applySettings(); if (mig) { setv("minimap", j.minimap); setv("panelAlign", j.panelAlign); } if (window.TSU_EXT) TSU_EXT.refresh(); document.dispatchEvent(new Event("st-settings-changed")); } } catch (e) { /* 写坏了：保留上一次好的 */ }
+        try { var j = JSON.parse(new TextDecoder().decode(b)); if (j && typeof j === "object" && !Array.isArray(j)) { var mig = migrateMini(j); localStorage.setItem(MIG_MINI, "1"); localStorage.setItem(MIG_MINI + "2", "1"); var fzAt = +localStorage.getItem("tsu-font-at") || 0, fzNow = +localStorage.getItem("tsu-font"); if ((fzAt > st.mtime || j.fontSize == null) && fzNow && j.fontSize !== fzNow) { j.fontSize = fzNow; setTimeout(function () { writeKey("fontSize"); }, 0); } /* ⌘+ ⌘- 刚调过、文件比它旧：用调的那个（localStorage，几个窗口共用；不是这个窗口记着的，它可能是旧的），写回文件 */ SET = Object.assign({}, SET_DEF, j); fontAt = Math.max(fzAt, st.mtime); var fz = fzNow; if (fz && !localStorage.getItem("tsu-font-mig1")) { localStorage.setItem("tsu-font-mig1", "1"); if (+(j.fontSize || SET_DEF.fontSize) === SET_DEF.fontSize && fz !== SET_DEF.fontSize) { SET.fontSize = fz; setTimeout(function () { setv("fontSize", fz); }, 0); } } /* 以前 ⌘+ / ⌘- 只记在当前设备上、没写进设置：文件里还是默认的 13 时，一次性补进去 */ keep("st-settings", SET); applySettings(); if (mig) { setv("minimap", j.minimap); setv("panelAlign", j.panelAlign); } if (window.TSU_EXT) TSU_EXT.refresh(); if ((j.notifDetail === "verbose" || j.notifDetail === "recommended") && window.TSU_NOTIF && TSU_NOTIF.setDetail) TSU_NOTIF.setDetail(j.notifDetail, true); document.dispatchEvent(new Event("st-settings-changed")); } } catch (e) { /* 写坏了：保留上一次好的 */ }
       });
     }).catch(function () {}).then(markReady); // 文件没变 / 读不到：也算读过了
   }
@@ -5170,7 +6677,9 @@ else:
     root.classList.toggle("st-macos", getv("os") === "macos"); // macOS：桌面、窗口、程序坞（macos.js）
     root.classList.toggle("st-tabs-single", getv("tabBar") === "single"); // 标签栏外观：单个标签页（只显示当前的）
     root.classList.toggle("st-tabs-hidden", getv("tabBar") === "hidden"); // 标签栏外观：隐藏
+    for (const w of allWins()) w.ws?.placeEditorActions?.();
     root.classList.toggle("st-tabs-bottom", getv("tabBarPos") === "bottom"); // 标签栏位置：底部
+    root.classList.toggle("st-tab-running-animation", getv("tabRunningAnimation") !== false);
     root.classList.toggle("st-pt-tabs", getv("ptTabBar") === "always"); // Pure Terminal：标签栏始终显示
     root.classList.toggle("st-pt-notitle", !getv("ptTitle")); // Pure Terminal：标题栏不显示标题
     ["left", "right", "center", "justify"].forEach(function (a) { root.classList.toggle("st-pa-" + a, getv("panelAlign") === a); }); // 面板对齐
@@ -5179,6 +6688,18 @@ else:
     root.classList.toggle("st-compact", getv("density") === "compact"); // 布局密度：紧凑
     var noLn = getv("codeLineNumbers") === false; // 代码文件的行号（设置 › 外观、标签栏 ··· 菜单）：关了就藏起行号那一栏，编辑器重新量宽度
     if (root.classList.contains("st-noln") !== noLn) { root.classList.toggle("st-noln", noLn); Object.keys(EDS || {}).forEach(function (p) { EDS[p].forEach(function (x) { if (x.api && x.api.view) x.api.view.requestMeasure(); }); }); }
+    var codeWrapOn = getv("codeWrap") === true;
+    if (root.classList.contains("st-codewrap") !== codeWrapOn) {
+      root.classList.toggle("st-codewrap", codeWrapOn);
+      Object.keys(EDS || {}).forEach(function (p) { EDS[p].forEach(function (x) { if (x.applyWrap) x.applyWrap(); }); });
+      allPanes().forEach(function (p) { if (p.program && p.program.page === "file" && p.program.redraw) p.program.redraw(); });
+    }
+    var rankColOn = getv("sessionRankColor") !== false;
+    if (root.dataset.rankCol !== (rankColOn ? "1" : "0")) {
+      root.dataset.rankCol = rankColOn ? "1" : "0";
+      if (rankColOn) window.TSU_LEDGER?.seed?.();
+      allWins().forEach(function (w) { if (w.side && w.side.render) w.side.render(true); });
+    }
     // Claude App 自己的：动画（减少：流式输出和界面上的动画都不播）、对话字体（GUI 对话的字）——只在 Claude App 风格下起作用
     root.classList.toggle("st-reduced", getv("os") === "claude" && getv("claudeMotion") === "reduced");
     r.setProperty("--ca-chat-font", CHAT_FONTS[getv("claudeChatFont")] || CHAT_FONTS.system);
@@ -5225,7 +6746,7 @@ else:
     // 对话（TUI 画出来的字、左边的会话树）只在真的影响它们的设置变了时整段重画：深浅、字体、字号、应用风格、显示方式、语言。
     //   以前任何一项设置一动（包括同是深色的两套配色之间换、开关路径导航）都把开着的每个对话整段重画——几千行的对话一个就要一两百毫秒，换个颜色卡半秒。
     //   同深浅的配色之间换：颜色都是 CSS 变量，不用重画
-    var rSig = [light, mono, uf, af, osf, getv("ui"), getv("fontSize"), getv("transcriptSize"), getv("lang")].join("|");
+    var rSig = [light, mono, uf, af, osf, getv("ui"), getv("codexStream"), getv("fontSize"), getv("transcriptSize"), getv("lang")].join("|");
     if (rSig !== lastRSig) { lastRSig = rSig; allPanes().forEach(function (p) { if (p.renderNow) p.renderNow(); }); allWins().forEach(function (w) { if (w.side) w.side.render(true); }); }
     allWins().forEach(function (w) { if (w.st) { w.st.terms.forEach(function (t) { t.term.options.theme = xtermTheme(); }); } renderSoon(w); });
     if (T() && T().applyUI) T().applyUI(); // 界面换了：开着的 agent 换外壳
@@ -5396,7 +6917,9 @@ else:
         { key: "askPopup", label: "提问卡片", kind: "toggle", value: getv("askPopup") === true, def: false },
         window.nadosNative ? { key: "askFront", label: "提问时切到前台", kind: "toggle", value: getv("askFront") === true, def: false } : null,
         window.nadosNative ? { key: "menuBarIcon", label: "菜单栏图标", kind: "toggle", value: getv("menuBarIcon") !== false, def: true } : null,
-        { key: "agentNotify", label: "通知", kind: "seg", options: [["off", "关"], ["done", "Agent 完成时"]], value: getv("agentNotify") || "off", def: SET_DEF.agentNotify },
+        { key: "agentNotify", label: "通知", kind: "seg", options: [["off", "关"], ["done", "完成或需要回应时"]], value: getv("agentNotify") || "off", def: SET_DEF.agentNotify },
+        { key: "notifDetail", label: "通知详细度", desc: "推荐：仅推送后台会话，当前可见的前台会话不发通知；最详细：前台与后台全部推送", kind: "seg", options: [["recommended", "推荐"], ["verbose", "最详细"]], value: (window.TSU_NOTIF && TSU_NOTIF.detail ? TSU_NOTIF.detail() : getv("notifDetail")) || "recommended", def: SET_DEF.notifDetail },
+        { key: "afterUpdateChangelog", label: "更新后打开更新内容", desc: "后台打开：在后台标签页打开更新内容，不打断当前会话；前台打开：自动切到更新内容；不自动打开：更新后不主动弹出", kind: "seg", options: [["background", "后台打开"], ["foreground", "前台打开"], ["off", "不自动打开"]], value: getv("afterUpdateChangelog") || "background", def: SET_DEF.afterUpdateChangelog },
         { key: "settingsDesc", label: "设置说明", desc: "在每项设置下方显示说明", page: "advanced", kind: "seg", options: [["key", "仅必要项"], ["all", "详细"]], value: getv("settingsDesc"), def: SET_DEF.settingsDesc },
         { key: "devFeatures", label: "开发者功能", desc: "显示已暂停开发的应用风格（macOS、Pure Terminal）" + (ssStyle() === "claude" ? "" : "（⌃⌘3、⌃⌘4）"), must: true, page: "advanced", kind: "toggle", value: !!getv("devFeatures"), def: false }, // Claude App 里不提快捷键
         // 配置文件：现在这一套存一份（~/.paimon/profiles/）、换成存过的一份、回到默认——名字、头像这些个人的不跟着换
@@ -5533,7 +7056,9 @@ else:
         // Agent 怎么显示（每个应用风格共用）：终端界面（TUI）还是图形界面（GUI）；应用风格定死了的（Claude App 只有 GUI）另一个灰着，写明「在此应用风格下不可用」。
         // 下面是具体用哪一种外壳（ext.js 的 TSU_WRAPPERS）；任何连接器的会话（Paimon、Claude Code、Codex）都能用它看
         { head: "Agent 显示" },
+        { key: "sessionRankColor", label: "会话评级染色", desc: "未展开宽列表时，按 Token 履历评级为侧栏会话名称染色", kind: "toggle", value: getv("sessionRankColor") !== false, def: true },
         { key: "ui", label: "显示风格", desc: forced ? other[1] + " " + NA : "对话怎么显示；Agent 的运行时不变", must: !!forced, kind: "seg", options: UI_MODES, value: getv("ui"), def: forced ? undefined : SET_DEF.ui, na: na },
+        { key: "codexStream", label: "Codex 回复显示", desc: "每写完一行就显示，或等整条消息写完再显示。", kind: "seg", options: [["line", "逐行显示"], ["message", "整条显示"]], value: getv("codexStream"), def: SET_DEF.codexStream },
         (getv("os") || "vscode") !== "claude" && getv("ui") === "gui" ? CHAT_W() : null, // 图形界面才有「对话那一栏」
         (function () { var k = getv("ui") === "gui" ? "gui" : "tui", key = k === "gui" ? "uiGui" : "uiTui", W = window.TSU_WRAPPERS, l = W ? W.list(k) : [], cur = W && W.current(k); return { key: key, label: k === "gui" ? "GUI 外壳" : "TUI 外壳", desc: "以不同外观显示同一会话，适用于 Paimon、Claude Code 和 Codex 的会话", kind: "seg", options: l.map(function (w) { return [w.id, w.name]; }), value: cur ? cur.id : SET_DEF[key], def: SET_DEF[key] }; })(),
       ]);
@@ -5569,6 +7094,7 @@ else:
         { head: "编辑区" },
         { key: "tabBar", label: "标签栏外观", desc: "编辑区标签页的显示方式", kind: "seg", options: [["multiple", "多个标签页"], ["single", "单个标签页"], ["hidden", "隐藏"]], value: getv("tabBar"), def: SET_DEF.tabBar },
         { key: "tabBarPos", label: "标签栏位置", kind: "seg", options: [["top", "顶部"], ["bottom", "底部"]], value: getv("tabBarPos"), def: SET_DEF.tabBarPos },
+        { key: "tabRunningAnimation", label: "标签运行指示动画", desc: "会话运行时，在标题前显示点阵动画。关闭后在标题右侧显示圆点。", kind: "toggle", value: getv("tabRunningAnimation") !== false, def: SET_DEF.tabRunningAnimation },
         { key: "editorActions", label: "编辑器操作位置", desc: "拆分、更多等操作按钮的位置", must: true, kind: "seg", options: [["tabbar", "标签栏"], ["titlebar", "标题栏"], ["hidden", "隐藏"]], value: getv("editorActions"), def: SET_DEF.editorActions },
         { key: "breadcrumbs", label: "路径导航", desc: "在标签页下方显示当前位置（如 Agent › 会话、文件夹 › 文件），点按任一层级可返回", must: true, kind: "toggle", value: !!getv("breadcrumbs"), def: true }, // 以前叫「面包屑」（breadcrumbs 的直译，没几个人认得）
         // 缩略图在「对话 › 显示」里（它是对话的）
@@ -5794,7 +7320,7 @@ else:
   var shq = function (s) { return "'" + String(s).replace(/'/g, "'\\''") + "'"; };
   var homeDir = function () { var i = LOC() && LOC().info && LOC().info(); return (i && i.home) || ""; };
   var readText = function (p, o) { return LOC().read(p, o).then(function (b) { return new TextDecoder().decode(b); }); };
-  var fmtTok = function (n) { n = +n || 0; return n >= 1e9 ? (n / 1e9).toFixed(1) + "B" : n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e3 ? Math.round(n / 1e3) + "k" : String(n); };
+  var fmtTok = function (n) { return window.TSU_FMT_TOK ? TSU_FMT_TOK(n) : String(+n || 0); };
   var WEEKDAY = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
   // 什么时候重置：一天之内写「x 小时 y 分钟后重置」，再远写「周四 20:00 重置」
   function resetsText(sec) {
@@ -5865,7 +7391,7 @@ else:
   function useLoad() {
     var t = Date.now();
     acctUsage();
-    if (t - USE.stAt > 300000) { USE.stAt = t; fetch("/api/stats?tz=" + (-new Date().getTimezoneOffset()), { credentials: "same-origin" }).then(function (r) { return r.ok ? r.json() : null; }).then(function (j) { if (j && !j.error) { USE.st = j; if (setState.sec === "usage" || setState.q) redrawSettings(); } }, function () {}); }
+    if (t - USE.stAt > 300000) { USE.stAt = t; fetch("/api/stats?tz=" + (-new Date().getTimezoneOffset()), { credentials: "same-origin" }).then(function (r) { return r.ok ? r.json() : null; }).then(function (j) { if (j && !j.error) { USE.st = j; if (LOC()?.recordQuota) { var me = window.TSU_AGENTS?.me?.() || {}; if (me.loggedIn || Number.isFinite(me.balance) || Number.isFinite(j.balance)) LOC().recordQuota({ connector: "paimon", account: { login: me.login || "", id: me.id || "" }, quota: { balance: Number.isFinite(j.balance) ? j.balance : me.balance ?? null, spent: j.total_cost ?? j.cost ?? null } }); } if (setState.sec === "usage" || setState.q) redrawSettings(); } }, function () {}); }
     if (!LOC()) return;
     // 读太久（桥忙、命令卡住）算超时：写原因、留着上次读到的，过一会儿（again 毫秒）再试——不会一直「正在读取…」
     var fail = function (k, again) { return function (e) { USE[k + "Err"] = e && e.message === "timeout" ? "timeout" : String(e && e.message || e || "error"); USE[k + "At"] = Date.now() - 60000 + again; if (setState.sec === "usage" || setState.q) redrawSettings(); }; };
@@ -5884,9 +7410,18 @@ else:
   addSettings("usage", {
     title: "用量", icon: "▦", desc: "Paimon 的余额和用量，以及本机 Codex 和 Claude Code 的用量限额",
     pages: { paimon: { title: "Paimon 额度" }, claude: { title: "Claude Code" }, codex: { title: "Codex" }, gemini: { title: "Gemini" }, translate: { title: "任务翻译" } },
+    change: setChange,
     fields: function () {
       useLoad();
       var A = window.TSU_AGENTS, me = A && A.me ? A.me() : null, login = me && me.loggedIn !== false && me.login, u = ACCT.usage, out = [];
+      out.push({ head: "显示" }, {
+        key: "quotaPopoverCharts",
+        label: "额度弹窗趋势图",
+        desc: "点击底栏额度时，在明细下方显示过去 1 小时与 24 小时剩余额度变化图",
+        kind: "toggle",
+        value: getv("quotaPopoverCharts") !== false,
+        def: true,
+      });
       var card = function (to, title, value) { out.push({ head: "", card: "usage" }, { key: "nav:" + to, kind: "nav", label: title, value: value || "", to: to, rowCls: "ss-uhead" }); }; // 一张卡片：顶上一行是名字和 ›
       var yuan4 = function (m) { var y = (+m || 0) / 1e6; return "¥" + (y && y < 1 ? y.toFixed(4) : y.toFixed(2)); }; // 任务翻译一次几厘钱：写到小数点后四位
       var fine = function (micro) { var x = Math.abs(+micro || 0) / 1e6; return (micro > 0 ? "+¥" : micro < 0 ? "-¥" : "¥") + (x && x < 1 ? x.toFixed(4) : x.toFixed(2)); };
@@ -5985,6 +7520,7 @@ else:
   // ======== 活动栏（最左一条，同 VS Code）：Agent（目录树）、搜索，左下 ⚙ 管理菜单；图标同 VS Code 的线条图标 ========
   var SVG = function (body, weight = 1.5) { return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="' + weight + '" stroke-linecap="round" stroke-linejoin="round">' + body + "</svg>"; };
   var ACT_ICONS = {
+    tabs: SVG('<rect x="3.5" y="4.5" width="17" height="15" rx="2.4"/><path d="M3.5 9.5h17M9.6 4.5v5M14.4 4.5v5"/>', 1.85),
     agents: SVG('<path d="m7.7 8-4 4 4 4m8.6-8 4 4-4 4m-3.2-11-2.2 14"/>', 1.9),
     search: SVG('<circle cx="10.6" cy="10.6" r="6.6"/><path d="m15.4 15.4 4.7 4.7"/>', 1.9),
     account: SVG('<circle cx="12" cy="12" r="9"/><circle cx="12" cy="10" r="3.2"/><path d="M6.3 18.4c1.2-2.3 3.3-3.5 5.7-3.5s4.5 1.2 5.7 3.5"/>'),
@@ -6002,7 +7538,7 @@ else:
     if (v.sym) ACT_SYM[id] = v.sym;
     var existing = ACT_ITEMS.find(x => x[0] === id);
     if (existing) existing[1] = v.title;
-    else ACT_ITEMS.splice(Math.max(0, Math.min(ACT_ITEMS.length - 3, v.order == null ? 1 : v.order)), 0, [id, v.title]); // 视图都在「App」前面（App、账户、管理是最后三个）
+    else ACT_ITEMS.splice(Math.max(2, Math.min(ACT_ITEMS.length - 3, v.order == null ? 2 : v.order + 1)), 0, [id, v.title]); // 固定「标签」「Agent Sessions」在前两位，其余视图在「App」前面
     command("view." + id, { title: "显示" + v.title, keys: v.keys || "", run: function (tw) { showView(tw, id); } });
     allWins().forEach(function (w) { if (w.stAct) { paintAct(w); syncAct(w); } });
   }
@@ -6055,8 +7591,8 @@ else:
       a.insertBefore(b, grow);
     });
   }
-  var ACT_ITEMS = [["agents", "Agents"], ["search", "搜索"], ["apps", "Apps"], ["account", "账户"], ["manage", "管理"]];
-  var ACT_KEYS = { agents: "⇧⌘E", search: "⇧⌘F",  }, ACT_SYM = { agents: "chevron.left.forwardslash.chevron.right", search: "magnifyingglass", apps: "square.grid.2x2", account: "person.crop.circle", manage: "gearshape" };
+  var ACT_ITEMS = [["agents", "Agent Sessions"], ["tabs", "标签"], ["search", "搜索"], ["apps", "Apps"], ["account", "账户"], ["manage", "管理"]];
+  var ACT_KEYS = { agents: "⇧⌘E", search: "⇧⌘F" }, ACT_SYM = { tabs: "macwindow.on.rectangle", agents: "chevron.left.forwardslash.chevron.right", search: "magnifyingglass", apps: "square.grid.2x2", account: "person.crop.circle", manage: "gearshape" };
   var ACT_POS = [["side", "默认"], ["top", "顶部"], ["bottom", "底部"], ["hidden", "隐藏"]];
   var actPos = function () { var p = getv("activityPos"); return getv("activityBar") === false ? "hidden" : p === "top" || p === "bottom" ? p : "side"; };
   // 默认不摆出来的按钮（右键勾上才有，记在 toolbarShown）：标题栏右上角的浏览器——浏览器的入口在活动栏的「App」里
@@ -6098,7 +7634,7 @@ else:
   // 当前视图的标题栏（活动栏在顶部时放进这里）
   var viewHeader = function (side, v) { return VIEWS[v] ? side.querySelector('.st-cview[data-view="' + v + '"] > .st-shdr') : v === "search" ? side.querySelector(".st-sview > .st-shdr") : side.querySelector(".st-vhead"); };
   function syncAct(tw) {
-    var a = actBar(tw), g = tw.stGlob, pos = actPos(), shown = !!(tw.side && tw.side.shown()), v = tw.stView || "agents";
+    var a = actBar(tw), g = tw.stGlob, pos = actPos(), shown = !!(tw.side && tw.side.shown()), v = tw.stView || "tabs";
     var btns = Array.prototype.slice.call(a.querySelectorAll(":scope > [data-a]")).concat(Array.prototype.slice.call(g.querySelectorAll("[data-a]")));
     btns.forEach(function (b) { b.hidden = !actOn(b.dataset.a); b.classList.toggle("on", shown && b.dataset.a === v); });
     var gear = g.querySelector('[data-a="manage"]');
@@ -6173,16 +7709,19 @@ else:
     var side = tw.el.querySelector(".tside"), list = side && side.querySelector(".ts-list");
     if (!side) return;
     var shown = !!(tw.side && tw.side.shown());
-    if (fromBar && shown && (tw.stView || "agents") === v) { if (actPos() === "top" || actPos() === "bottom") return; tw.side.toggle(false); return; }
-    const viewChanged = (tw.stView || "agents") !== v;
+    var prevV = tw.stView || "tabs";
+    if (fromBar && shown && prevV === v) { if (actPos() === "top" || actPos() === "bottom") return; tw.side.toggle(false); return; }
+    const viewChanged = prevV !== v;
     tw.stView = v;
-    if (L.leftView !== v) { L.leftView = v; saveL(); } // 记住主侧栏选的是哪一个视图（Agent / 搜索 / 连接器……）：重新载入、更新、重开后还是它
+    if (L.leftView !== v) { L.leftView = v; saveL(); } // 记住主侧栏选的是哪一个视图（标签 / Agent Sessions / 搜索 / 连接器……）：重新载入、更新、重开后还是它
     if (quiet) fromBar = true; // 恢复的那一下：不抢焦点
+    var isTree = v === "agents" || v === "tabs";
     var sv = side.querySelector(".st-sview");
     var vh = side.querySelector(".st-vhead");
-    if (vh) vh.hidden = v !== "agents";
+    if (vh) vh.hidden = !isTree;
     if (sv) sv.hidden = v !== "search";
-    if (list) list.hidden = v !== "agents";
+    if (list) list.hidden = !isTree;
+    if (tw.side && tw.side.setView) tw.side.setView(v);
     if (!shown && tw.side && !quiet) tw.side.toggle(true);
     side.querySelectorAll(":scope > .st-cview").forEach(function (el) { el.hidden = el.dataset.view !== v; });
     if (VIEWS[v]) {
@@ -6200,7 +7739,7 @@ else:
     var el = document.createElement("div");
     el.className = "st-sview terminal-style-ui";
     if (window.TSU_I18N && TSU_I18N.add) TSU_I18N.add({ "正在搜索…": "Searching…", "只找了 12 秒（文件太多）：在「文件」里打开小一点的文件夹可以找全": "Stopped after 12 s (too many files). Open a smaller folder in Files to search all of it" });
-    el.innerHTML = '<div class="st-shdr"><span class="st-vtitle">搜索</span><span class="st-fill"></span><select class="st-sscope" aria-label="搜索范围"><option value="all">全部 Agent</option><option value="open">打开的 Agent</option><option value="files">文件</option></select><button class="st-hbtn" data-s="fold" title="全部折叠">' + ICO.collapse + '</button></div>' +
+    el.innerHTML = '<div class="st-shdr"><span class="st-vtitle">搜索</span><span class="st-fill"></span><button type="button" class="st-sscope" role="combobox" aria-label="搜索范围" aria-haspopup="listbox" aria-expanded="false"><span></span></button><button class="st-hbtn" data-s="fold" title="全部折叠">' + ICO.collapse + '</button></div>' +
       '<div class="st-search st-sbox"><input spellcheck="false" autocomplete="off" placeholder="搜索"><span class="st-sopts"><button data-o="cs" title="区分大小写">Aa</button><button data-o="word" title="全字匹配"><u>ab</u></button><button data-o="re" title="使用正则表达式">.*</button></span></div>' +
       '<div class="st-sres"></div>'; // 范围（打开的 / 全部）在搜索框上面：先定在哪找，再打字 // 范围：默认只找开着的（快、准），要翻旧账切到全部
     side.appendChild(el);
@@ -6208,14 +7747,34 @@ else:
     // 搜的字记着（同 VS Code）：重启、重新载入以后还在，结果重新找出来
     input.value = store("st-search-q", "") || "";
     if (input.value) setTimeout(function () { run(); }, 0);
-    var paintOpts = function () { el.querySelectorAll(".st-sopts [data-o]").forEach(function (b) { b.classList.toggle("on", !!sopt[b.dataset.o]); }); el.querySelector(".st-sscope").value = sopt.scope || "open"; };
+    const scopeButton = el.querySelector(".st-sscope");
+    const scopes = [["all", "全部 Agent"], ["open", "打开的 Agent"], ["files", "文件"]];
+    const scopeValue = () => scopes.some(([id]) => id === sopt.scope) ? sopt.scope : "open";
+    var paintOpts = function () { el.querySelectorAll(".st-sopts [data-o]").forEach(function (b) { b.classList.toggle("on", !!sopt[b.dataset.o]); }); scopeButton.firstElementChild.textContent = scopes.find(([id]) => id === scopeValue())[1]; };
     paintOpts();
     el.querySelector(".st-sopts").addEventListener("mousedown", function (e) { e.preventDefault(); }); // 点开关不让搜索框失焦
     el.querySelector(".st-sopts").addEventListener("click", function (e) { var b = e.target.closest("[data-o]"); if (!b) return; sopt[b.dataset.o] = !sopt[b.dataset.o]; keep("st-search-opts", sopt); paintOpts(); run(); });
-    el.querySelector(".st-sscope").addEventListener("change", function (e) {
-      sopt.scope = e.currentTarget.value;
-      keep("st-search-opts", sopt);
-      run();
+    function chooseScope() {
+      if (DD?.btn === scopeButton) return closeDD(true);
+      const options = scopes.map(([id, label]) => [id, window.TSU_I18N?.t(label) || label]);
+      openDD(scopeButton, {options, value: scopeValue(), popover: true}, value => {
+        if (value === scopeValue()) return;
+        sopt.scope = value;
+        keep("st-search-opts", sopt);
+        paintOpts();
+        run();
+      });
+    }
+    scopeButton.addEventListener("click", chooseScope);
+    scopeButton.addEventListener("keydown", e => {
+      if (DD?.btn === scopeButton) {
+        if (e.key === "Tab") closeDD();
+        else DD.key(e);
+      } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        chooseScope();
+      }
+      e.stopPropagation();
     });
     input.addEventListener("input", function () { fctl?.abort(); ++seq; keep("st-search-q", input.value); clearTimeout(timer); if (sopt.scope === "all") run(true); timer = setTimeout(run, sopt.scope === "all" ? 120 : 250); });
     input.addEventListener("keydown", function (e) {
@@ -6471,7 +8030,12 @@ else:
       (sess.turns || []).forEach(function (t, ti) {
         var texts = [];
         if (typeof t.ask === "string" && t.ask) texts.push(["user", t.ask]);
-        (t.parts || []).forEach(function (p) { if (p.kind === "text" && p.text) texts.push(["assistant", p.text]); });
+        (t.parts || []).forEach(function (p) {
+          if (p.kind === "text" && p.text) texts.push(["assistant", p.text]);
+          else if (p.kind === "agyError" && p.text) texts.push(["error", p.text]);
+        });
+        if (typeof t.error === "string" && t.error) texts.push(["error", t.error]);
+        if (typeof t.err === "string" && t.err) texts.push(["error", t.err]);
         var nth = 0; // 这一问里的第几处
         texts.forEach(function (x) { rx.lastIndex = 0; var m; while ((m = rx.exec(x[1]))) { if (!m[0].length) { rx.lastIndex++; continue; } g.count++; nth++; if (g.hits.length < 40) g.hits.push({ role: x[0], text: snip(x[1], m.index, m[0].length), match: m[0].replace(/\s+/g, " "), turn: ti, t: t, nth: nth }); } });
       });
@@ -6489,7 +8053,12 @@ else:
         sess.turns.forEach(function (t, ti) {
           var texts = [];
           if (typeof t.ask === "string" && t.ask && !t.system) texts.push(["user", t.ask]);
-          (t.parts || []).forEach(function (p) { if (p.kind === "text" && p.text) texts.push(["assistant", p.text]); });
+          (t.parts || []).forEach(function (p) {
+            if (p.kind === "text" && p.text) texts.push(["assistant", p.text]);
+            else if (p.kind === "agyError" && p.text) texts.push(["error", p.text]);
+          });
+          if (typeof t.error === "string" && t.error) texts.push(["error", t.error]);
+          if (typeof t.err === "string" && t.err) texts.push(["error", t.err]);
           texts.forEach(function (x) {
             rx.lastIndex = 0;
             var m;
@@ -6531,7 +8100,7 @@ else:
         const match = text => typeof text === "string" && text.includes(needle);
         do {
           if (pane.closed || prog !== pane.program) return;
-          const turn = runtime.session().turns.find(t => h.role === "user" ? match(t.ask) : match(t.answer) || t.parts?.some(p => p.kind === "text" && match(p.text)));
+          const turn = runtime.session().turns.find(t => h.role === "user" ? match(t.ask) : match(t.answer) || match(t.error) || match(t.err) || t.parts?.some(p => (p.kind === "text" || p.kind === "agyError") && match(p.text)));
           if (turn) { reveal(pane, () => turn); return; }
         } while (runtime.more?.() && await runtime.earlier?.());
       })().catch(()=>{});
@@ -6549,13 +8118,16 @@ else:
     crt.reveal(h.uuid, h.offset).then(function (t) { var pp = find(TSU_CLAUDE.id(g.id)) || p2; if (t && pp) reveal(pp, function () { return t; }); });
   }
 
-  // 窗口底下一行小字，两秒后淡掉（收藏到摘录本之类：做了、但界面上看不出来的事）
+  // 顶栏下方极简毛玻璃浮动提示（符合 macOS / Claude 视觉风格）
   var toastEl = null, toastT = 0;
   function toast(msg) {
     if (!toastEl || !toastEl.isConnected) { toastEl = document.createElement("div"); toastEl.className = "st-toast"; document.body.appendChild(toastEl); }
-    toastEl.textContent = window.TSU_I18N && TSU_I18N.t ? TSU_I18N.t(msg) : msg;
+    var text = window.TSU_I18N && TSU_I18N.t ? TSU_I18N.t(msg) : String(msg || "");
+    var isOk = /^(已复制|Copied|已收藏|已保存|Saved|Done)/i.test(text.trim());
+    toastEl.classList.toggle("ok", isOk);
+    toastEl.innerHTML = (isOk ? '<span class="st-toast-ico">' + CHECK_ICO + "</span>" : "") + '<span class="st-toast-txt">' + esc(text) + "</span>";
     toastEl.classList.add("on");
-    clearTimeout(toastT); toastT = setTimeout(function () { toastEl.classList.remove("on"); }, 2000);
+    clearTimeout(toastT); toastT = setTimeout(function () { toastEl.classList.remove("on"); }, 1650);
   }
   // ⚙ 管理菜单（同 VS Code 左下那个）
   var MIc = function (b) { return '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round">' + b + "</svg>"; };
@@ -6590,6 +8162,7 @@ else:
     crumbs: MIc('<path d="M2 8h3.2M6.2 5.8L8.4 8l-2.2 2.2M10 5.8L12.2 8 10 10.2"/>'),
     minimap: MIc('<rect x="1.8" y="2.8" width="12.4" height="10.4" rx="1.6"/><path d="M10.4 3v10M4 5.6h4M4 7.6h3M4 9.6h4.4M11.6 5.4h1.4M11.6 7h1"/>'),
     lineNo: MIc('<path d="M2.6 4.5h1.2M2.6 8h1.2M2.6 11.5h1.2M5.8 2.5v11M8 4.5h5.4M8 8h4M8 11.5h5"/>'), // 行号：左边一列短横、一条分隔线、右边几行字
+    wrap: MIc('<path d="M2.4 4h11.2M2.4 7.8h8.4a2.2 2.2 0 0 1 0 4.4H8.2M10 10.4 8.2 12.2 10 14M2.4 12.2h3.2"/>'), // 自动换行
     full: MIc('<path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10"/>'),
     zen: MIc('<circle cx="8" cy="8" r="5.6"/><circle cx="8" cy="8" r="2.4"/>'),
     title: MIc('<rect x="1.8" y="2.8" width="12.4" height="10.4" rx="1.6"/><path d="M2 5.4h12M5 4.1h6"/>'),
@@ -6736,7 +8309,7 @@ else:
     var v = function (x) { return x ? "（v" + String(x).replace(/^v/, "") + "）" : ""; };
     if (appUpd) return [{ sep: true }, mi((appUpd.platform === "windows" ? windowsLabel() : appUpd.installer ? winText("下载更新", "Download update") : "重启以更新") + v(appUpd.ver), "", function () { appUpdateNow(); }, { icon: MI.update, sym: "arrow.down.circle.fill" })];
     if (remoteDl) return [{ sep: true }, mi("正在下载更新" + v(remoteDl) + "…", "", null, { icon: MI.update, sym: "arrow.down.circle", disabled: true })];
-    if (updateReady) return [{ sep: true }, mi("重新载入以更新" + v(uiVer.next), "", function () { location.reload(); }, { icon: MI.update, sym: "arrow.down.circle.fill" })];
+    if (updateReady) return [{ sep: true }, mi("重新载入以更新" + v(uiVer.next), "", function () { reloadAllForUpdate(); }, { icon: MI.update, sym: "arrow.down.circle.fill" })];
     return [];
   }
   // 检查更新（同 VS Code 的「检查更新…」）：马上看一次本地的界面文件 / 网站；有就问要不要重新载入，没有就说现在是最新的（带版本号）
@@ -6748,7 +8321,9 @@ else:
       return;
     }
     // App 本身、界面一起查（以前只查界面：App 有新版时也说「没有可用的更新」）；App 有新版就当场下载，下好了问要不要重启
-    var A0 = window.TSU_DESK && TSU_DESK.alert ? TSU_DESK.alert : null, v = function (x) { return x ? "（v" + String(x).replace(/^v/, "") + "）" : ""; };
+    var A0 = window.TSU_DESK && TSU_DESK.alert ? TSU_DESK.alert : null;
+    var verTag = function (x) { return x ? "v" + String(x).replace(/^v/, "").replace(/ /g, "\u00A0") : ""; };
+    var v = function (x) { return x ? "（" + verTag(x) + "）" : ""; };
     if (!A0) { checkVersion(true); checkRemoteApp(true); return; }
     checkVersion(true);
     var slow = setTimeout(function () { A0({ title: "正在检查和下载更新…", message: "下载好后 ⚙ 菜单最下面会出现「重启以更新」。", icon: "none", buttons: [{ label: "好", role: "default" }] }); }, 1500);
@@ -6759,14 +8334,14 @@ else:
       return readVer().then(function (nv) {
         if (updateReady) uiVer.next = nv || uiVer.next;
         if (r?.state === "error" && appInfo?.platform === "windows") return A0({title:"检查 Windows 更新失败",message:r.error});
-        if (appUpd && appUpd.installer) return A0({ title: winText("有新版本", "Update available") + v(appUpd.ver), buttons: [{ label: winText("稍后", "Later"), role: "cancel" }, { label: winText("下载安装包", "Download installer"), role: "default", run: appUpdateNow }] });
-        if (appUpd) return A0({ title: "有新版本" + v(appUpd.ver) + "，已经下载好。", message: "重启以更新：标签页、会话都会接回去；旧版本留在「Application Support / Vibing Studio / previous」。", icon: "none", buttons: [{ label: "稍后", role: "cancel" }, { label: "重启以更新", role: "default", run: function () { appUpdateNow(); } }] });
-        if (r && r.state === "error") return A0({ title: "检查更新没有成功。", message: r.error + "。稍后再试，或者到 GitHub 的发行版页面下载。", icon: "none", buttons: [{ label: "好", role: "default" }] });
-        if (updateReady) return A0({ title: "有可用的更新" + v(uiVer.next) + "。", message: "重新载入以更新：终端、会话都会接回去。", icon: "none", buttons: [{ label: "稍后", role: "cancel" }, { label: "重新载入", role: "default", run: function () { location.reload(); } }] });
+        if (appUpd && appUpd.installer) return A0({ title: winText("有新版本", "Update available"), message: verTag(appUpd.ver), buttons: [{ label: winText("稍后", "Later"), role: "cancel" }, { label: winText("下载安装包", "Download installer"), role: "default", run: appUpdateNow }] });
+        if (appUpd) return A0({ title: "新版本已下载好", message: (appUpd.ver ? verTag(appUpd.ver) + "\n" : "") + "重启以更新：标签页、会话都会接回去；旧版本留在「Application Support / Vibing Studio / previous」。", icon: "none", buttons: [{ label: "稍后", role: "cancel" }, { label: "重启以更新", role: "default", run: function () { appUpdateNow(); } }] });
+        if (r && r.state === "error") return A0({ title: "检查更新失败", message: r.error + "。稍后再试，或者到 GitHub 的发行版页面下载。", icon: "none", buttons: [{ label: "好", role: "default" }] });
+        if (updateReady) return A0({ title: "有可用的更新", message: (uiVer.next ? verTag(uiVer.next) + "\n" : "") + "重新载入以更新：终端、会话都会接回去。", icon: "none", buttons: [{ label: "稍后", role: "cancel" }, { label: "重新载入", role: "default", run: function () { reloadAllForUpdate(); } }] });
         // 这台 Mac 从本机文件夹读界面，那一份比网站上的旧（iCloud 没同步过来、以前装的一份）：说清楚，能换就给一个按钮
-        if (siteNewer()) return A0({ title: "网站上有更新的界面" + v(uiVer.site) + "。", message: "这台 Mac 用的是本机文件夹里的一份" + v(uiVer.cur) + "：" + tilde(window.TSU_UI_LOCAL.dir) + "。" + (canSource() ? "改用网站上的界面后，以后都跟着网站更新。" : "这一版 App 不能切换；更新 App 后会自动改用网站上的界面。"), icon: "none",
+        if (siteNewer()) return A0({ title: "网站上有更新的界面", message: (uiVer.site ? "最新版本 " + verTag(uiVer.site) + " · " : "") + "这台 Mac 用的是本机文件夹里的一份" + v(uiVer.cur) + "：" + tilde(window.TSU_UI_LOCAL.dir) + "。" + (canSource() ? "改用网站上的界面后，以后都跟着网站更新。" : "这一版 App 不能切换；更新 App 后会自动改用网站上的界面。"), icon: "none",
           buttons: canSource() ? [{ label: "稍后", role: "cancel" }, { label: "改用网站上的界面", role: "default", run: function () { useSite(); } }] : [{ label: "好", role: "default" }] });
-        A0({ title: "当前已是最新版本" + v(uiVer.cur) + "。", icon: "none", buttons: [{ label: "好", role: "default" }] });
+        A0({ title: "当前已是最新版本", message: verTag(uiVer.cur), icon: "none", buttons: [{ label: "好", role: "default" }] });
       });
     });
   }
@@ -6778,7 +8353,7 @@ else:
   var appInfo = null;
   function nativeInfo() { var N = window.nadosNative; if (!N || !N.call) return Promise.resolve(null); if (appInfo) return Promise.resolve(appInfo); return N.call("info").then(function (i) { appInfo = i || {}; return appInfo; }, function () { appInfo = {}; return appInfo; }); }
   function canSource() { return !!(appInfo && (appInfo.commands || []).indexOf("ui.source") >= 0); }
-  function useSite() { var N = window.nadosNative; if (!N || !N.call || !canSource()) return; if (window.TSU_FLUSH) TSU_FLUSH(); N.call("ui.source", { source: "site" }).then(function () { location.reload(); }, function (e) { if (window.TSU_DESK && TSU_DESK.alert) TSU_DESK.alert({ title: "没有切换成功。", message: String((e && e.message) || e), icon: "none", buttons: [{ label: "好", role: "default" }] }); }); }
+  function useSite() { var N = window.nadosNative; if (!N || !N.call || !canSource()) return; var flush = window.TSU_FLUSH ? Promise.resolve(window.TSU_FLUSH()).catch(function () {}) : Promise.resolve(); Promise.all([N.call("ui.source", { source: "site" }), Promise.race([flush, new Promise(function (r) { setTimeout(r, 450); })])]).then(function () { location.reload(); }, function (e) { if (window.TSU_DESK && TSU_DESK.alert) TSU_DESK.alert({ title: "没有切换成功。", message: String((e && e.message) || e), icon: "none", buttons: [{ label: "好", role: "default" }] }); }); }
 
   // ======== 关于（设置 › 关于；⚙ 菜单、App 菜单里的「关于 Vibing Studio」）：版本号（界面、App）、界面从哪儿读的、更新的情况和按钮、更新内容、服务状态 ========
   //   更新那一行写清楚现在是什么情况：已是最新（上次检查的时间）/ 界面有新版本 / App 新版本正在下载、已下载 / 本机那份界面比网站上的旧 / 上次检查失败（原因）
@@ -6832,7 +8407,7 @@ else:
     },
     action: function (what, tw, pane) {
       if (what === "check") return checkNow();
-      if (what === "reload") return location.reload();
+      if (what === "reload") return reloadAllForUpdate();
       if (what === "appUpdate") return appUpdateNow();
       if (what === "useSite") return useSite();
       if (what === "changelog" && window.TSU_CHANGELOG) {
@@ -7015,13 +8590,13 @@ else:
   // 菜单图标 → SF Symbols 的名字（系统的菜单用系统的图标）
   var MI_SYM = { bookmark: "bookmark", flag: "flag", pin: "pin", unpin: "pin.slash", eye: "info.circle", palette: "command", gear: "gearshape", json: "curlybraces", keys: "keyboard", ui: "macwindow", tui: "terminal", gui: "desktopcomputer", macos: "menubar.dock.rectangle", os_vscode: "sidebar.left", os_claude: "asterisk", os_macos: "menubar.dock.rectangle", os_terminal: "terminal", scheme: "paintpalette", highlight: "chevron.left.forwardslash.chevron.right",
     layout: "rectangle.split.3x1", act: "sidebar.left", sideL: "sidebar.left", sideR: "sidebar.right", panel: "rectangle.bottomthird.inset.filled", status: "rectangle.split.1x2", crumbs: "chevron.right.2",
-    minimap: "sidebar.squares.right", lineNo: "list.number", full: "arrow.up.left.and.arrow.down.right", zen: "scope", title: "menubar.rectangle", splitR: "rectangle.split.2x1", splitD: "rectangle.split.1x2", close: "xmark",
+    minimap: "sidebar.squares.right", lineNo: "list.number", wrap: "arrow.turn.down.left", full: "arrow.up.left.and.arrow.down.right", zen: "scope", title: "menubar.rectangle", splitR: "rectangle.split.2x1", splitD: "rectangle.split.1x2", close: "xmark",
     closeOthers: "xmark.square", msg: "bubble.left", question: "questionmark.circle", answer: "sparkles", think: "brain.head.profile", tool: "wrench.and.screwdriver", diff: "plusminus", web: "globe", term: "terminal", recap: "clock.arrow.circlepath",
     done: "checkmark.circle", bell: "bell", tray: "tray", note: "ellipsis.bubble", image: "photo", composer: "character.cursor.ibeam", hide: "minus.circle", open: "arrow.up.forward.square", tab: "plus.square.on.square", window: "macwindow",
     rename: "pencil", archive: "archivebox", history: "clock.arrow.circlepath", collapse: "minus.square", agent: "sparkles",
     contextWindow: "rectangle.split.3x1", quotaGauge: "gauge", wallet: "creditcard", info: "info.circle", sliders: "slider.horizontal.3", filter: "line.3.horizontal.decrease.circle", hidden: "square.dashed", invert: "arrow.left.arrow.right", clock: "clock", stop: "stop.circle", checklist: "checklist", fork: "arrow.triangle.branch", workline: "hourglass" };
   // 系统图标里没有的：直接把页面画的 SVG 给系统菜单（Claude 自己的标志、经典 Macintosh）；旧版 App 不认 svg，用上面的 SF Symbols 顶着
-  var MI_SVG = { os_claude: 1, gui: 1 }, MI_SVGCOLOR = {}; // Claude Desktop 的标志同别的图标当模板图（浅色菜单里黑、深色里白），以前保留了灰色，看着和别的不一样
+  var MI_SVG = { os_claude: 1, gui: 1, wrap: 1 }, MI_SVGCOLOR = {}; // Claude Desktop 的标志同别的图标当模板图（浅色菜单里黑、深色里白），以前保留了灰色，看着和别的不一样
   var nsvg = function (s) { return String(s).replace("<svg ", '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" ').replace(/currentColor/g, "#000"); };
   function nativeMenu(items, at) {
     // 上一个系统菜单还没关（连着点了几下 ···，第二下在菜单弹出来之前就到了）：不再叠一个——叠起来的系统菜单会把整个 App 卡住
@@ -7104,6 +8679,25 @@ else:
   //   o = { types: ["public.image"]（UTType）, accept: "image/*"（网页里）, multiple }
   var MIME_EXT = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", heic: "image/heic", heif: "image/heif", tif: "image/tiff", tiff: "image/tiff", bmp: "image/bmp", svg: "image/svg+xml", pdf: "application/pdf" };
   var nativePick = function () { var N = window.nadosNative; return !!(N && N.call && !N.remote && NM.cmds.indexOf("fs.chooseFiles") >= 0 && window.TSU_LOCAL && TSU_LOCAL.read); };
+  async function saveMarkdown(name, text) {
+    if (NM.cmds.includes("fs.saveMarkdown") && !window.nadosNative?.remote) {
+      return nadosNative.call("fs.saveMarkdown", {name, text});
+    }
+    const blob = new Blob([text], {type:"text/markdown;charset=utf-8"});
+    if (window.showSaveFilePicker) {
+      const handle = await window.showSaveFilePicker({
+        suggestedName:name, types:[{description:"Markdown", accept:{"text/markdown":[".md"]}}]
+      });
+      const file = await handle.createWritable();
+      await file.write(blob);
+      return file.close();
+    }
+    const link = document.createElement("a");
+    link.download = name;
+    link.href = URL.createObjectURL(blob);
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+  }
   function pickFiles(o) {
     o = o || {};
     if (nativePick()) return nadosNative.call("fs.chooseFiles", { types: o.types || [], multiple: o.multiple !== false, prompt: enUI() ? "Open" : "打开" }).then(function (ps) {
@@ -7142,11 +8736,12 @@ else:
         // 一排颜色圆点（访达右键的标签）：点一个就是选了它
         if (it.dots) return '<div class="st-mdots" data-i="' + i + '">' + it.dots.map(function (d, j) { return '<span class="st-mdot' + (d.on ? " on" : "") + '" data-j="' + j + '" title="' + esc(d.title || "") + '" style="--c:' + esc(d.color || "#8e8e93") + '"></span>'; }).join("") + "</div>";
         var off = it.disabled || it.info, val = it.value != null && it.value !== "" ? '<span class="st-mval">' + esc(it.value) + "</span>" : ""; // value：右边一段灰字（现在选的是什么）；box：画成复选框
+        const check = it.mixed ? "−" : it.checked ? "✓" : "";
         var ico = it.dot ? '<i class="st-mdoti" style="--c:' + esc(it.dot) + '"></i>' : it.icon || "";
         // sub：名字下面一行灰字（说明）；acc：菜单开着时按这个键就是选它（右边一列显示，同 Claude App 会话菜单里的 1 2 P R……）；danger：红字（删除）
         var lab = it.sub ? '<span class="st-mlab st-mlab2"><span>' + esc(it.label || "") + '</span><span class="st-msub">' + esc(it.sub) + "</span></span>" : '<span class="st-mlab">' + esc(it.label || "") + "</span>";
         // dim：灰字（账户菜单最上面那一行：账号）；flush：不留图标那一格（字从最左边开始，同 Claude 的账户菜单）
-        return '<div class="st-mrow' + (off ? " off" : "") + (it.nested ? " nested" : "") + (it.box ? " box" : "") + (it.checked ? " chk" : "") + (it.sub ? " two" : "") + (it.danger ? " dan" : "") + (it.dim ? " dim" : "") + '" data-i="' + i + '"><span class="st-mchk">' + (it.mixed ? "−" : it.checked ? "✓" : "") + "</span>" + (icons && !it.flush ? '<span class="st-mico">' + ico + "</span>" : "") + lab + val + '<span class="st-mkey">' + esc(it.keys || "") + "</span>" + (it.acc ? '<span class="st-macc">' + esc(it.acc) + "</span>" : "") + (it.items ? '<span class="st-marr">›</span>' : "") + "</div>";
+        return '<div class="st-mrow' + (off ? " off" : "") + (it.nested ? " nested" : "") + (it.box ? " box" : "") + (it.checked ? " chk" : "") + (it.sub ? " two" : "") + (it.danger ? " dan" : "") + (it.dim ? " dim" : "") + '" data-i="' + i + '"><span class="st-mchk">' + (it.nested ? "" : check) + "</span>" + (icons && !it.flush ? '<span class="st-mico">' + (it.nested ? check : ico) + "</span>" : "") + lab + val + '<span class="st-mkey">' + esc(it.keys || "") + "</span>" + (it.acc ? '<span class="st-macc">' + esc(it.acc) + "</span>" : "") + (it.items ? '<span class="st-marr">›</span>' : "") + "</div>";
       }).join("");
     };
     el.innerHTML = rows();
@@ -7293,6 +8888,9 @@ else:
     panelAuto: function () { return '<svg viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5" fill="none" stroke="currentColor"/><rect x="2.9" y="9.6" width="10.2" height="2.6" rx=".6" fill="currentColor" fill-opacity=".28" stroke="currentColor" stroke-width=".9" stroke-dasharray="1.3 1.1"/></svg>'; },
   };
   LAY_ICONS.overview = '<svg viewBox="0 0 16 16"><rect x="2" y="2.5" width="5" height="5" rx="1" fill="none" stroke="currentColor"/><rect x="9" y="2.5" width="5" height="5" rx="1" fill="none" stroke="currentColor"/><rect x="2" y="9.5" width="5" height="4" rx="1" fill="none" stroke="currentColor"/><rect x="9" y="9.5" width="5" height="4" rx="1" fill="none" stroke="currentColor"/></svg>';
+  LAY_ICONS.control = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2"><rect x="2" y="2.8" width="12" height="4.4" rx="2.2"/><circle cx="11.8" cy="5" r="1.45" fill="currentColor" stroke="none"/><rect x="2" y="8.8" width="12" height="4.4" rx="2.2"/><circle cx="4.2" cy="11" r="1.45" fill="currentColor" stroke="none"/></svg>';
+  LAY_ICONS.notifications = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.2a3.6 3.6 0 0 0-3.6 3.6v2.1c0 .7-.25 1.38-.7 1.92l-.55.66a.5.5 0 0 0 .38.82h8.94a.5.5 0 0 0 .38-.82l-.55-.66a3 3 0 0 1-.7-1.92V5.8A3.6 3.6 0 0 0 8 2.2Z"/><path d="M6.4 12.6a1.75 1.75 0 0 0 3.2 0"/></svg>';
+  MI.groupSwitch = MIc('<path d="M5.25 10.75H3.5A1.5 1.5 0 0 1 2 9.25V3.5A1.5 1.5 0 0 1 3.5 2h5.75a1.5 1.5 0 0 1 1.5 1.5v1.75"/><rect x="5.25" y="5.25" width="8.75" height="8.75" rx="1.5"/>');
   // 浏览器（最右上角那一个，同 Claude App 标题栏里的地球）：打开内嵌的浏览器；已经开着就切过去
   LAY_ICONS.web = function () { return '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor"/><path d="M2.2 8h11.6M8 2c1.8 1.8 2.6 3.8 2.6 6s-.8 4.2-2.6 6M8 2C6.2 3.8 5.4 5.8 5.4 8s.8 4.2 2.6 6" fill="none" stroke="currentColor"/></svg>'; };
   var LAY_ITEMS = [{ id: "custom", label: "自定义布局…" }, { id: "left", label: "切换主侧栏", keys: "⌘B" }, { id: "panel", label: "切换面板", keys: "⌘J" }, { id: "right", label: "切换辅助侧栏", keys: "⌥⌘I" }, { id: "web", label: "浏览器" }];
@@ -7301,8 +8899,11 @@ else:
   Object.defineProperty(LAY_ITEMS[2], "label", { get: function () { return noPanel() ? "切换状态栏" : "切换面板"; } });
   Object.defineProperty(LAY_ITEMS[2], "icon", { get: function () { return noPanel() ? LAY_ICONS.status(true) : LAY_ICONS.panel(true); }, set: function () {} });
   // 布局按钮精简成一个（点开是一个菜单，再选一项——同手机上的习惯）：iPhone 默认这样，设置 › 布局里能换回经典（全部摆出来）
-  // 手机的版面（贴边、无边框……studio.css 的 html.st-phone）：iPhone 一直是；别的设备窗口窄到 600 以下也是
-  var phoneNow = function () { root.classList.toggle("st-phone", root.classList.contains("iphone") || innerWidth < 600); };
+  // 手机的版面（贴边、无边框、隐藏顶部栏……studio.css 的 html.st-phone）：仅 iPhone / 移动浏览器窄屏启用；macOS 原生桌面窗口顶部有红黄绿灯，窄窗绝不切手机版
+  // Cropping a desktop window to one group preserves the toolbar density it had in the workspace.
+  const layoutWidth = () => Number(root.dataset.focusWindowWidth) || innerWidth;
+  const isDesktopNative = () => !!(window.nadosNative && nadosNative.local) && !root.classList.contains("iphone") && !/iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
+  var phoneNow = function () { root.classList.toggle("st-phone", !isDesktopNative() && (root.classList.contains("iphone") || layoutWidth() < 600)); };
   phoneNow(); window.addEventListener("resize", phoneNow);
   // 有灵动岛的 iPhone 竖着拿、VS Code 风格、布局按钮精简：标签页那一行顶到最上面绕开灵动岛（studio.css）——告诉 App 把状态栏收起来
   var islandOn = null;
@@ -7314,7 +8915,7 @@ else:
     setTimeout(function () { allWins().forEach(function (w) { if (w.ws && w.ws.syncTitles) w.ws.syncTitles(); }); }, 50); // 标签栏变窄了：当前那一页滑进看得见的地方
   }
   matchMedia("(orientation: portrait)").addEventListener("change", function () { islandSync(); });
-  var layDefault = function () { return /iPhone/.test(navigator.userAgent) || (innerWidth && innerWidth < 600) ? "concise" : "classic"; };
+  var layDefault = function () { return !isDesktopNative() && (/iPhone/.test(navigator.userAgent) || layoutWidth() < 600) ? "concise" : "classic"; };
   var layConcise = function () { var v = getv("layButtons"); return (v === "concise" || v === "classic" ? v : layDefault()) === "concise"; };
   function layItems(tw) {
     var sideOn = !!(tw.side && tw.side.shown()), MIx = MI;
@@ -7332,6 +8933,8 @@ else:
       { sep: true },
       { label: "浏览器", icon: LAY_ICONS.web(), run: function () { openBrowser(tw); } },
       { label: "标签页概览", icon: LAY_ICONS.overview, keys: "⇧⌘\\", run: function () { if (window.TSU_BROWSER && TSU_BROWSER.overview) TSU_BROWSER.overview(tw); } },
+      { label: "控制中心", icon: LAY_ICONS.control, run: function () { if (window.TSU_NOTIF && TSU_NOTIF.toggleControl) TSU_NOTIF.toggleControl(tw.el.querySelector('.st-lay [data-l="control"]') || tw.el.querySelector('.st-lay [data-l="concise"]'), tw); } },
+      { label: "通知", icon: LAY_ICONS.notifications, run: function () { if (window.TSU_NOTIF && TSU_NOTIF.toggle) TSU_NOTIF.toggle(tw.el.querySelector('.st-lay [data-l="notifications"]') || tw.el.querySelector('.st-lay [data-l="concise"]'), tw); } },
       { label: "自定义布局…", icon: LAY_ICONS.custom, run: function () { layoutPick(tw); } },
     ];
   }
@@ -7358,6 +8961,8 @@ else:
         if (b.dataset.l === "custom") layoutPick(tw);
         if (b.dataset.l === "newtab") (tw.ws.newTabUser || tw.ws.newTab)();
         if (b.dataset.l === "overview" && window.TSU_BROWSER && TSU_BROWSER.overview) TSU_BROWSER.overview(tw);
+        if (b.dataset.l === "control") { if (window.TSU_NOTIF && TSU_NOTIF.toggleControl) TSU_NOTIF.toggleControl(b, tw); return; }
+        if (b.dataset.l === "notifications") { if (window.TSU_NOTIF && TSU_NOTIF.toggle) TSU_NOTIF.toggle(b, tw); return; }
         if (b.dataset.l === "left" && tw.side) { tw.side.toggle(); if (zen) zen.hid.side = false; }
         if (b.dataset.l === "panel") { togglePanel(tw); if (zen) zen.hid.panel = false; }
         if (b.dataset.l === "status") toggleStatus();
@@ -7369,11 +8974,11 @@ else:
     var sideOn = !!(tw.side && tw.side.shown()), hb = function (id) { return tbHidden("layout", id) ? " hidden" : ""; };
     // 禅模式替你收起的（左边栏、面板）：同「暂时收起」画成虚线的那一块——点一下就在禅模式里拿回来
     var zl = !!(zen && zen.hid.side && !sideOn), zp = !!(zen && zen.hid.panel && !L.panel);
-    var h = '<button data-l="newtab" title="新建标签页 (⌘T)">' + ICO.plus + '</button><button data-l="custom" title="自定义布局"' + hb("custom") + ">" + LAY_ICONS.custom + '</button><button data-l="left" title="' + (zl ? "主侧栏：禅模式里收起（点一下拿回来）" : "切换主侧栏 (⌘B)") + '"' + hb("left") + ">" + (zl ? LAY_ICONS.leftAuto() : LAY_ICONS.left(sideOn)) + '</button>' + (noPanel() ? '<button data-l="status" title="切换状态栏 (⌘J)"' + hb("panel") + ">" + LAY_ICONS.status(!!getv("statusBar")) + "</button>" : '<button data-l="panel" title="' + (zp ? "面板：禅模式里收起（点一下拿回来）" : "切换面板 (⌘J)") + '"' + hb("panel") + ">" + (zp ? LAY_ICONS.panelAuto() : LAY_ICONS.panel(!!L.panel)) + "</button>") + '<button data-l="right" title="' + (sideAuto(tw) ? "辅助侧栏：暂时收起（离开这一页会自动恢复）" : "切换辅助侧栏 (⌥⌘I)") + '"' + hb("right") + ">" + (sideAuto(tw) ? LAY_ICONS.rightAuto() : LAY_ICONS.right(!!L.side)) + '</button><button data-l="web" title="浏览器"' + hb("web") + ">" + LAY_ICONS.web() + '</button><button data-l="overview" title="标签页概览 (⇧⌘\\)">' + LAY_ICONS.overview + "</button>"; // 标签页概览在最右边（同 Safari）
-    if (layConcise()) h = '<button data-l="concise" title="布局：侧栏、面板、浏览器、新建标签页">' + LAY_ICONS.custom + "</button>"; // 精简：一个按钮，点开再选
+    var h = '<button tabindex="-1" data-l="newtab" title="新建标签页 (⌘T)">' + ICO.plus + '</button><button tabindex="-1" data-l="custom" title="自定义布局"' + hb("custom") + ">" + LAY_ICONS.custom + '</button><button tabindex="-1" data-l="left" title="' + (zl ? "主侧栏：禅模式里收起（点一下拿回来）" : "切换主侧栏 (⌘B)") + '"' + hb("left") + ">" + (zl ? LAY_ICONS.leftAuto() : LAY_ICONS.left(sideOn)) + '</button>' + (noPanel() ? '<button tabindex="-1" data-l="status" title="切换状态栏 (⌘J)"' + hb("panel") + ">" + LAY_ICONS.status(!!getv("statusBar")) + "</button>" : '<button tabindex="-1" data-l="panel" title="' + (zp ? "面板：禅模式里收起（点一下拿回来）" : "切换面板 (⌘J)") + '"' + hb("panel") + ">" + (zp ? LAY_ICONS.panelAuto() : LAY_ICONS.panel(!!L.panel)) + "</button>") + '<button tabindex="-1" data-l="right" title="' + (sideAuto(tw) ? "辅助侧栏：暂时收起（离开这一页会自动恢复）" : "切换辅助侧栏 (⌥⌘I)") + '"' + hb("right") + ">" + (sideAuto(tw) ? LAY_ICONS.rightAuto() : LAY_ICONS.right(!!L.side)) + '</button><button tabindex="-1" data-l="web" title="浏览器"' + hb("web") + ">" + LAY_ICONS.web() + '</button><button tabindex="-1" data-l="overview" title="标签页概览 (⇧⌘\\)">' + LAY_ICONS.overview + '</button><button tabindex="-1" data-l="control" aria-label="控制中心" title="控制中心">' + LAY_ICONS.control + '</button><button tabindex="-1" data-l="notifications" aria-label="通知" title="通知">' + LAY_ICONS.notifications + "</button>";
+    if (layConcise()) h = '<button tabindex="-1" data-l="concise" title="布局：侧栏、面板、浏览器、新建标签页">' + LAY_ICONS.custom + "</button>"; // 精简：一个按钮，点开再选
     root.classList.toggle("st-lay-concise", layConcise()); // 手机上：标题栏整条不要，标签页在最上面（灵动岛正下方），这些收进标签栏的 ···（studio.css）
     islandSync();
-    if (box.dataset.h !== h) { box.dataset.h = h; box.innerHTML = h; }
+    if (box.dataset.h !== h) { box.dataset.h = h; box.innerHTML = h; if (window.TSU_NOTIF && TSU_NOTIF.syncButtons) TSU_NOTIF.syncButtons(); }
   }
   function manageLayout(tw, b) { manageMenu(tw, b, "below-end"); }
   // 标题栏的浏览器按钮：已经开着一个浏览器标签页就切过去，没有就开一个空白的
@@ -7424,8 +9029,10 @@ else:
     if (!el) {
       el = P.crumbsEl = document.createElement("div");
       el.className = "st-crumbs";
-      P.el.prepend(el);
     }
+    const header = filePage ? P.program.host?.firstElementChild : null;
+    const parent = header?.classList.contains("st-file-header") ? header : P.el;
+    if (el.parentNode !== parent) parent.prepend(el);
     if (el.dataset.h === h && el.dataset.filePathHint === (filePage ? P.program.arg : undefined)) return;
     if (filePage) el.onclick = function (event) {
       const button = event.target.closest("button");
@@ -7718,7 +9325,7 @@ else:
       if (!side || !window.TSU_CODEX) return;
       return side.viewCX(id, { title: label || id, ...TSU_CODEX.get(id), subagent: true }, source);
     },
-    openWithItems, revealFile, revealLabel, openFile: openFile, fileRenamed: fileRenamed, openPaths: openPaths, fileLinks: fileLinks, fromOSC: fromOSC, fgChanged: fgChanged, osc: osc,
+    openWithItems, revealFile, revealLabel, openFile: openFile, fileRenamed: fileRenamed, rememberImage, openPaths: openPaths, fileLinks: fileLinks, fromOSC: fromOSC, fgChanged: fgChanged, osc: osc,
     askUnsaved: askUnsaved, // 关标签页 / 窗格 / 窗口之前：里面有改了没存的文件就问保存 / 不保存 / 取消（live.js 的 askClose 先走这里）
     renderPanelAll: function () { allWins().forEach(function (w) { try { renderPanel(w); } catch (e) { /* 下一次再画 */ } }); },
     page: page, pages: PAGES, openPage: openPage, openBrowser: openBrowser, addSettings: addSettings, layoutPick: function (tw) { layoutPick(tw); }, menuOpen: function () { return menus.length > 0; }, firstRun: function () { firstRun(true); }, moveActivity: function (to) { moveActivity(to); }, settings: function (tw, sec) { settings(tw, sec || (tw ? sectionFor(tw) : "")); }, sectionFor: sectionFor,
@@ -7731,7 +9338,7 @@ else:
     embed: function (name, fn) { EMBEDS[name] = fn; }, // 设置页里一整块交给别的文件画（kind: "embed"）
     settings: function (tw, sec) { settings(tw, sec); }, // 打开设置的某一页（"connectors/claude-code"、"appearance:tabBar"） // 当主机的页面窗口常被挡住（不看的页面平时不查）：它自己按时来查
     about: function (tw) { tw = tw || allWins()[0]; if (tw) settings(tw, "about"); return !!tw; }, // App 菜单「关于 Vibing Studio」（新版原生先问这个）
-    needsList: needsList, // 有新版本了（页面的脚本在服务器上变了）：重新载入就用上
+    needsList, saveMarkdown,
     crumbs: crumbs, paneCrumbs: paneCrumbs, mini: mini, miniModes: MINI_MODES, uiModes: UI_MODES, get osModes() { return osModesNow(); }, applySettings: function () { applySettings(); }, previewSet: previewSet, previewOf: function (k) { return SETP[k]; }, layoutPick: layoutPick, _activityHtml: function () { return activityHtml(); }, menuIcons: function () { return MI; }, toast: function (msg) { toast(msg); }, showView: showView, addView: addView, viewDef: function (id) { return VIEWS[id] || null; }, toolbarMenu: toolbarMenu, tbHidden: tbHidden, icons: ICO, preview: preview, referencedImageUrl: referencedImageUrl, replyImageHref, isImagePath: isImagePath,
   };
 })();

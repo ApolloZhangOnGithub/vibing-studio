@@ -35,12 +35,26 @@
     }
     return render(template.content).trim();
   }
+  function normalizeClipboardText(text) {
+    return String(text || "").replace(/\r\n|\r|\u2028|\u2029/g, "\n");
+  }
+  function sanitizeTextareaLineBreaks(ta) {
+    var v = ta && ta.value;
+    if (!v || !/[\r\u2028\u2029]/.test(v)) return;
+    var s = ta.selectionStart, e = ta.selectionEnd, dir = ta.selectionDirection;
+    var nv = normalizeClipboardText(v);
+    if (nv === v) return;
+    var ns = normalizeClipboardText(v.slice(0, s)).length, ne = normalizeClipboardText(v.slice(0, e)).length;
+    ta.value = nv;
+    ta.setSelectionRange(ns, ne, dir);
+  }
   function insertClipboardText(ta, text) {
+    text = normalizeClipboardText(text);
     if (!text) return;
     if (!document.execCommand("insertText", false, text)) {
       ta.setRangeText(text, ta.selectionStart, ta.selectionEnd, "end");
       ta.dispatchEvent(new Event("input", { bubbles: true }));
-    }
+    } else sanitizeTextareaLineBreaks(ta);
   }
   let lastDraftClip;
   async function pasteFromClipboard(ta, formatted, consume, consumeImages) {
@@ -61,9 +75,9 @@
         ta.focus();
         if (consumeImages(html)) return;
       }
-      const text = formatted ? clipboardHtml(html, true) || plain : plain || clipboardHtml(html, false);
+      const text = normalizeClipboardText(formatted ? clipboardHtml(html, true) || plain : plain || clipboardHtml(html, false));
       if (!text || !ta.isConnected) return;
-      ta.focus();
+      ta.focus({ preventScroll: true });
       if (!consume?.(text)) insertClipboardText(ta, text);
     } catch (err) { STUDIO.toast?.(String(err.message || err)); }
   }
@@ -108,7 +122,7 @@
     menu: clipboardMenu, pasteStoredImages,
     text(event) {
       const data = event.clipboardData;
-      return data && (data.getData("text/plain") || clipboardHtml(data.getData("text/html"), false));
+      return normalizeClipboardText(data && (data.getData("text/plain") || clipboardHtml(data.getData("text/html"), false)));
     },
     insert: insertClipboardText
   };
@@ -169,7 +183,11 @@
         if (!o) return "";
         if (!o._itok.u) {
           if (o.data) o._itok.u = blobUrl(o.media_type, o.data);
-          else if (o.bytes) o._itok.u = URL.createObjectURL(new Blob([o.bytes], { type: o.media_type || "image/png" }));
+          else if (o.bytes) {
+            var ext = /\.(\w+)$/.exec(String(o.path || ""))?.[1]?.toLowerCase();
+            var mt = o.media_type || ({ jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", svg: "image/svg+xml", bmp: "image/bmp", avif: "image/avif" }[ext] || "image/png");
+            o._itok.u = URL.createObjectURL(new Blob([o.bytes], { type: mt }));
+          }
           else { if (o.load && !o.missing) o.load(function () { if (o.bytes) window.dispatchEvent(new CustomEvent("tsu-img", { detail: k })); }); return ""; } // 存在文件里的图（这边附的截图）：读好了再说
         }
         return o._itok.u;
@@ -182,27 +200,61 @@
     function srcOf(el) { if (!el) return ""; var d = el.dataset || {}, h = /#vs-img:(\w+)/.exec((el.getAttribute && el.getAttribute("href")) || ""); return h ? url(h[1]) : d.img ? url(d.img) : d.src || el.currentSrc || el.src || ""; }
     // Keep only recently opened local files decoded. Rendering a reference reads no bytes.
     const recentFiles = new Map();
-    function replyKey(href) {
-      const k = key(href), path = fileReferencePath(new URL(href));
-      if (path) reg.get(k).path = path;
+    function resolveImagePath(path, cwd) {
+      if (!path) return "";
+      if (/^(?:\/|[a-z]:[\\/])/i.test(path)) return path;
+      if (!cwd) return path;
+      return cwd.replace(/[\\/]$/, "") + "/" + path.replace(/^\.\//, "");
+    }
+    function turnImages(turn, turns, cwd) {
+      const map = new Map();
+      const add = t => {
+        for (const part of t?.parts || []) {
+          if (part?.kind === "tool" && part.img && part.input?.file_path) {
+            const p = resolveImagePath(String(part.input.file_path), cwd);
+            if (p) map.set(p, part.img);
+          }
+        }
+      };
+      if (Array.isArray(turns)) {
+        const idx = turn ? turns.indexOf(turn) : -1;
+        const end = idx >= 0 ? idx : turns.length - 1;
+        for (let i = Math.max(0, end - 30); i <= end; i++) add(turns[i]);
+      } else if (turn) {
+        add(turn);
+      }
+      return map.size ? map : null;
+    }
+    function replyKey(href, fallback) {
+      const path = fileReferencePath(new URL(href));
+      const fallbackKey = fallback ? key(fallback) : "";
+      const k = key(fallbackKey ? href + "\0" + fallbackKey : href);
+      const entry = reg.get(k);
+      if (entry && path) entry.path = path;
+      if (entry && fallbackKey) entry.fallbackKey = fallbackKey;
       return k;
+    }
+    function cacheFile(k, src) {
+      if (recentFiles.has(k)) URL.revokeObjectURL(recentFiles.get(k));
+      recentFiles.set(k, src);
+      if (recentFiles.size > 8) {
+        const oldest = recentFiles.keys().next().value;
+        URL.revokeObjectURL(recentFiles.get(oldest));
+        recentFiles.delete(oldest);
+      }
+      return src;
     }
     function loadUrl(k) {
       const entry = reg.get(k);
       if (entry?.path) {
         const cached = recentFiles.get(k);
         if (cached) return Promise.resolve(cached);
-        if (!entry.reading) entry.reading = STUDIO.referencedImageUrl(entry.path, () => false).then(src => {
-          if (src) {
-            recentFiles.set(k,src);
-            if (recentFiles.size > 8) {
-              const oldest = recentFiles.keys().next().value;
-              URL.revokeObjectURL(recentFiles.get(oldest));
-              recentFiles.delete(oldest);
-            }
-          }
-          return src || "";
-        }).catch(() => "").finally(() => { delete entry.reading; });
+        if (entry.reading) return entry.reading;
+        entry.missing = false;
+        entry.reading = STUDIO.referencedImageUrl(entry.path, () => false, () => { entry.missing = true; }).then(src => {
+          if (src) return cacheFile(k, src);
+          return entry.fallbackKey ? loadUrl(entry.fallbackKey) : "";
+        }).catch(() => entry.fallbackKey ? loadUrl(entry.fallbackKey) : "").finally(() => { delete entry.reading; });
         return entry.reading;
       }
       var obj = entry?.deref?.();
@@ -216,7 +268,114 @@
       if (!obj?.load || obj.bytes || obj.data || obj.missing) return Promise.resolve(url(k));
       return new Promise(resolve => obj.load(() => resolve(url(k))));
     }
-    return { key: key, replyKey, refHtml:attachmentRef, url: url, loadUrl: loadUrl, srcOf: srcOf, of: function (src) { return url(key(src)); } };
+    function missingPath(k) {
+      const entry = reg.get(k);
+      return entry?.missing ? entry.path : "";
+    }
+    function remember(k) {
+      const entry = reg.get(k);
+      if (entry?.path && !entry.missing) STUDIO.rememberImage(entry.path);
+    }
+    async function relink(k, file) {
+      const entry = reg.get(k);
+      if (entry?.reading) await entry.reading;
+      if (!missingPath(k) || !file) return "";
+      const src = await STUDIO.referencedImageUrl(file, () => false);
+      if (!src) return "";
+      const im = new Image();
+      im.src = src;
+      try { await im.decode(); }
+      catch (_) { URL.revokeObjectURL(src); return ""; }
+      await STUDIO.rememberImage(entry.path, file);
+      entry.missing = false;
+      return cacheFile(k, src);
+    }
+    function inlineAttrs(image) {
+      const k = key(image), src = url(k);
+      return src ? 'src="' + escHtml(src) + '"' : 'data-loading-image="' + k + '"';
+    }
+    window.addEventListener("tsu-img", e => {
+      const k = e.detail;
+      if (!/^i\d+$/.test(k)) return;
+      for (const im of document.querySelectorAll('img[data-loading-image="' + k + '"]')) {
+        im.src = url(k);
+        delete im.dataset.loadingImage;
+      }
+    });
+    return { key: key, replyKey, turnImages, inlineAttrs, refHtml:attachmentRef, url: url, loadUrl: loadUrl, missingPath, remember, relink, srcOf: srcOf, of: function (src) { return url(key(src)); } };
+  })();
+  var TSU_CITE = window.TSU_CITE = (function () {
+    var byKey = new Map(), byText = new Map(), seq = 0;
+    var CITE_WIRE_RE = /<citing(?:\s+n="(\d+)")?>\r?\n([\s\S]*?)\r?\n<\/citing>(?:[ \t]*\r?\n){0,2}/g;
+    function register(text, no) {
+      var body = String(text || "").replace(/\r\n?/g, "\n").trimEnd();
+      var sig = (no || 0) + "\0" + body;
+      if (byText.has(sig)) return byText.get(sig);
+      var k = "c" + (++seq);
+      byKey.set(k, { text: body, no: Number(no) || 1 });
+      byText.set(sig, k);
+      return k;
+    }
+    function get(k) { return byKey.get(k) || null; }
+    function formatWire(no, text) {
+      return '<citing n="' + (Number(no) || 1) + '">\n' + String(text || "").replace(/\r\n?/g, "\n").trimEnd() + "\n</citing>";
+    }
+    function expand(text, pastes) {
+      var out = String(text || "");
+      for (var p of pastes || []) {
+        if (!p || !p.tag || out.indexOf(p.tag) < 0) continue;
+        if (p.cite) {
+          var wire = p.text || formatWire(p.no, p.raw);
+          var parts = out.split(p.tag), joined = parts[0];
+          for (var i = 1; i < parts.length; i++) {
+            var before = joined, after = parts[i];
+            if (before && !/\n$/.test(before)) joined = before.replace(/[ \t]+$/, "") + "\n";
+            joined += wire;
+            var afterTrim = after.replace(/^[ \t]+/, "");
+            if (afterTrim && !afterTrim.startsWith("\n")) joined += "\n\n" + afterTrim;
+            else joined += after;
+          }
+          out = joined;
+        } else {
+          out = out.split(p.tag).join(p.text);
+        }
+      }
+      return out;
+    }
+    function collapse(text) {
+      var src = String(text || "");
+      if (src.indexOf("<citing") < 0) return { text: src, cites: [] };
+      var cites = [], nextNo = 1;
+      var out = src.replace(CITE_WIRE_RE, function (m, num, body, offset, full) {
+        var no = Number(num) || nextNo;
+        nextNo = Math.max(nextNo, no + 1);
+        var key = register(body, no);
+        var tag = "[Citing #" + no + "]";
+        cites.push({ tag: tag, key: key, no: no, text: body });
+        var rest = full.slice(offset + m.length);
+        var trimRest = rest.replace(/^\r?\n/, "");
+        return tag + (trimRest && !/^[\s\r\n]/.test(trimRest) ? " " : "");
+      });
+      out = out.replace(/(\[Citing #\d+\])[ \t]*\n\n(?=\S)/g, "$1 ");
+      return { text: out, cites: cites };
+    }
+    function refHtml(key, no, extraCls) {
+      var name = "Citing #" + (Number(no) || 1);
+      return '<span class="st-citeref' + (extraCls ? " " + extraCls : "") + '" data-cite="' + key + '" data-name="' + name + '">[' + name + "]</span>";
+    }
+    function linkHtml(html, cites, extraCls) {
+      if (!cites || !cites.length || html.indexOf("[Citing #") < 0) return html;
+      var byNo = new Map();
+      cites.forEach(function (c) { byNo.set(Number(c.no), c); });
+      return html.replace(/(<[^>]+>)|\[Citing #(\d+)\]/g, function (m, tagHtml, num) {
+        if (tagHtml) return tagHtml;
+        var c = byNo.get(+num);
+        if (!c) return m;
+        var key = c.key || c.citeKey || register(c.raw ?? c.text ?? "", c.no);
+        return refHtml(key, c.no, extraCls);
+      });
+    }
+    return { register: register, get: get, formatWire: formatWire, expand: expand, collapse: collapse, refHtml: refHtml, linkHtml: linkHtml };
   })();
   // 中文里的粗体：CommonMark 的左右侧规则对中文不友好——「**南部钨矿：**钻机」收尾的 ** 前面是标点、后面紧跟着字，不算收尾，** 原样露出来
   //   （英文原文「**South mine:** drill」有空格所以没事；翻成中文、中文回复里常见）。画之前把粗体两头贴着的标点挪到 ** 外面：**南部钨矿**：钻机
@@ -224,27 +383,180 @@
   // （TTU 是打包出来的模块对象：markdownLines 只有 getter、改不了——所以这里是自己的 mdLines，本文件里都用它）
   var cjkEm = function (md) { return md; };
   if (window.TTU && TTU.markdownLines) {
+    // Replace inline code spans (matching exact backtick run length) with private-use placeholders
+    // so **...** pairs enclosing inline code (e.g. **大头确实是 `agy` 本身**) stay balanced on the full line.
+    var maskInlineCode = function (line) {
+      var codes = [], out = "", i = 0, n = line.length;
+      while (i < n) {
+        if (line.charCodeAt(i) === 96) {
+          var j = i;
+          while (j < n && line.charCodeAt(j) === 96) j++;
+          var fence = line.slice(i, j), close = line.indexOf(fence, j);
+          while (close >= 0) {
+            var end = close + fence.length;
+            if (line.charCodeAt(close - 1) !== 96 && line.charCodeAt(end) !== 96) break;
+            close = line.indexOf(fence, close + 1);
+          }
+          if (close >= 0) {
+            codes.push(line.slice(i, close + fence.length));
+            out += "\uE000" + (codes.length - 1) + "\uE001";
+            i = close + fence.length;
+            continue;
+          }
+          out += fence;
+          i = j;
+          continue;
+        }
+        out += line[i++];
+      }
+      return { text: out, codes: codes };
+    };
+    var plainChar = function (c) { return !!c && !/[\s\p{P}\p{S}]/u.test(c); };
     var emFix = function (s) {
-      return s.replace(/\*\*([^*\n]+?)\*\*/g, function (m, inner, off, all) {
-        var before = all.charAt(off - 1), after = all.charAt(off + m.length), body = inner, lead = "", trail = "", tm, lm;
-        var plain = function (c) { return !!c && !/[\s\p{P}\p{S}]/u.test(c); }; // 字（不是空白、不是标点符号）
-        if ((tm = /[\p{P}\p{S}]+$/u.exec(body)) && plain(after)) { trail = tm[0]; body = body.slice(0, -trail.length); }
-        if ((lm = /^[\p{P}\p{S}]+/u.exec(body)) && plain(before)) { lead = lm[0]; body = body.slice(lead.length); }
-        return body && (lead || trail) ? lead + "**" + body + "**" + trail : m;
-      });
+      var pairs = [], stack = [], n = s.length, i = 0;
+      while (i < n) {
+        if (s.charCodeAt(i) === 92) { i += 2; continue; } // skip backslash-escaped char
+        if (s.charCodeAt(i) === 42) { // '*'
+          var j = i;
+          while (j < n && s.charCodeAt(j) === 42) j++;
+          if (j - i === 2) {
+            var prev = i > 0 ? s[i - 1] : "", next = j < n ? s[j] : "";
+            var canClose = !!prev && !/\s/.test(prev);
+            var canOpen = !!next && !/\s/.test(next);
+            if (canClose && stack.length) {
+              var openAt = stack.pop();
+              if (i > openAt + 2) pairs.push([openAt, i]);
+            } else if (canOpen) {
+              stack.push(i);
+            }
+          }
+          i = j;
+          continue;
+        }
+        i++;
+      }
+      if (!pairs.length) return s;
+      // Only rewrite outermost non-overlapping pairs from left to right.
+      pairs.sort(function (a, b) { return a[0] - b[0]; });
+      var res = "", cursor = 0;
+      for (var p = 0; p < pairs.length; p++) {
+        var o = pairs[p][0], c = pairs[p][1];
+        if (o < cursor) continue;
+        var inner = s.slice(o + 2, c), body = inner, lead = "", trail = "", tm, lm;
+        var before = o > 0 ? s[o - 1] : "", after = c + 2 < n ? s[c + 2] : "";
+        if ((tm = /[\p{P}\p{S}]+$/u.exec(body)) && plainChar(after)) { trail = tm[0]; body = body.slice(0, -trail.length); }
+        if ((lm = /^[\p{P}\p{S}]+/u.exec(body)) && plainChar(before)) { lead = lm[0]; body = body.slice(lead.length); }
+        res += s.slice(cursor, o);
+        res += body && (lead || trail) ? (lead + "**" + body + "**" + trail) : s.slice(o, c + 2);
+        cursor = c + 2;
+      }
+      return res + s.slice(cursor);
     };
     cjkEm = function (md) {
       md = md == null ? "" : String(md);
       if (md.indexOf("**") < 0 || !/[　-〿㐀-鿿＀-￯]/.test(md)) return md;
-      var fence = false;
+      var fence = "";
       return md.split("\n").map(function (line) {
-        if (/^\s*(```|~~~)/.test(line)) { fence = !fence; return line; }
-        if (fence) return line;
-        var seg = line.split(/(`+[^`]*`+)/);
-        for (var i = 0; i < seg.length; i += 2) seg[i] = emFix(seg[i]);
-        return seg.join("");
+        var fm = /^\s*(`{3,}|~{3,})/.exec(line);
+        if (fm) {
+          if (!fence) fence = fm[1];
+          else if (fm[1][0] === fence[0] && fm[1].length >= fence.length) fence = "";
+          return line;
+        }
+        if (fence || line.indexOf("**") < 0 || line.indexOf("\uE000") >= 0) return line;
+        var masked = maskInlineCode(line);
+        var fixed = emFix(masked.text);
+        if (!masked.codes.length) return fixed;
+        return fixed.replace(/\uE000(\d+)\uE001/g, function (_, k) { return masked.codes[+k]; });
       }).join("\n");
     };
+  }
+  // GFM 表格容错：模型常在表格单元格的行内代码（如 `12-01 14:57 | author`、`string | number`）里漏转义 `|`；
+  // 严格 GFM 规范里 `|` 优先级高于反引号，会把该格劈成多余列并直接丢弃后半截。仅当该行按原始 `|` 切分超出表头列数时，
+  // 将闭合反引号内的未转义 `|` 补转义为 `\|`，避免误伤合法表格。
+  function fixTableCodePipes(md) {
+    md = md == null ? "" : String(md);
+    if (md.indexOf("|") < 0 || md.indexOf("`") < 0) return md;
+    var lines = md.split("\n"), n = lines.length;
+    var delimRe = /^\s*\|?(?:\s*:?-{1,}:?\s*\|)+\s*:?-{1,}:?\s*\|?\s*$/;
+    var singleDelimRe = /^\s*\|?\s*:?-{1,}:?\s*\|?\s*$/;
+    var countRawCells = function (line) {
+      var s = line.trim();
+      if (s.startsWith("|")) s = s.slice(1);
+      if (s.endsWith("|") && !/(^|[^\\])(?:\\\\)*\\\|$/.test(s)) s = s.slice(0, -1);
+      var c = 1;
+      for (var k = 0; k < s.length; k++) {
+        if (s[k] === "\\") { k++; continue; }
+        if (s[k] === "|") c++;
+      }
+      return c;
+    };
+    var escapeCodePipes = function (line) {
+      var out = "", i = 0, len = line.length;
+      while (i < len) {
+        var ch = line[i];
+        if (ch === "\\" && i + 1 < len) { out += line.slice(i, i + 2); i += 2; continue; }
+        if (ch === "`") {
+          var j = i;
+          while (j < len && line[j] === "`") j++;
+          var ticks = j - i, close = -1, p = j;
+          while (p < len) {
+            if (line[p] === "`") {
+              var q = p;
+              while (q < len && line[q] === "`") q++;
+              if (q - p === ticks) { close = p; break; }
+              p = q;
+            } else p++;
+          }
+          if (close >= 0) {
+            var inner = line.slice(j, close), fixed = "", bs = 0;
+            for (var r = 0; r < inner.length; r++) {
+              var c2 = inner[r];
+              if (c2 === "\\") { bs++; fixed += c2; }
+              else if (c2 === "|") { fixed += (bs % 2 === 0 ? "\\|" : "|"); bs = 0; }
+              else { bs = 0; fixed += c2; }
+            }
+            out += line.slice(i, j) + fixed + line.slice(close, close + ticks);
+            i = close + ticks;
+            continue;
+          }
+          out += line.slice(i, j);
+          i = j;
+          continue;
+        }
+        out += ch;
+        i++;
+      }
+      return out;
+    };
+    var fence = "", changed = false;
+    for (var i = 0; i < n; i++) {
+      var line = lines[i], fm = /^\s*(`{3,}|~{3,})/.exec(line);
+      if (fm) {
+        if (!fence) fence = fm[1];
+        else if (fm[1][0] === fence[0] && fm[1].length >= fence.length) fence = "";
+        continue;
+      }
+      if (fence || line.indexOf("|") < 0 || i + 1 >= n) continue;
+      var next = lines[i + 1];
+      if (!(delimRe.test(next) || (singleDelimRe.test(next) && next.indexOf("|") >= 0))) continue;
+      var cols = countRawCells(next);
+      if (line.indexOf("`") >= 0 && countRawCells(line) > cols) {
+        var nh = escapeCodePipes(line);
+        if (nh !== line) { lines[i] = nh; changed = true; }
+      }
+      var row = i + 2;
+      while (row < n && lines[row].trim() && lines[row].indexOf("|") >= 0 && !/^\s*(`{3,}|~{3,})/.test(lines[row])) {
+        var rl = lines[row];
+        if (rl.indexOf("`") >= 0 && countRawCells(rl) > cols) {
+          var nr = escapeCodePipes(rl);
+          if (nr !== rl) { lines[row] = nr; changed = true; }
+        }
+        row++;
+      }
+      i = row - 1;
+    }
+    return changed ? lines.join("\n") : md;
   }
   // Markdown → 一行行（终端的样子）：同一段字、同样的宽度和设置，排出来一样——记住最近的（在跑的那一问每秒重画一次、来一点就重画一次，
   //   一问几百次工具调用时整问的每段话都要重排，2026-10-28 能耗采样里这是大头）。代码块的行号：设置 › 对话里的「代码块行号」（默认不显示，同 Claude Code）
@@ -293,18 +605,214 @@
       im.src = src;
     }
   });
+  function stabilizeStreamingLinks(md) {
+    md = md == null ? "" : String(md);
+    if (md.indexOf("](") < 0) return md;
+    var lastNl = md.lastIndexOf("\n");
+    var head = lastNl >= 0 ? md.slice(0, lastNl + 1) : "";
+    var tail = lastNl >= 0 ? md.slice(lastNl + 1) : md;
+    if (tail.indexOf("](") < 0) return md;
+    if (head) {
+      var fenceChar = "", fenceLen = 0, hLines = head.split("\n");
+      for (var li = 0; li < hLines.length - 1; li++) {
+        var fm = /^\s*(`{3,}|~{3,})/.exec(hLines[li]);
+        if (!fm) continue;
+        var ch = fm[1][0], fl = fm[1].length;
+        if (!fenceChar) { fenceChar = ch; fenceLen = fl; }
+        else if (ch === fenceChar && fl >= fenceLen && /^\s*(?:`{3,}|~{3,})\s*$/.test(hLines[li])) { fenceChar = ""; fenceLen = 0; }
+      }
+      if (fenceChar) return md;
+    }
+    var n = tail.length;
+    function skipCodeSpan(pos) {
+      var k = pos;
+      while (k < n && tail[k] === "`") k++;
+      var ticks = k - pos;
+      for (var j = k; j < n; j++) {
+        if (tail[j] !== "`") continue;
+        var j2 = j;
+        while (j2 < n && tail[j2] === "`") j2++;
+        if (j2 - j === ticks) return j2;
+        j = j2 - 1;
+      }
+      return -1;
+    }
+    function fileHint(label, urlPart) {
+      var clean = label.replace(/`/g, "").replace(/^[*_~]+|[*_~]+$/g, "").trim();
+      var base = clean.replace(/(?:#L\d+(?:-L?\d+)?|:\d+(?::\d+)?)$/i, "").replace(/^.*[/\\]/, "");
+      if (/\.[a-z0-9]{1,10}$/i.test(base)) return encodeURIComponent(base);
+      var ub = urlPart.replace(/^file:\/\/(?:localhost)?/i, "").split(/[?#]/)[0].replace(/^.*[/\\]/, "");
+      if (/\.[a-z0-9]{1,10}$/i.test(ub)) return encodeURIComponent(ub);
+      if (/[/\\]$/.test(clean)) return "dir/";
+      return "file";
+    }
+    var i = 0;
+    while (i < n) {
+      var c = tail[i];
+      if (c === "\\") { i += 2; continue; }
+      if (c === "`") {
+        var afterCode = skipCodeSpan(i);
+        if (afterCode < 0) return md;
+        i = afterCode;
+        continue;
+      }
+      if (c === "[") {
+        var isImg = i > 0 && tail[i - 1] === "!" && !(i > 1 && tail[i - 2] === "\\");
+        var j = i + 1, bDepth = 1, close = -1;
+        while (j < n) {
+          var cj = tail[j];
+          if (cj === "\\") { j += 2; continue; }
+          if (cj === "`") {
+            var ac = skipCodeSpan(j);
+            if (ac < 0) return md;
+            j = ac;
+            continue;
+          }
+          if (cj === "[") bDepth++;
+          else if (cj === "]") { bDepth--; if (bDepth === 0) { close = j; break; } }
+          j++;
+        }
+        if (close >= 0 && tail[close + 1] === "(") {
+          var p = close + 2, pDepth = 1;
+          if (tail[p] === "<") {
+            p++;
+            var inAngle = true;
+            while (p < n && pDepth > 0) {
+              var ca = tail[p];
+              if (ca === "\\") { p += 2; continue; }
+              if (inAngle) { if (ca === ">") inAngle = false; }
+              else if (ca === "(") pDepth++;
+              else if (ca === ")") pDepth--;
+              p++;
+            }
+          } else {
+            while (p < n && pDepth > 0) {
+              var cp = tail[p];
+              if (cp === "\\") { p += 2; continue; }
+              if (cp === "(") pDepth++;
+              else if (cp === ")") pDepth--;
+              p++;
+            }
+          }
+          if (pDepth === 0) { i = p; continue; }
+          var label = tail.slice(i + 1, close);
+          if (!label.trim()) return md;
+          var dest = tail.slice(close + 2);
+          var raw = dest.startsWith("<") ? dest.slice(1) : dest;
+          var ws = dest.startsWith("<") ? -1 : raw.search(/\s/);
+          var urlPart = ws >= 0 ? raw.slice(0, ws) : raw;
+          var restPart = ws >= 0 ? raw.slice(ws).trimStart() : "";
+          var hasScheme = /^(?:file:\/\/|https?:\/\/)/i.test(urlPart);
+          if (restPart && !hasScheme && !/^["'(]/.test(restPart)) return md;
+          var low = urlPart.toLowerCase();
+          var isWeb = /^https?:\/\//i.test(urlPart) || (ws < 0 && urlPart.length > 0 && ("https://".startsWith(low) || "http://".startsWith(low)));
+          var isFile = /^(?:file:\/\/|\/(?!\/)|[a-z]:[\\/])/i.test(urlPart) || (ws < 0 && urlPart.length > 0 && "file://".startsWith(low)) || (ws < 0 && /^[a-z]:$/i.test(urlPart));
+          var isOther = /^(?:\.\.?\/|~\/|conversation:\/\/|mailto:|#)/i.test(urlPart) || (ws < 0 && urlPart.length >= 2 && ("conversation://".startsWith(low) || "mailto:".startsWith(low)));
+          var cleanLbl = label.replace(/`/g, "").replace(/^[*_~]+|[*_~]+$/g, "").trim();
+          var bareFile = dest === "" && (/(?:^|[\s/\\])[^\s/\\]+\.[a-z0-9]{1,10}(?:$|[#:\s)])/i.test(cleanLbl) || /[/\\]/.test(cleanLbl));
+          if (isImg) {
+            if (isWeb || isFile || isOther || bareFile) {
+              return head + tail.slice(0, i - 1) + "[" + label + "]";
+            }
+            return md;
+          }
+          var pendingHref = isWeb ? "https://__vs_pending__/"
+            : (isFile || bareFile) ? "file:///__vs_pending__/" + fileHint(label, urlPart)
+            : isOther ? "#vs-pending"
+            : "";
+          if (!pendingHref) return md;
+          return head + tail.slice(0, i) + "[" + label + "](" + pendingHref + ")";
+        }
+      }
+      i++;
+    }
+    return md;
+  }
   var MD_MEMO = new Map(), MD_MAX = 1200;
+  // Limit both entries and retained text. A single long streamed reply can
+  // otherwise occupy most of the LRU with progressively longer prefixes.
+  const MD_UNITS = 4 * 1024 * 1024;
+  let mdUnits = 0;
   var mdNums = function () { return !!(window.STUDIO && STUDIO.get && STUDIO.get("mdLineNumbers") === true); };
+  // TTU's math parser knows which letters are indices. Carry that distinction
+  // through wrapping with a zero-width selector, then typeset each run together.
+  const markMathScript = (text, kind) => text.replace(/./g, kind === "sub" ? "$&\uFE00" : "$&\uFE01");
+  function transcriptMarkdown(md, opt) {
+    if (!opt.scriptLayout) return TTU.markdownLines(md, opt);
+    const previous = window.TSU_MATH_SCRIPT;
+    window.TSU_MATH_SCRIPT = markMathScript;
+    try { return TTU.markdownLines(md, opt); }
+    finally { window.TSU_MATH_SCRIPT = previous; }
+  }
+  function mathScripts(html) {
+    if (!/[\uFE00\uFE01]/.test(html)) return html;
+    return html.split("\n").map(line => {
+      // Table borders use terminal columns even when the exponent is typeset smaller.
+      const grid = line.includes("│");
+      return line.replace(/<span style="display:inline-block;width:var\(--ttu-cell,1ch\)">([a-zA-Z0-9+()-][\uFE00\uFE01])<\/span>/g, "$1")
+      .replace(/(?:[a-zA-Z0-9+()-]\uFE00)+|(?:[a-zA-Z0-9+()-]\uFE01)+/g, run => {
+        const tag = run[1] === "\uFE00" ? "sub" : "sup";
+        const script = "<" + tag + ' class="ttu-script">' + run.replace(/[\uFE00\uFE01]/g, "") + "</" + tag + ">";
+        return grid ? '<span style="display:inline-block;width:calc(var(--ttu-cell,1ch)*' + (run.length / 2) + ')">' + script + '</span>' : script;
+      });
+    }).join("\n");
+  }
   var mdLines = function (md, o) {
-    var ln = mdNums(), opt = Object.assign({ lineNumbers: ln }, o || {}), key = (opt.width || 0) + "|" + (opt.theme || "") + "|" + (opt.lineNumbers ? 1 : 0) + "|" + (opt.codexReply ? "cx" : "") + "|" + (opt.imageBase || "") + "|" + (opt.imageMode || "") + "|" + md;
-    var hit = MD_MEMO.get(key);
-    if (hit) { MD_MEMO.delete(key); MD_MEMO.set(key, hit); return hit.slice(); } // 用到的挪到最后（最久没用的先丢）
+    var ln = mdNums(), opt = Object.assign({ lineNumbers: ln }, o || {});
+    if (opt.streaming) md = stabilizeStreamingLinks(md);
+    var imgSig = opt.replyImages?.size && md.includes("![") ? [...opt.replyImages.entries()].map(([p, im]) => p + "=" + TSU_IMG.key(im)).join(",") : "";
+    var key = (opt.scriptLayout ? "math|" : "") + (opt.width || 0) + "|" + (opt.theme || "") + "|" + (opt.lineNumbers ? 1 : 0) + "|" + (opt.codexReply ? "cx" : "") + "|" + (opt.streaming ? "s" : "") + "|" + (opt.imageBase || "") + "|" + (opt.imageMode || "") + "|" + imgSig + "|" + md;
+    const cacheable = !opt.streaming && key.length <= 64 * 1024;
+    if (!cacheable || (opt.scriptLayout && /[$\\]/.test(md))) opt.blockCache = false;
+    var hit = cacheable && MD_MEMO.get(key);
+    if (hit) { MD_MEMO.delete(key); MD_MEMO.set(key, hit); return hit.lines.slice(); }
     if (/[\[<]|:\/\/|www\./i.test(md)) {
       opt.blockCache = false;
       let imageNumber = 0;
+      const numberLink = opt.imageBase && fileLinkNumberer();
+      // The terminal renderer accepts absolute link targets only. Resolve
+      // document paths against the session directory before wrapping the label.
+      function replyTarget(href) {
+        if (!numberLink || !href || /^[#?]/.test(href)) return href;
+        if (/^(?:(?:file:\/\/(?:localhost)?)?\/(?!\/)|[a-z]:[\\/])/i.test(href)) href = localMarkdownHref(href);
+        else if (!/^[a-z][a-z\d+.-]*:/i.test(href)) href = window.STUDIO?.replyImageHref(href, opt.imageBase) || href;
+        return numberLink(href);
+      }
       opt.prepareTokens = function visit(tokens) {
         for (let i = 0; i < tokens.length; i++) {
           const token = tokens[i];
+          // Recover local links left as literal text by the Markdown lexer.
+          if (token.type === "text" && !token.tokens && token.raw === token.text && token.text.includes("](")) {
+            const pattern = /(?<![!\\])\[([^\[\]\n]+)\]\(((?:\/(?!\/)|[A-Za-z]:[\\/]|(?:\.{1,2}|~|[^:()[\]\s\\/]+)[\\/])(?:[^()\n<>"']|\([^()\n]*\))+)\)/g;
+            const pieces = [];
+            let end = 0;
+            for (const match of token.text.matchAll(pattern)) {
+              const [raw, label, href] = match;
+              if (!href.includes(" ") || href !== href.trim()) continue;
+              const before = token.text.slice(end, match.index);
+              if (before) pieces.push({type:"text", raw:before, text:before});
+              pieces.push({type:"link", raw, href:replyTarget(href), text:label, tokens:[
+                {type:"text", raw:LINK_ICON_CELL, text:LINK_ICON_CELL},
+                {type:"text", raw:label, text:label}
+              ]});
+              end = match.index + raw.length;
+            }
+            if (pieces.length) {
+              const after = token.text.slice(end);
+              if (after) pieces.push({type:"text", raw:after, text:after});
+              tokens.splice(i, 1, ...pieces);
+              i += pieces.length - 1;
+              continue;
+            }
+          }
+          if (token.type === "html" && typeof token.raw === "string" && /^(?:\s*<br\s*\/?>)+\s*$/i.test(token.raw)) {
+            const count = (token.raw.match(/<br\s*\/?>/gi) || []).length;
+            const brs = [];
+            for (let b = 0; b < count; b++) brs.push({ type: "br", raw: "\n" });
+            tokens.splice(i, 1, ...brs);
+            i += brs.length - 1;
+            continue;
+          }
           if (token.type === "image" && opt.imageBase) {
             if (opt.imageMode === "hidden") {
               token.type = "text"; token.raw = token.text = ""; delete token.tokens; continue;
@@ -314,7 +822,9 @@
             if (href) {
               token.type = "link";
               if (opt.imageMode === "agent") {
-                const key = TSU_IMG.replyKey(href), number = ++imageNumber, label = "[Image #" + number + "]";
+                const path = fileReferencePath(new URL(href));
+                const fallback = path && opt.replyImages?.get(path) || null;
+                const key = TSU_IMG.replyKey(href, fallback), number = ++imageNumber, label = "[Image #" + number + "]";
                 const caption = replyImageCaption(token.title, token.text, href);
                 if (caption) tokens.splice(i + 1, 0, {type:"text", raw:" " + caption, text:" " + caption});
                 token.href = location.origin + location.pathname + "#vs-img:" + key + ":" + number;
@@ -328,6 +838,7 @@
               }
             }
           }
+          if (token.type === "link") token.href = replyTarget(token.href);
           if (token.type === "link" && token.tokens?.length && /^(?:https?:\/\/|file:\/\/|\/(?!\/)|[a-z]:[\\/])/i.test(token.href)) {
             token.tokens.unshift({type:"text", text:LINK_ICON_CELL, raw:LINK_ICON_CELL});
           } else {
@@ -338,7 +849,7 @@
         }
       };
     }
-    var lines = TTU.markdownLines(cjkEm(md), opt), diagramOffset = 0;
+    var lines = transcriptMarkdown(fixTableCodePipes(cjkEm(md)), opt), diagramOffset = 0;
     String(md).replace(/^([ \t]*)(`{3,}|~{3,})([^\n]*)\n([\s\S]*?)^\1\2[ \t]*$/gm, function (block, indent, fence, language, source) {
       if (!/^(?:mermaid)?$/i.test(language.trim()) || !/^\s*(?:flowchart|graph)\s+(?:LR|RL|TD|TB|BT)\b/i.test(source)) return block;
       var url = location.origin + location.pathname + "#vs-flow:" + encodeURIComponent(source.trim()).replace(/[()]/g, function (c) { return "%" + c.charCodeAt(0).toString(16); });
@@ -353,8 +864,16 @@
       return block;
     });
     lines = lines.map(localMarkdownLinks);
-    MD_MEMO.set(key, lines);
-    if (MD_MEMO.size > MD_MAX) MD_MEMO.delete(MD_MEMO.keys().next().value);
+    if (!cacheable) return lines;
+    const units = lines.reduce((n, line) => n + line.length + 8, key.length);
+    if (units > MD_UNITS / 8) return lines;
+    MD_MEMO.set(key, {lines, units});
+    mdUnits += units;
+    while (MD_MEMO.size > MD_MAX || mdUnits > MD_UNITS) {
+      const oldest = MD_MEMO.keys().next().value;
+      mdUnits -= MD_MEMO.get(oldest).units;
+      MD_MEMO.delete(oldest);
+    }
     return lines.slice();
   };
   function fileReferenceHref(path) {
@@ -366,61 +885,121 @@
     if (!a || a.origin !== location.origin || a.pathname !== location.pathname || !a.hash.startsWith("#vs-file:")) return "";
     try { return decodeURIComponent(a.hash.slice(9)); } catch (_) { return ""; }
   }
+  // A file can be linked several times in one message. Keep source identities
+  // out of the history and the URL, and independent of the current layout.
+  function linkKey(value) {
+    let a = 2166136261, b = 5381;
+    for (let i = 0; i < value.length; i++) {
+      const c = value.charCodeAt(i);
+      a = Math.imul(a ^ c, 16777619);
+      b = Math.imul(b, 33) ^ c;
+    }
+    return (a >>> 0).toString(36) + "-" + (b >>> 0).toString(36);
+  }
+  function linkedFileKey(target) {
+    let path;
+    try { path = decodeURIComponent(target.slice(9)); } catch (_) { path = target; }
+    return linkKey(path.replace(/(?:#L\d+(?:-L?\d+)?|:\d+(?::\d+)?)$/i, ""));
+  }
+  // TTU may wrap a single Markdown link into several anchors. Carry the
+  // occurrence through layout, then remove the private marker before display.
+  function fileLinkNumberer() {
+    const counts = new Map(), base = location.origin + location.pathname;
+    return href => {
+      if (!href?.startsWith(base + "#vs-file:")) return href;
+      const n = (counts.get(href) || 0) + 1;
+      counts.set(href, n);
+      return base + "?vs-ref=" + n + href.slice(base.length);
+    };
+  }
+  function fileLinkData(target, source, message, n) {
+    return {vsFile:linkedFileKey(target), vsLink:linkKey(JSON.stringify([source, message, target, n]))};
+  }
+  function scopeFileLinks(html, source, message = "") {
+    if (!html.includes("#vs-file:")) return html;
+    const counts = new Map(), base = location.origin + location.pathname;
+    return html.replace(/ data-message="((?:reply|prompt)-\d+|ask)"|<a href="([^"#]*)(#vs-file:[^"]+)"/g, (tag, part, prefix, target) => {
+      if (part) { message = part; return tag; }
+      if (!prefix.startsWith(base)) return tag;
+      const marker = prefix.slice(base.length).match(/^\?vs-ref=(\d+|tool-[a-z0-9-]+)$/)?.[1];
+      if (prefix !== base && !marker) return tag;
+      const tool = marker?.startsWith("tool-");
+      const key = message + target;
+      const n = marker ? (tool ? marker : Number(marker)) : (counts.get(key) || 0) + 1;
+      if (!marker) counts.set(key, n);
+      const {vsFile, vsLink} = fileLinkData(target, source, tool ? "tool" : message, n);
+      return '<a href="' + base + target + '" data-vs-file="' + vsFile + '" data-vs-link="' + vsLink + '"';
+    });
+  }
+  function turnFileLinks(html, agentId, session, turn, message) {
+    if (!html.includes("#vs-file:")) return html;
+    const source = [agentId, session.id, turn.uuid || turn.at || session.turns.indexOf(turn)];
+    return scopeFileLinks(html, source, message);
+  }
   const visitedKey = "vs-visited-links" + (window.nadosNative?.hybrid ? ":" + nadosNative.mac : "");
   const visitedStyle = document.createElement("style");
   document.head.append(visitedStyle);
   function storedVisits() {
-    try { return new Map(JSON.parse(localStorage.getItem(visitedKey) || "[]")); }
-    catch (_) { return new Map(); }
+    try {
+      return JSON.parse(localStorage.getItem(visitedKey) || "[]").filter(row =>
+        Array.isArray(row) && typeof row[0] === "string" && Number.isFinite(row[1]));
+    } catch (_) { return []; }
   }
   function paintVisited(visits) {
-    const selectors = [];
-    for (const target of visits.keys()) {
-      // Internal file anchors may carry a different window query string.
-      const attribute = target.startsWith("#vs-file:") ? "href$=" : "href=";
-      selectors.push("a[" + attribute + CSS.escape(target) + "]");
+    const files = new Set(), clicked = [];
+    for (const [target, , id] of visits) {
+      if (target.startsWith("#vs-file:")) {
+        // Older records contain the path only. They cannot identify a click.
+        files.add('a[data-vs-file="' + linkedFileKey(target) + '"]');
+        if (id) clicked.push("a[data-vs-link=" + CSS.escape(id) + "]");
+      } else clicked.push("a[href=" + CSS.escape(target) + "]");
     }
     // Small selector groups also apply to newly streamed or virtualized rows.
     const rules = [];
-    for (let i = 0; i < selectors.length; i += 64) {
-      const links = ":is(" + selectors.slice(i, i + 64).join(",") + ")";
-      rules.push(links + ", " + links + " :is(span,b,em,strong,code,.st-link-icon,.st-link-icon .st-fi) { color: var(--vs-visited-link, #bf9bef) !important; }");
+    function colorLinks(selectors, color) {
+      for (let i = 0; i < selectors.length; i += 64) {
+        const links = ":is(" + selectors.slice(i, i + 64).join(",") + ")";
+        rules.push(links + ", " + links + " :is(span,b,em,strong,code) { color: " + color + " !important; }");
+      }
     }
+    colorLinks([...files], "var(--vs-related-link, #54cdb6)");
+    colorLinks(clicked, "var(--vs-visited-link, #bf9bef)");
     visitedStyle.textContent = rules.join("\n");
   }
   function saveVisits(visits) {
-    try { localStorage.setItem(visitedKey, JSON.stringify([...visits])); } catch (_) {}
+    try { localStorage.setItem(visitedKey, JSON.stringify(visits)); } catch (_) {}
     paintVisited(visits);
   }
-  function rememberVisit(target) {
-    const visits = storedVisits();
-    visits.delete(target);
-    visits.set(target, Date.now());
-    if (visits.size > 3000) visits.delete(visits.keys().next().value);
-    saveVisits(visits);
+  function rememberVisit(target, id) {
+    const visits = storedVisits().filter(row => row[0] !== target || row[2] !== id);
+    visits.push(id ? [target, Date.now(), id] : [target, Date.now()]);
+    saveVisits(visits.slice(-3000));
   }
   function clearVisited(from) {
-    const visits = storedVisits();
-    for (const [target, at] of visits) if (at >= from) visits.delete(target);
-    saveVisits(visits);
+    saveVisits(storedVisits().filter(([, at]) => at < from));
   }
   paintVisited(storedVisits());
   window.addEventListener("storage", e => { if (e.key === visitedKey) paintVisited(storedVisits()); });
   function openFileReference(event, win) {
-    const path = fileReferencePath(event.target.closest?.("a[href]"));
+    const anchor = event.target.closest?.("a[href]");
+    const path = fileReferencePath(anchor);
     if (!path) return false;
     event.preventDefault();
     event.stopPropagation();
-    window.STUDIO?.openFile(win, path).then(pane => { if (pane) rememberVisit(new URL(fileReferenceHref(path)).hash); });
+    if (path.startsWith("/__vs_pending__/")) return true;
+    const {hash, dataset: {vsLink}} = anchor;
+    window.STUDIO?.openFile(win, path).then(pane => { if (pane) rememberVisit(hash, vsLink); });
     return true;
   }
   function localMarkdownLinks(line) {
     return line.replace(/\x1b\]8;;((?:(?:file:\/\/(?:localhost)?)?\/(?!\/)|[a-zA-Z]:[\\/])[^\x00-\x1f]*)(?=\x07|\x1b\\)/g, function (original, target) {
-      var path;
-      target = target.replace(/^file:\/\/(?:localhost)?/i, "");
-      try { path = decodeURIComponent(target); } catch (e) { path = target; }
-      return "\x1b]8;;" + fileReferenceHref(path);
+      return "\x1b]8;;" + localMarkdownHref(target);
     });
+  }
+  function localMarkdownHref(target) {
+    target = target.replace(/^file:\/\/(?:localhost)?/i, "");
+    try { target = decodeURIComponent(target); } catch (_) {}
+    return fileReferenceHref(target);
   }
   // The Markdown layout reserves two cells for the leading glyph before wrapping.
   // Convert only the first glyph inside the link; continuation lines keep their width.
@@ -428,7 +1007,7 @@
     const icons = window.STUDIO?.menuIcons?.();
     const file = window.TSU_FICON;
     if (!icons || !file) return "";
-    let icon = icons.web, imageFile = false;
+    let icon = icons.web;
     try {
       const u = new URL(href, location.href);
       const local = fileReferencePath(u);
@@ -437,14 +1016,16 @@
       if (local || u.protocol === "file:" || (u.hostname && kind !== "file" && /\.[\w]+$/.test(path))) {
         const folder = /[\\/]$/.test(path);
         icon = file(path, folder);
-        imageFile = !folder && kind === "image";
       }
     } catch (_) { /* Keep the web glyph for unrecognised URLs. */ }
-    return '<i class="st-link-icon' + (imageFile ? ' st-link-image' : '') + '" aria-hidden="true">' + icon + '</i>';
+    return '<i class="st-link-icon" aria-hidden="true">' + icon + '</i>';
   }
   function renderLinkIcons(html, imageShow) {
-    if (!html.includes(LINK_ICON_CELL) && !html.includes("#vs-img:")) return html;
+    if (!html.includes(LINK_ICON_CELL) && !html.includes("#vs-img:") && !html.includes("__vs_pending__") && !html.includes("#vs-pending")) return html;
     return html.replace(/(<a href="([^"]+)"[^>]*>)([\s\S]*?)<\/a>/g, (whole, opening, href, body) => {
+      if (href.includes("__vs_pending__") || href === "#vs-pending") {
+        opening = opening.replace(/^<a /, '<a class="st-link-pending" tabindex="-1" aria-disabled="true" ');
+      }
       const image = /#vs-img:(i\d+):(\d+)$/.exec(href);
       if (image) {
         const number = Number(image[2]);
@@ -452,21 +1033,23 @@
         if (imageShow !== "inline") return attachmentRef(image[1],number,true,body.replace(/<[^>]+>/g,""));
         return body.includes("[") ? replyImageHtml(image[1],number,false,imageShow) : "";
       }
-      const glyph = /<span style="display:inline-block;width:[^"]+">\u3013<\/span>|\u3013/.exec(body);
-      if (!glyph) return whole;
+      // In per-cell box/table lines, ansiToHtml emits the full-width placeholder as two 1ch spans.
+      const glyph = /<span style="display:inline-block;width:[^"]+">\u3013<\/span>(?:<span style="display:inline-block;width:[^"]+"><\/span>)?|\u3013/.exec(body);
+      if (!glyph) return opening + body + "</a>";
       const icon = linkIcon(href.replace(/&amp;/g, "&"));
-      if (!icon) return whole;
-      const label = body.slice(0, glyph.index) + body.slice(glyph.index + glyph[0].length);
+      if (!icon) return opening + body + "</a>";
+      const label = (body.slice(0, glyph.index) + body.slice(glyph.index + glyph[0].length))
+        .replace(/<span style="(?![^"]*width:)[^"]*"><\/span>/g, "");
       return opening + icon + '<u class="st-link-label">' + label + '</u></a>';
     });
   }
-  window.TSU_MD = { lines: mdLines, cjkEm: cjkEm, linkIcon, replyImageMode, replyImageHtml, replyImageCaption, linkContextMenu, fileReferenceHref, openFileReference, clearVisited }; // 别的文件（翻译、GUI）要同样的修正时用
+  window.TSU_MD = { lines: mdLines, cjkEm: cjkEm, fixTableCodePipes: fixTableCodePipes, stabilizeStreamingLinks, linkIcon, replyImageMode, replyImageHtml, replyImageCaption, linkContextMenu, fileReferenceHref, openFileReference, fileLinkNumberer, fileLinkData, scopeFileLinks, turnFileLinks, clearVisited }; // 别的文件（翻译、GUI）要同样的修正时用
   // 这是 App 的第几个窗口（原生开的新窗口带 ?win=2…）：各窗口的布局各记各的；?open=<标签页的 spec（JSON）> 开一个只有这一页的窗口（拖出去的标签页）
   //   App 里连着另一台 Mac 的窗口（remote.js 的 hybrid）：按那台 Mac 记（关了再打开它，还是上次那几个标签页）
   var WIN_Q = new URLSearchParams(location.search), WIN_ID = Math.max(1, parseInt(WIN_Q.get("win") || "1", 10) || 1), RWIN = window.nadosNative && nadosNative.hybrid ? String(nadosNative.mac || "") : "";
   var WSUF = RWIN ? ":mac:" + RWIN : WIN_ID > 1 ? ":" + WIN_ID : "";
-  window.TSU_WIN = { id: WIN_ID, suffix: WSUF, open: WIN_Q.get("open"), fresh: !!WIN_Q.get("fresh") };
-  // open / fresh 只管这个窗口刚开出来的那一次：用过就从地址里拿掉——不然这个窗口以后每次重新载入（更新、刷新）都当成新开的，
+  window.TSU_WIN = { id: WIN_ID, suffix: WSUF, open: WIN_Q.get("open"), fresh: !!WIN_Q.get("fresh"), standby: !!WIN_Q.get("standby") };
+  // open / fresh / standby 只管这个窗口刚开出来的那一次：用过就从地址里拿掉——不然这个窗口以后每次重新载入（更新、刷新）都当成新开的，
   //   记下的标签页全不恢复、只剩一个空白页（历史记录）（用户：重启丢了窗口）。win=N 留着：它说的是这个窗口记的是哪一份
   if (TSU_WIN.open || TSU_WIN.fresh) { try { var wu = new URL(location.href); wu.searchParams.delete("open"); wu.searchParams.delete("fresh"); history.replaceState(history.state, "", wu.pathname + wu.search + wu.hash); } catch (e) { /* 改不了地址就算了 */ } }
   // 原生能开新窗口（App 里 window.new）：标签页右键「移到 / 复制到新窗口」、把标签页拖出窗口
@@ -476,13 +1059,13 @@
   // Claude App 风格：「新建 Agent / 新标签页」都是开一张新会话的草稿（说了第一句话才真的建，见 claudeapp.js）；别的风格返回 false 照旧
   var caNew = function () { if (!document.documentElement.classList.contains("st-os-claude") || !window.TSU_CLAUDEAPP || !TSU_CLAUDEAPP.newSession) return false; TSU_CLAUDEAPP.newSession(); return true; };
   function toNewWindow(tw, p, move, at) {
-    if (!canNewWin() || !p || !p.spec) return;
+    if (!canNewWin() || !p || !p.spec || (move && tabCloseLocked())) return;
     var pty = p.program && p.program.pty;
     nadosNative.call("window.new", Object.assign({ open: JSON.stringify(pty ? { sh: p.spec().sh } : p.spec()) }, at || {})).then(function () { if (move && !pty) { p.moving = true; tw.ws.closePane(p); } }).catch(function () {});
   }
   // 标签页拖出窗口松开：落在另一个窗口上 = 放进那个窗口（它的标签条上按位置插）；落在空处 = 开新窗口（同 Safari / Chrome）
   function dropOutside(tw, p, sx, sy) {
-    if (!p || !p.spec) return;
+    if (!p || !p.spec || tabCloseLocked()) return;
     var pty = p.program && p.program.pty, sp = JSON.stringify(pty ? { sh: p.spec().sh } : p.spec());
     if (NCMDS.indexOf("window.tabDrop") < 0) return toNewWindow(tw, p, true, { x: sx, y: sy });
     nadosNative.call("window.tabDrop", { x: sx, y: sy, spec: sp }).then(function (r) {
@@ -490,6 +1073,45 @@
       toNewWindow(tw, p, true, { x: sx, y: sy });
     }, function () { toNewWindow(tw, p, true, { x: sx, y: sy }); });
   }
+  // 边栏会话直接拖出窗口松开：落在另一个窗口上 = 插进那个窗口；落在空处 = 直接开独立窗口（不用先点开成标签页）
+  function dropItemOutside(item, sx, sy) {
+    if (!item || (item.kind !== "agent" && item.kind !== "cc")) return;
+    var aid = item.kind === "cc" && window.TSU_CLAUDE ? (TSU_CLAUDE.ensure(item.id, item.info), TSU_CLAUDE.id(item.id)) : item.id;
+    if (!aid) return;
+    var sp = JSON.stringify({ agent: aid });
+    var openNew = function () { nadosNative.call("window.new", { open: sp, x: sx, y: sy }).catch(function () {}); };
+    if (NCMDS.indexOf("window.tabDrop") < 0) return openNew();
+    nadosNative.call("window.tabDrop", { x: sx, y: sy, spec: sp }).then(function (r) {
+      if (r && r.ok) return;
+      openNew();
+    }, openNew);
+  }
+  // 预热备用窗口激活：拖出标签页或新建窗口时直接复用已启动好的 WebView（<10ms），免去冷启动 300-500ms
+  var pendingStandbyOpen = null;
+  function applyStandbyOpen(d) {
+    var tw = frontTerm();
+    if (!tw) { pendingStandbyOpen = d; return; }
+    TSU_WIN.standby = false;
+    try { var wu = new URL(location.href); wu.searchParams.delete("standby"); wu.searchParams.delete("open"); wu.searchParams.delete("fresh"); history.replaceState(history.state, "", wu.pathname + wu.search + wu.hash); } catch (e) {}
+    var spec = null;
+    if (d && d.open) { try { spec = JSON.parse(d.open); } catch (e) { spec = null; } }
+    var existing = tw.ws.all().slice();
+    var opened = spec ? tw.ws.newTab(spec) : tw.ws.newTab({ sh: { cwd: "" } });
+    if (opened) tw.ws.activate(opened);
+    existing.forEach(function (oldP) { if (oldP !== opened) tw.ws.closePane(oldP); });
+    if (document.activeElement && document.activeElement.closest && document.activeElement.closest(".bar")) document.activeElement.blur();
+    if (opened && opened.focus) {
+      opened.focus();
+      requestAnimationFrame(function () {
+        if (document.activeElement && document.activeElement.closest && document.activeElement.closest(".bar")) document.activeElement.blur();
+        if (opened && opened.focus) opened.focus();
+      });
+    }
+    layoutRestored = true;
+    persistAll();
+    syncToggles();
+  }
+  if (window.nadosNative && nadosNative.on) nadosNative.on("standby.open", applyStandbyOpen);
   // 别的窗口拖过来的标签页：插到指着的那个标签条、那个位置（指着的不是标签条就放在当前这组的最后）
   if (window.nadosNative && nadosNative.on) nadosNative.on("tab.dropin", function (d) {
     var tw = frontTerm(), spec = null;
@@ -517,6 +1139,43 @@
   //   黄（warning：想着的转圈那一行）：它浅色主题是褐色 rgb(150,108,30)——不像黄。取深色主题同一种黄（255,193,7，色相 45°）只压暗一点，白底上还是黄
   var LIGHT_RGB = { "177;185;249": "87;105;247", "78;186;101": "44;122;57", "255;107;128": "171;43;63", "255;193;7": "232;170;0", "61;187;255": "0;119;204", "113;142;244": "74;99;200", "110;170;255": "87;101;247", "0;200;210": "30;122;110" };
   var forLight = function (s) { return s.replace(/\x1b\[38;2;(\d+;\d+;\d+)m/g, function (m, c) { return LIGHT_RGB[c] ? ESC + "[38;2;" + LIGHT_RGB[c] + "m" : m; }); };
+  const interruptHint = "esc to interrupt";
+  function fitStatusLine(left, values, cols, goalLink, detailed) {
+    let right = values.join(" · ");
+    let gap = cols - W(left) - W(right);
+    if (!detailed && gap < (left ? 1 : 0)) {
+      // 先收起可选的快捷键提示，再按原顺序精简额度等右侧字段。保留计时和 Goal。
+      left = left.replace(" · " + interruptHint + ")", ")");
+      left = clipLine(left, Math.max(1, cols - (goalLink ? W(goalLink) + 1 : 0)));
+      const room = cols - W(left);
+      const first = goalLink ? 1 : 0;
+      const fields = values.slice();
+      while (fields.length > first && W(right) > room - (left ? 1 : 0)) {
+        // Keep a complete quota when a changing clock or command costs a field.
+        const keepQuota = fields.length > first + 1 && fields[first].includes("#agent-quota") &&
+          W(fields.slice(0, first + 1).join(" · ")) <= room - (left ? 1 : 0);
+        fields.splice(keepQuota ? first + 1 : first, 1);
+        right = fields.join(" · ");
+      }
+      gap = room - W(right);
+    }
+    return {left, right, gap: Math.max(0, gap)};
+  }
+
+  // Reserve the action before fitting the terminal fields. Never split a quota,
+  // model or hyperlink to make space for another session's title.
+  function waitingAction(list, cols, left, values) {
+    const first = list[0];
+    let label = list.length > 1 ? list.length + " " + uiT("待处理") :
+      uiT(first.kind === "question" ? "待回答" : first.kind === "approval" ? "待批准" : "待处理");
+    if (W(label) + 4 > cols / 2 && enLang()) label = list.length + " pending";
+    if (W(label) + 4 > cols - 5) label = String(list.length);
+    const space = cols - W(left) - W(values.join(" · ")) - W(label) - 4;
+    const name = String(first.name || "").replace(/\s+/g," ").trim();
+    if (list.length === 1 && name && W(name) + 3 <= space) label += " · " + name;
+    return {label, width: W(label) + 4};
+  }
+
   const glyphWidths = new Map();
   function W(s) {
     if (s.length !== 1) return TTU.visibleWidth(s);
@@ -535,7 +1194,15 @@
     if (!s || W(s) <= cols) return s;
     var out = "", w = 0, i = 0, full = false, m;
     while (i < s.length) {
-      if (s[i] === "\x1b" && (m = /^\x1b\[[0-9;?]*[A-Za-z]|^\x1b\][^\x07]*\x07/.exec(s.slice(i, i + 256)))) { out += m[0]; i += m[0].length; continue; }
+      if (s[i] === "\x1b") {
+        if (s[i + 1] === "]") {
+          var bel = s.indexOf("\x07", i + 2), st = s.indexOf("\x1b\\", i + 2);
+          var end = bel >= 0 && (st < 0 || bel < st) ? bel + 1 : st >= 0 ? st + 2 : -1;
+          if (end > i) { out += s.slice(i, end); i = end; continue; }
+        } else if ((m = /^\x1b\[[0-9;?]*[A-Za-z]/.exec(s.slice(i, i + 64)))) {
+          out += m[0]; i += m[0].length; continue;
+        }
+      }
       var cp = s.codePointAt(i), c = String.fromCodePoint(cp);
       i += c.length;
       if (cp >= 0xE000 && cp <= 0xE017) { out += c; continue; }
@@ -571,8 +1238,12 @@
   }
   // 输入用的折行：只按宽度切、一个字都不丢，记下每行在原文里的起点（光标按它定位）
   function wrapKeep(s, w, first) {
-    var lines = [], offset = 0;
-    s.split("\n").forEach(function (para, pi) {
+    var lines = [], offset = 0, pi = 0;
+    var re = /\r\n|\r|\n|\u2028|\u2029/g, m;
+    while (true) {
+      m = re.exec(s);
+      var end = m ? m.index : s.length;
+      var para = s.slice(offset, end);
       var cur = "", cw = pi ? 0 : first || 0, start = offset;
       Array.from(para).forEach(function (ch) {
         var x = W(ch);
@@ -581,8 +1252,10 @@
         cw += x;
       });
       lines.push({ text: cur, start: start });
-      offset += para.length + 1;
-    });
+      if (!m) break;
+      offset = end + m[0].length;
+      pi++;
+    }
     return lines;
   }
   function trim(lines) {
@@ -657,14 +1330,15 @@
     while (end && raw[end - 1] === "\r") end--;
     return raw.slice(raw.lastIndexOf("\r", end - 1) + 1, end);
   }
-  function termLines(text, width) {
+  function termLines(text, width, maxRows = Infinity) {
     var out = [];
     String(text).split("\n").forEach(function (raw) {
+      if (out.length >= maxRows) return;
       raw = currentTerminalLine(raw);
       raw = ansiTrue(raw.replace(/\x1b\[[\d;?]*[A-HJKSTfhlnsu]/g, "").replace(/\x1b[()][A-Z0-9]/g, ""));
       // u 标志：一个 emoji（代理对）算一个字；落单的半个代理也只算一个，不会让循环回头
       var cur = "", w = 0, sgr = "", re = /\x1b\[[\d;]*m|\x1b\]8;;[^\x07]*\x07|[\s\S]/gu, mt;
-      var col = 0;
+      var col = 0, lastVisible = 0;
       while ((mt = re.exec(raw))) {
         var t = mt[0];
         if (t.charCodeAt(0) === 27) { cur += t; if (t[1] === "[") sgr = /^\x1b\[0?m$/.test(t) ? "" : sgr + t; continue; }
@@ -672,7 +1346,14 @@
         var cp = t.charCodeAt(0);
         if (cp < 32 && t.charCodeAt(0) !== 32) continue;
         var cw = W(t);
-        if (w + cw > width && w) { out.push(cur + RESET); cur = sgr; w = 0; col = 0; }
+        if (w + cw > width && w) {
+          if (out.length + 1 >= maxRows) {
+            out.push(cur.slice(0, lastVisible) + "…" + RESET);
+            return;
+          }
+          out.push(cur + RESET); cur = sgr; w = 0; col = 0;
+        }
+        if (cw) lastVisible = cur.length;
         cur += t;
         w += cw;
         col += cw;
@@ -718,28 +1399,250 @@
   window.TSU_IME = function (e) { return !!(e && (e.isComposing || e.keyCode === 229 || performance.now() - IME_END < 80)); };
   ["wheel", "pointerdown", "touchstart", "touchmove"].forEach(function (t) { document.addEventListener(t, userNow, { capture: true, passive: true }); });
   document.addEventListener("pointermove", function (e) { if (e.buttons) userNow(); }, { capture: true, passive: true });
-  // 全屏只看对话（手机上标签栏 ··· 旁边那个按钮）：活动栏、标题栏、标签栏、侧栏、面板都收起来，只剩当前这一格；右上角浮着一个「缩小」
-  var focusBtn = null;
-  function focusMode(on) {
-    root.classList.toggle("st-focus", !!on);
-    try { webkit.messageHandlers.vsApp.postMessage({ type: "fullscreen", on: !!on }); } catch (e) { /* 不在 App 里 */ } // iPhone：网页铺到整屏（上下那两条也是对话的）
-    if (on && !focusBtn) {
-      focusBtn = document.createElement("button");
-      focusBtn.type = "button"; focusBtn.className = "st-focus-exit"; focusBtn.title = "退出全屏";
-      focusBtn.innerHTML = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2.5V6H2.5M13.5 6H10V2.5M10 13.5V10h3.5M2.5 10H6v3.5"/></svg>';
-      // 能拖到别处（不挡字），记住放在哪儿；按下没怎么动就松开才是点（退出）
-      var fpos = (function () { try { return JSON.parse(localStorage.getItem("st-focus-btn") || "null"); } catch (e) { return null; } })();
-      var place = function (x, y) { x = Math.max(4, Math.min(innerWidth - 36, x)); y = Math.max(4, Math.min(innerHeight - 36, y)); focusBtn.style.left = x + "px"; focusBtn.style.top = y + "px"; focusBtn.style.right = "auto"; return [x, y]; };
-      if (fpos) place(fpos[0], fpos[1]);
-      var drag = null;
-      focusBtn.addEventListener("pointerdown", function (e) { var r = focusBtn.getBoundingClientRect(); drag = { id: e.pointerId, dx: e.clientX - r.left, dy: e.clientY - r.top, x0: e.clientX, y0: e.clientY, moved: false }; try { focusBtn.setPointerCapture(e.pointerId); } catch (x) { /* 测试里不是真的指针 */ } e.preventDefault(); });
-      focusBtn.addEventListener("pointermove", function (e) { if (!drag || e.pointerId !== drag.id) return; if (Math.abs(e.clientX - drag.x0) + Math.abs(e.clientY - drag.y0) > 6) drag.moved = true; if (drag.moved) place(e.clientX - drag.dx, e.clientY - drag.dy); });
-      focusBtn.addEventListener("pointerup", function (e) { if (!drag) return; var mv = drag.moved; drag = null; if (mv) { var r = focusBtn.getBoundingClientRect(); localStorage.setItem("st-focus-btn", JSON.stringify([Math.round(r.left), Math.round(r.top)])); return; } focusMode(false); });
-      focusBtn.addEventListener("pointercancel", function () { drag = null; });
-      document.body.appendChild(focusBtn);
+  let focusWindowSize = null, changingFocus = false;
+  // Keep the focused group intact, including while its native frame is changing.
+  function tabCloseLocked() { return changingFocus || root.classList.contains("st-focus"); }
+  function focusTitle(on) {
+    return on
+      ? (enLang() ? "Exit tab group focus (hold to preview full window placement)" : "退出标签组聚焦（长按可预览并拖拽全窗位置）")
+      : (enLang() ? "Focus current tab group (hold to preview placement)" : "聚焦当前标签组（长按可预览并拖拽落位）");
+  }
+  async function focusMode(on, group, opts) {
+    if (changingFocus) return;
+    const rect = group.el.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const original = {w:innerWidth, h:innerHeight};
+    const hasOrigin = opts && Number.isFinite(opts.screenX) && Number.isFinite(opts.screenY);
+    if (on) {
+      focusWindowSize = {...original, groups:new Map(group.active.win.ws.groups().filter(g => g.el?.isConnected).map(g => {
+        const r = g.el.getBoundingClientRect();
+        return [g, { x: r.x, y: r.y, left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height, origW: r.width, origH: r.height }];
+      }))};
+      for (const [key, value] of Object.entries({x:rect.left, y:rect.top, w:rect.width, h:rect.height})) {
+        root.style.setProperty("--tab-focus-" + key, value + "px");
+      }
     }
-    if (focusBtn) focusBtn.hidden = !on;
-    allPanes().forEach(function (p) { if (p.measure && p.el.offsetParent) { p.measure(); if (p.renderNow) p.renderNow(); } });
+    const target = on ? {w:rect.width, h:rect.height} : focusWindowSize || original;
+    const restoreGroup = !on && focusWindowSize?.groups.get(group);
+    let applied;
+    function apply(cropped) {
+      if (applied === cropped) return;
+      applied = cropped;
+      if (on && cropped) root.dataset.focusWindowWidth = String(focusWindowSize.w);
+      else delete root.dataset.focusWindowWidth;
+      if (!on && focusPinned) setFocusPin(false);
+      root.classList.toggle("st-focus", on);
+      root.classList.toggle("st-focus-cropped", on && cropped);
+      group.active.win.ws.placeEditorActions();
+      document.dispatchEvent(new Event("studio-focus-group"));
+      for (const button of document.querySelectorAll(".gtabs [data-t=focus]")) {
+        button.setAttribute("aria-pressed", String(on));
+        button.title = focusTitle(on);
+      }
+    }
+    // AppKit and WebKit receive the new window size separately. Switch layouts
+    // at the viewport resize, while the first frame at the new size is prepared.
+    changingFocus = true;
+    let done;
+    const resized = new Promise(resolve => { done = resolve; });
+    const atTarget = () => Math.abs(innerWidth - target.w) <= 1 && Math.abs(innerHeight - target.h) <= 1;
+    function viewportChanged() {
+      if (atTarget()) {
+        apply(true);
+        done();
+      }
+    }
+    const wasCropped = root.classList.contains("st-focus-cropped");
+    window.addEventListener("resize", viewportChanged, true);
+    let timeout;
+    try {
+      if (window.nadosNative?.local) {
+        const result = await nadosNative.call("window.focusTab", {
+          on, holdFrame:true, x:rect.x, y:rect.y, w:rect.width, h:rect.height, viewport:original.w,
+          ...(restoreGroup && !hasOrigin ? {restoreX:restoreGroup.x, restoreY:restoreGroup.y} : {}),
+          ...(hasOrigin ? {screenX:opts.screenX, screenY:opts.screenY} : {})
+        });
+        if (on ? result.cropped : wasCropped) {
+          viewportChanged();
+          await Promise.race([resized, new Promise(resolve => { timeout = setTimeout(resolve, 600); })]);
+          apply(true);
+        } else apply(false);
+        if (result.heldFrame || (!on && wasCropped)) {
+          const expanded = group.el.getBoundingClientRect();
+          const placement = !on && !hasOrigin && expanded.width && expanded.height
+            ? {x: expanded.x, y: expanded.y, viewport: innerWidth} : {};
+          await nadosNative.call("window.focusTabPresented", placement);
+        }
+      } else apply(false);
+      try { webkit.messageHandlers.vsApp.postMessage({type:"fullscreen", on}); } catch (_) {}
+    } catch (_) { apply(false); }
+    finally {
+      window.removeEventListener("resize", viewportChanged, true);
+      clearTimeout(timeout);
+      changingFocus = false;
+      if (!on) focusWindowSize = null;
+    }
+  }
+  async function switchFocusedGroup(ws, pane) {
+    const activateNow = () => {
+      ws.activate(pane);
+      document.dispatchEvent(new Event("studio-focus-group"));
+    };
+    const targetGroup = ws.groups().find(gg => gg.panes?.includes(pane) || gg.active === pane);
+    if (!targetGroup || !root.classList.contains("st-focus-cropped") || !window.nadosNative?.local || !focusWindowSize?.groups || changingFocus) {
+      return activateNow();
+    }
+    const prevGroup = ws.groups().find(gg => gg.active === ws.active || gg.panes?.includes(ws.active));
+    if (prevGroup && prevGroup !== targetGroup) {
+      const prevRect = focusWindowSize.groups.get(prevGroup);
+      if (prevRect) {
+        focusWindowSize.groups.set(prevGroup, {
+          ...prevRect,
+          width: innerWidth, height: innerHeight,
+          right: prevRect.x + innerWidth, bottom: prevRect.y + innerHeight
+        });
+      }
+    }
+    const bgRect = focusWindowSize.groups.get(targetGroup);
+    if (!bgRect || !bgRect.width || !bgRect.height || (Math.abs(innerWidth - bgRect.width) <= 1 && Math.abs(innerHeight - bgRect.height) <= 1)) {
+      return activateNow();
+    }
+    changingFocus = true;
+    let done, timeout;
+    const resized = new Promise(resolve => { done = resolve; });
+    const atTarget = () => Math.abs(innerWidth - bgRect.width) <= 2 && Math.abs(innerHeight - bgRect.height) <= 2;
+    const onResize = () => { if (atTarget() && done) done(); };
+    window.addEventListener("resize", onResize, true);
+    try {
+      const result = await nadosNative.call("window.focusTab", {
+        on: true, switchGroup: true, holdFrame: true,
+        x: 0, y: 0, w: bgRect.width, h: bgRect.height, viewport: innerWidth
+      });
+      if (result?.switched) {
+        onResize();
+        await Promise.race([resized, new Promise(resolve => { timeout = setTimeout(resolve, 500); })]);
+      }
+      activateNow();
+      if (result?.heldFrame) {
+        await nadosNative.call("window.focusTabPresented", {});
+      }
+    } catch (_) {
+      activateNow();
+    } finally {
+      window.removeEventListener("resize", onResize, true);
+      clearTimeout(timeout);
+      changingFocus = false;
+    }
+  }
+  function bindFocusHoldPreview(button, ws, group) {
+    if (!button || !window.nadosNative?.local) return;
+    button.addEventListener("pointerdown", function (ev) {
+      if (ev.button !== 0 || changingFocus) return;
+      const pointerId = ev.pointerId;
+      const entering = !root.classList.contains("st-focus");
+      if (!entering && !root.classList.contains("st-focus-cropped")) return;
+      let timer = 0, active = false, canceled = false, raf = 0, lastPt = null;
+      const ac = new AbortController();
+      const cleanup = () => {
+        clearTimeout(timer);
+        if (raf) cancelAnimationFrame(raf);
+        ac.abort();
+        try { button.releasePointerCapture(pointerId); } catch (_) {}
+      };
+      const cancelPreview = () => {
+        if (canceled) return;
+        canceled = true;
+        cleanup();
+        if (active) {
+          active = false;
+          button.dataset.focusSuppressClick = "1";
+          nadosNative.call("window.focusPreview", { action: "cancel" }).catch(() => {});
+        }
+      };
+      timer = setTimeout(async () => {
+        if (canceled || changingFocus) return;
+        const gr = group.el?.getBoundingClientRect();
+        const br = button.getBoundingClientRect();
+        if (!gr || !gr.width || !gr.height || !br.width) return;
+        const bx = br.left + br.width / 2, by = br.top + br.height / 2;
+        let payload;
+        if (entering) {
+          payload = {
+            action: "start", entering: true,
+            w: gr.width, h: gr.height,
+            btnOffsetX: bx - gr.left, btnOffsetY: by - gr.top,
+            viewport: innerWidth
+          };
+        } else {
+          const savedG = focusWindowSize?.groups?.get(group);
+          if (!savedG) return;
+          const origW = savedG.origW || savedG.width || gr.width;
+          const origH = savedG.origH || savedG.height || gr.height;
+          const rightDist = gr.right - bx;
+          const topDist = by - gr.top;
+          payload = {
+            action: "start", entering: false,
+            btnOffsetX: savedG.x + Math.max(12, origW - rightDist),
+            btnOffsetY: savedG.y + topDist,
+            innerX: savedG.x, innerY: savedG.y, innerW: origW, innerH: origH,
+            viewport: innerWidth
+          };
+        }
+        try { button.setPointerCapture(pointerId); } catch (_) {}
+        try {
+          const res = await nadosNative.call("window.focusPreview", payload);
+          if (canceled) { nadosNative.call("window.focusPreview", { action: "cancel" }).catch(() => {}); return; }
+          if (res && res.active) {
+            active = true;
+            lastPt = Number.isFinite(res.x) && Number.isFinite(res.y) ? { screenX: res.x, screenY: res.y } : null;
+            button.dataset.focusSuppressClick = "1";
+          }
+        } catch (_) {}
+      }, 240);
+      window.addEventListener("pointermove", function () {
+        if (!active || raf) return;
+        raf = requestAnimationFrame(function () {
+          raf = 0;
+          if (!active || canceled) return;
+          nadosNative.call("window.focusPreview", { action: "move" }).then(res => {
+            if (res && Number.isFinite(res.x) && Number.isFinite(res.y)) lastPt = { screenX: res.x, screenY: res.y };
+          }).catch(() => {});
+        });
+      }, { capture: true, signal: ac.signal });
+      window.addEventListener("pointerup", async function () {
+        if (canceled) return;
+        cleanup();
+        if (!active) return;
+        active = false;
+        button.dataset.focusSuppressClick = "1";
+        setTimeout(() => { delete button.dataset.focusSuppressClick; }, 400);
+        let drop = lastPt;
+        try {
+          const endRes = await nadosNative.call("window.focusPreview", { action: "end" });
+          if (endRes && Number.isFinite(endRes.x) && Number.isFinite(endRes.y)) drop = { screenX: endRes.x, screenY: endRes.y };
+        } catch (_) {}
+        ws.activate(group.active);
+        focusMode(entering, group, drop || undefined);
+      }, { capture: true, signal: ac.signal });
+      window.addEventListener("pointercancel", cancelPreview, { capture: true, signal: ac.signal });
+      window.addEventListener("blur", cancelPreview, { signal: ac.signal });
+      document.addEventListener("keydown", function (ke) {
+        if (ke.key === "Escape" || ke.code === "Escape") { ke.preventDefault(); ke.stopPropagation(); cancelPreview(); }
+      }, { capture: true, signal: ac.signal });
+      document.addEventListener("contextmenu", function (ce) {
+        if (active) { ce.preventDefault(); cancelPreview(); }
+      }, { capture: true, signal: ac.signal });
+    });
+  }
+  var focusPinned = false;
+  var focusPinTitle = function (on) { return enLang() ? (on ? "Unpin window from top" : "Keep window on top") : (on ? "取消窗口置顶" : "窗口置顶"); };
+  function setFocusPin(on) {
+    focusPinned = !!on;
+    for (const button of document.querySelectorAll('.gtabs [data-t="focus-pin"]')) {
+      button.setAttribute("aria-pressed", String(focusPinned));
+      button.title = focusPinTitle(focusPinned);
+    }
+    if (window.nadosNative?.local) nadosNative.call("window.alwaysOnTop", { on: focusPinned }).catch(() => {});
   }
   function bindRowScroll(screen, rowHeight, scrollRows, nativeTarget) {
     // 阻尼（同 Claude Code 在终端里滚）：一整行一整行地走，不无级滚——滚轮、触控板攒够一行走一行（触控板松手后的惯性照样一行一行走完）；
@@ -810,6 +1713,170 @@
   }
   window.TSU_ROW_SCROLL = bindRowScroll;
 
+  // WebKit can't autoscroll the overflow-hidden TUI. Keep native selection inside
+  // the pane, but drive the moving end ourselves at the edges and on Shift-click.
+  function bindTranscriptSelection(P, {copySelection, keptBlocks, releaseKeptBlocks}) {
+    const {el, term, out, screen, ta} = P;
+    let anchor = null, saved = null, stop = null;
+    function valid(point) {
+      return point && out.contains(point.node) && point.offset <= (point.node.nodeType === 3 ? point.node.length : point.node.childNodes.length);
+    }
+    function caret(x, y) {
+      const pos = document.caretPositionFromPoint?.(x, y);
+      if (pos) return {node: pos.offsetNode, offset: pos.offset};
+      const range = document.caretRangeFromPoint?.(x, y);
+      return range && {node: range.startContainer, offset: range.startOffset};
+    }
+    // A history refresh may rebuild the entire transcript between the two
+    // clicks. Keep just the text position within that turn, never its old DOM.
+    function reset(rebuilding = false) {
+      stop?.();
+      if (!rebuilding) saved = null;
+      else if (valid(anchor) && anchor.node.nodeType === 3) {
+        const block = anchor.node.parentElement.closest(".blk");
+        if (block?._t?.at != null) {
+          const path = [];
+          for (let n = anchor.node; n !== block; n = n.parentNode)
+            path.unshift(Array.prototype.indexOf.call(n.parentNode.childNodes, n));
+          saved = {at: block._t.at, path, offset: anchor.offset, text: anchor.node.data};
+        }
+      }
+      anchor = null;
+    }
+    function restoredAnchor() {
+      for (let block = out.firstElementChild; block; block = block.nextElementSibling) {
+        if (block._t?.at !== saved.at) continue;
+        const node = saved.path.reduce((n, i) => n?.childNodes[i], block);
+        if (node?.data === saved.text) return {node, offset: saved.offset};
+      }
+      return null;
+    }
+    P.closeSignal.addEventListener("abort", () => reset());
+    term.addEventListener("mousedown", function (e) {
+      if (e.button !== 0 || e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented || e.sourceCapabilities?.firesTouchEvents) return;
+      stop?.();
+      const events = new AbortController(), opts = {capture: true, signal: events.signal};
+      let timer = 0, direction = 0;
+      let managed = false, dragging = false, held = false, x = e.clientX, y = e.clientY;
+      el.classList.add("tsel");
+      function finish() {
+        clearTimeout(timer);
+        events.abort();
+        el.classList.remove("tsel");
+        stop = null;
+        releaseKeptBlocks();
+      }
+      stop = finish;
+      window.addEventListener("blur", finish, {signal: events.signal});
+      window.addEventListener("pointerdown", finish, opts);
+      window.addEventListener("dragstart", finish, opts);
+      window.addEventListener("pointercancel", finish, opts);
+      if (!el.classList.contains("chat-layer") || P.preview || e.target.closest("button,input,select,textarea,[contenteditable],.fig")) {
+        window.addEventListener("mouseup", finish, opts);
+        return;
+      }
+      window.addEventListener("mouseup", up, opts);
+      const selection = document.getSelection(), hit = caret(x, y);
+      // A plain click returns focus to the composer. Remember the text position
+      // separately, preserving direction when crossing the original click.
+      if (e.shiftKey && !selection.isCollapsed && out.contains(selection.anchorNode)) {
+        anchor = {node: selection.anchorNode, offset: selection.anchorOffset};
+      } else if (e.shiftKey && saved) anchor = restoredAnchor();
+      saved = null;
+      if (e.shiftKey && valid(anchor) && valid(hit)) {
+        e.preventDefault();
+        if (document.activeElement === ta) ta.blur();
+        managed = true;
+        // The other endpoint may have been scrolled several screens away.
+        // Reveal the span before WebKit normalizes the selection to visible text.
+        const span = document.createRange();
+        span.setStart(anchor.node, anchor.offset);
+        if (span.comparePoint(hit.node, hit.offset) < 0) span.setStart(hit.node, hit.offset);
+        else span.setEnd(hit.node, hit.offset);
+        for (const block of out.querySelectorAll(".cvfar")) {
+          if (!span.intersectsNode(block)) continue;
+          block.classList.remove("cvfar");
+          keptBlocks.add(block);
+        }
+        extend(hit);
+      } else anchor = valid(hit) ? hit : null;
+      window.addEventListener("mousemove", move, opts);
+      screen.addEventListener("scroll", function () {
+        if (!dragging) return;
+        // Wheel and trackpad scrolling can move the text under a held pointer.
+        managed = true;
+        update();
+      }, opts);
+
+      function extend(point) {
+        if (!valid(anchor) || !valid(point)) return;
+        if (selection.anchorNode === anchor.node && selection.anchorOffset === anchor.offset &&
+            selection.focusNode === point.node && selection.focusOffset === point.offset) return;
+        selection.setBaseAndExtent(anchor.node, anchor.offset, point.node, point.offset);
+      }
+      function move(ev) {
+        // WebKit can report buttons=0 before the first real drag movement.
+        if (ev.buttons & 1) held = true;
+        else if (held) return finish();
+        x = ev.clientX; y = ev.clientY;
+        if (!dragging && Math.hypot(x - e.clientX, y - e.clientY) < 3) return;
+        if (!dragging && !managed && (e.detail > 1 || !valid(anchor)) && out.contains(selection.anchorNode))
+          anchor = {node: selection.anchorNode, offset: selection.anchorOffset};
+        dragging = true;
+        update();
+        if (managed) ev.preventDefault();
+      }
+      function update() {
+        if (P.off || !screen.clientHeight || !valid(anchor)) return finish();
+        const rect = screen.getBoundingClientRect(), row = P.rowH * rect.height / screen.clientHeight;
+        const band = Math.min(row * 1.25, rect.height / 4);
+        const dy = y - Math.max(rect.top + band, Math.min(y, rect.bottom - band));
+        const dir = Math.sign(dy);
+        if (dir !== direction) {
+          clearTimeout(timer);
+          timer = 0;
+          direction = dir;
+          if (dir < 0 && !screen.scrollTop) P.program?.pullEarlier?.();
+        }
+        if (dir || x < rect.left || x >= rect.right) managed = true;
+        if (!managed) return;
+        const maxTop = screen.scrollHeight - screen.clientHeight;
+        const canScroll = dir < 0 ? screen.scrollTop > 0 : screen.scrollTop < maxTop;
+        if (dir && !timer && canScroll) {
+          const before = screen.scrollTop;
+          P.scrollByRows(dir);
+          // A stationary pointer keeps selecting. At the end, a new history
+          // page's scroll event starts us again without polling an empty edge.
+          if (screen.scrollTop !== before) {
+            timer = setTimeout(() => { timer = 0; update(); }, Math.max(16, 110 / (1 + Math.abs(dy) / row)));
+          }
+        }
+        if (y < rect.top && !screen.scrollTop) return extend({node: out, offset: 0});
+        if (y >= rect.bottom && screen.scrollTop >= maxTop) return extend({node: out, offset: out.childNodes.length});
+        const cx = Math.max(rect.left + 1, Math.min(x, rect.right - 1));
+        // The gap masks cover one row at each edge. Hit the visible text.
+        const cy = Math.max(rect.top + (screen.scrollTop ? row : 0) + 1, Math.min(y, rect.bottom - row - 1));
+        extend(caret(cx, cy));
+      }
+      function up(ev) {
+        if (ev.button !== 0) return;
+        if (dragging || Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) >= 3) {
+          x = ev.clientX; y = ev.clientY; update();
+        }
+        finish();
+        if (!managed) return;
+        // A selection ending on a link or a disclosure must not activate it.
+        function suppress(click) {
+          if (term.contains(click.target)) { click.preventDefault(); click.stopImmediatePropagation(); }
+        }
+        window.addEventListener("click", suppress, true);
+        setTimeout(() => window.removeEventListener("click", suppress, true), 0);
+        if (!el.contains(ev.target)) copySelection(ev);
+      }
+    }, true);
+    return reset;
+  }
+
   // Higher priorities win when layout, history, and navigation target the same viewport.
   const scrollPriority = Object.freeze({align:10, follow:20, anchor:40, restore:60, fits:80, user:100});
   function Pane(tw, spec, restoring) {
@@ -826,7 +1893,8 @@
     el.innerHTML = PANE_HTML;
     var q = function (c) { return el.querySelector("." + c); };
     var P = {
-      el: el, win: tw, savedKinds: Array.isArray(spec.savedKinds) ? spec.savedKinds : [], messageKinds: restoreMessageKinds(spec.messageKinds), textFilter: spec.textFilter || "", densityAgent: ("textFilter" in spec || restoring) ? spec.agent : null, id: ++paneSeq, side: !!spec.side, // side：右侧栏里的那个对话（跟着编辑区当前的 agent，见 studio.js）
+      closeSignal: paneEvents.signal,
+      el: el, win: tw, savedKinds: Array.isArray(spec.savedKinds) ? spec.savedKinds : [], messageKinds: restoreMessageKinds(spec.messageKinds), textFilter: spec.textFilter || "", densityAgent: ("textFilter" in spec || restoring) ? spec.agent : null, id: ++paneSeq, side: !!spec.side, mirror: !!spec.mirror, preview: !!spec.preview, // side：右侧栏里的那个对话（跟着编辑区当前的 agent，见 studio.js）
       screen: q("screen"), term: q("term"), out: q("out"), reviewSlot: q("review-slot"), foot: q("foot"), input: q("input"), ta: q("ta"), jump: q("jump"), page: q("page"),
       chPx: 8, rowH: 17, cols: 80, padL: 0, theme: "dark", DIM: "", light: false, program: null, dirty: true,
     };
@@ -855,17 +1923,54 @@
         probe.style.cssText = "position:absolute;left:0;top:0;visibility:hidden;pointer-events:none;white-space:pre";
         probe.setAttribute("aria-hidden", "true");
         probe.textContent = "0".repeat(1000);
+        var boldProbe = document.createElement("span");
+        boldProbe.style.cssText = "position:absolute;left:0;top:0;visibility:hidden;pointer-events:none;white-space:pre;font-weight:bold";
+        boldProbe.setAttribute("aria-hidden", "true");
+        boldProbe.textContent = "0".repeat(1000);
+        var hanProbe = document.createElement("span");
+        hanProbe.style.cssText = "position:absolute;left:0;top:0;visibility:hidden;pointer-events:none;white-space:pre";
+        hanProbe.setAttribute("aria-hidden", "true");
+        hanProbe.textContent = "中".repeat(1000);
+        var boldHanProbe = document.createElement("span");
+        boldHanProbe.style.cssText = "position:absolute;left:0;top:0;visibility:hidden;pointer-events:none;white-space:pre;font-weight:bold";
+        boldHanProbe.setAttribute("aria-hidden", "true");
+        boldHanProbe.textContent = "中".repeat(1000);
         var clip = document.createElement("span");
         clip.style.cssText = "position:absolute;width:0;height:0;overflow:hidden;visibility:hidden";
         clip.appendChild(probe);
+        clip.appendChild(boldProbe);
+        clip.appendChild(hanProbe);
+        clip.appendChild(boldHanProbe);
         term.appendChild(clip);
         P.cellProbe = probe;
+        P.boldProbe = boldProbe;
+        P.hanProbe = hanProbe;
+        P.boldHanProbe = boldHanProbe;
       }
       // Blink lays out inline boxes in 1/64 CSS pixels. Use one representable
       // advance for both single cells and compacted multi-cell runs.
       P.chPx = Math.round(P.cellProbe.offsetWidth * 64 / 1000) / 64 || 8;
+      // WebKit synthetic bold (e.g. Monaco) widens bold ASCII and CJK glyphs,
+      // causing bold runs (.han-run and text) to drift past fixed cell widths. Compensate exact deltas.
+      var boldChPx = P.boldProbe ? (Math.round(P.boldProbe.offsetWidth * 64 / 1000) / 64 || P.chPx) : P.chPx;
+      var boldDelta = Math.max(0, boldChPx - P.chPx);
+      var boldLs = boldDelta > 0.005 ? (-boldDelta).toFixed(4) + "px" : "0px";
+      var hanW = P.hanProbe ? P.hanProbe.offsetWidth : 0;
+      var boldHanW = P.boldHanProbe ? P.boldHanProbe.offsetWidth : 0;
+      var hanPx = hanW > 0 ? Math.round(hanW * 64 / 1000) / 64 : 0;
+      var boldHanPx = boldHanW > 0 ? Math.round(boldHanW * 64 / 1000) / 64 : hanPx;
+      var hanLs = hanPx > 0 ? (2 * P.chPx - hanPx).toFixed(4) + "px" : "";
+      var boldHanLs = boldHanPx > 0 ? (2 * P.chPx - boldHanPx).toFixed(4) + "px" : hanLs;
       // 格宽变了才写（这个变量往下传：写一次整段对话都要重新算样式——对话区一变高矮就会量一次，打字多一行、拖底部都会）
-      if (P.cellPx !== P.chPx) { P.cellPx = P.chPx; [term, foot, jump].forEach(function (x) { x.style.setProperty("--ttu-cell", P.chPx + "px"); }); }
+      if (P.cellPx !== P.chPx || P.boldLs !== boldLs || P.hanLs !== hanLs || P.boldHanLs !== boldHanLs) {
+        P.cellPx = P.chPx; P.boldLs = boldLs; P.hanLs = hanLs; P.boldHanLs = boldHanLs;
+        [term, foot, jump].forEach(function (x) {
+          x.style.setProperty("--ttu-cell", P.chPx + "px");
+          x.style.setProperty("--ttu-bold-ls", boldLs);
+          if (hanLs) x.style.setProperty("--ttu-han-ls", hanLs); else x.style.removeProperty("--ttu-han-ls");
+          if (boldHanLs) x.style.setProperty("--ttu-bold-han-ls", boldHanLs); else x.style.removeProperty("--ttu-bold-han-ls");
+        });
+      }
       var style = getComputedStyle(term);
       P.padL = parseFloat(style.paddingLeft);
       P.rowH = parseFloat(style.lineHeight) || 17;
@@ -874,12 +1979,12 @@
         topgap.style.height = botgap.style.height = P.rowH + "px";
         topgap.style.marginBottom = botgap.style.marginTop = -P.rowH + "px";
       }
-      P.cols = Math.max(24, Math.floor((term.clientWidth - P.padL - parseFloat(style.paddingRight)) / P.chPx));
+      P.cols = Math.max(24, Math.floor((term.clientWidth - P.padL - parseFloat(style.paddingRight) - 2) / P.chPx));
       return P.cols;
     };
     // 记号（私用区字符，转完 HTML 再换）：改动的一行是一整块（inline-block、一行高，上下行连成一片，不留缝），行号、改了的词各自一个 span
     // \uE000 … \uE001：能点的那几个字（.hot）
-    var MARKS = { "\uE009": '<span class="vs-needs">', "\uE000": '<span class="hot">', "\uE001": "</span>", "\uE002": '<span class="hot hmore">', "\uE003": '<span class="hot hitem">', "\uE004": '<span class="gn">', "\uE005": "</span>", "\uE006": '<span class="hot hnum">', "\uE010": '<span class="drow dadd">', "\uE011": '<span class="drow ddel">', "\uE012": "</span>", "\uE013": '<span class="dnum">', "\uE014": "</span>", "\uE015": '<span class="dhi">', "\uE016": "</span>", "\uE007": '<span class="vs-bgnow" title="把这条命令放到后台接着跑">', "\uE008": "</span>" };
+    var MARKS = { "\uE000": '<span class="hot">', "\uE001": "</span>", "\uE002": '<span class="hot hmore">', "\uE003": '<span class="hot hitem">', "\uE004": '<span class="gn">', "\uE005": "</span>", "\uE006": '<span class="hot hnum">', "\uE010": '<span class="drow dadd">', "\uE011": '<span class="drow ddel">', "\uE012": "</span>", "\uE013": '<span class="dnum">', "\uE014": "</span>", "\uE015": '<span class="dhi">', "\uE016": "</span>", "\uE007": '<span class="vs-bgnow" title="把这条命令放到后台接着跑">', "\uE008": "</span>" };
     P.toHtml = function (lines, width) {
       // 一行比这块宽（转圈那行、工具的一句总结）：截到这块的宽度，末尾「…」（同 Claude Code 在终端里）——正文本来就按宽度折过行，这里只兜底。
       // 对话区按 P.cols；输入框那块比对话区宽（右边没有缩略图），用它自己的宽度（width），不能按对话区的截
@@ -887,7 +1992,7 @@
       if (cw) lines = [].concat.apply([], lines.map(function (l) { return String(l).split("\n"); })).map(function (l) { return clipLine(l, cw); });
       var j = lines.join("\n"), h = TTU.ansiToHtml(P.light ? forLight(j) : j, P.theme, { widthOf: W, links: true });
       if (window.STUDIO && STUDIO.hlHtml) h = STUDIO.hlHtml(h); // 代码块的颜色跟着「高亮配色」
-      h = renderLinkIcons(h, cfg.imageShow);
+      h = mathScripts(renderLinkIcons(h, cfg.imageShow));
       if (!/[\uE000-\uE018]/.test(h)) return h;
       // TTU 把认不得宽度的字（私用区）各自包进一格宽的 inline-block：先拆掉那层，再把记号换成元素
       return h.replace(/<span style="display:inline-block;width:var\(--ttu-cell,1ch\)">([\uE000-\uE016])<\/span>/g, "$1")
@@ -915,31 +2020,47 @@
     // 离看着的那段很远的块才不画（content-visibility: hidden + 记住的高度）：前后三屏以内的照常排好、画好——
     //   以前是整段 content-visibility: auto，滚到哪儿才临时排哪儿，滚快了会露出排了一半的行（再滚几下才好）
     //   选着字的时候（按着鼠标拖、或者有选区）只放不藏：藏起来的那几段里选不中、量不出位置——往上拖着选时选区会断，翻回来时那几行没画上底色、只剩黑字
-    var selActive = function () { var sl = document.getSelection(); return selDown || !!(sl && !sl.isCollapsed && sl.rangeCount && term.contains(sl.anchorNode)); };
-    var selDown = false;
+    var selActive = function () { var sl = document.getSelection(); return el.classList.contains("tsel") || !!(sl && !sl.isCollapsed && sl.rangeCount && term.contains(sl.anchorNode)); };
+    const keptBlocks = new Set();
     var farIO = window.IntersectionObserver ? new IntersectionObserver(function (es) {
-      if (P.off) return;
+      if (P.off || !screen.clientHeight) return;
       var keep = selActive(), shown = false;
-      es.forEach(function (e) { if (e.isIntersecting) { if (e.target.classList.contains("cvfar")) { e.target.classList.remove("cvfar"); shown = true; } } else if (!keep && !e.target.classList.contains("cvfar")) {
+      es.forEach(function (e) {
+        if (e.isIntersecting) {
+          keptBlocks.delete(e.target);
+          if (e.target.classList.contains("cvfar")) { e.target.classList.remove("cvfar"); shown = true; }
+          return;
+        }
+        if (e.target.classList.contains("cvfar")) return;
+        if (keep) { keptBlocks.add(e.target); return; }
+        // 忽略隐藏/重排瞬间高度为 0 的假离屏回调，避免把视口内块错标成 content-visibility: hidden 留下大片空白
+        if (e.boundingClientRect.height <= 0 && e.boundingClientRect.width <= 0) return;
         if (e.boundingClientRect.height > 0) e.target.style.setProperty("--cv-height", e.boundingClientRect.height + "px");
         e.target.classList.add("cvfar");
-      } });
+      });
       if (shown && keep) paintSoon(); // 露出来的那几段在选区里：底色补上
     }, { root: screen, rootMargin: "300% 0px 300% 0px" }) : null;
-    // 按着拖选时：顶上盖着的那几层（吸顶那一行、上下两条遮挡、「Jump to bottom」）让鼠标穿过去——拖到边上自动滚时，选区接着往新露出来的字里长
-    term.addEventListener("mousedown", function (e) { if (e.button === 0 && !e.ctrlKey) { selDown = true; el.classList.add("tsel"); } }, true);
-    document.addEventListener("mouseup", function () { if (selDown) { selDown = false; el.classList.remove("tsel"); } }, {capture: true, signal: paneEvents.signal});
+    const resetSelection = bindTranscriptSelection(P, {copySelection, keptBlocks, releaseKeptBlocks});
+    function releaseKeptBlocks() {
+      // These blocks left the observer's margin while selected. Ask for fresh
+      // measurements even if the user never scrolls past them again.
+      if (!keptBlocks.size || !farIO || selActive()) return;
+      for (const block of keptBlocks) {
+        farIO.unobserve(block);
+        if (block.parentNode === P.out) farIO.observe(block);
+      }
+      keptBlocks.clear();
+    }
     // 快速滚动：离得远、没画的块（cvfar）在这一帧画之前就放出来——按现在的速度往要去的方向多放一段（滚得越快放得越远）。
     //   只靠 IntersectionObserver（这一帧画完才回调）时，一下子滚过几屏，看得见的地方先是黑的、下一帧才有字（用户 2026-10-28）
     var revV = 0, revT = 0, revTop = 0;
-    P.revealNear = function (destination) {
+    P.revealNear = function (destination, force) {
       var kids = P.out.children, n = kids.length;
       if (!n || !farIO || P.program?.agentId?.startsWith("agy:")) return;
       var current = screen.scrollTop, top = destination ?? current, H = screen.clientHeight || 600, now = performance.now(), dt = now - revT;
-      if (top === revTop && dt < 32) return; // The native scroll event follows the synchronous row step.
+      if (!force && top === revTop && dt < 32) return; // The native scroll event follows the synchronous row step.
       revV = dt > 0 && dt < 250 ? 0.5 * ((top - revTop) / dt) + 0.5 * revV : 0;
       revT = now; revTop = top;
-      if (!revV && top === current && top === 0) return;
       var ahead = Math.min(6 * H, Math.abs(revV) * 250), k0 = kids[0], base = k0.offsetTop - (k0.getBoundingClientRect().top - screen.getBoundingClientRect().top + current); // offsetTop ↔ 滚动内容里的位置
       var lo = top - H - (revV < 0 ? ahead : 0) + base, hi = top + 2 * H + (revV > 0 ? ahead : 0) + base, a = 0, b = n - 1;
       while (a < b) { var m = (a + b) >> 1, km = kids[m]; if (km.offsetTop + km.offsetHeight < lo) a = m + 1; else b = m; }
@@ -947,7 +2068,14 @@
       for (var i = a; i < n; i++) { var kb = kids[i]; if (kb.offsetTop > hi) break; if (kb.classList.contains("cvfar")) reveal.push(kb); }
       reveal.forEach(function (block) { block.classList.remove("cvfar"); });
     };
-    P.clearBlockObservations = function () { if (farIO) farIO.disconnect(); };
+    P.clearBlockObservations = function () {
+      resetSelection(true);
+      // The old offset no longer exists after .out is rebuilt. It must not
+      // outrank restoring the reader's position in the replacement content.
+      framePriorities.delete(screen);
+      keptBlocks.clear();
+      if (farIO) farIO.disconnect();
+    };
     P.block = function (html, before) {
       var b = document.createElement("span");
       b.className = "blk";
@@ -968,6 +2096,17 @@
       P.interactedAgent = id;
       if (!P.side) P.win.persist();
     };
+    P.readPinnedReply = function () {
+      if (!P.tabPinned) return;
+      const id = P.program?.agentId || P.lostSpec?.agent || P.restoringAgent;
+      if (!id) return;
+      // 完成状态每两秒采集一次。即使蓝点还没画出来，也要记住本标签已读到何时。
+      P.pinRead = { id, at: Date.now() };
+      if (!P.finishedAgent) return;
+      P.finishedAgent = "";
+      P.win.syncTitlesSoon();
+      P.win.persist();
+    };
     P.observeAppend = function (id, turn) {
       if (id !== P.interactedAgent && id === P.program?.agentId && !turn?.system && turn?.at >= P.agentOpenedAt) {
         P.markInteracted(id);
@@ -977,6 +2116,7 @@
     P.run = function (prog, quiet) {
       if (P.side && P.onRun && P.onRun(prog)) { if (prog !== P.shell && prog.detach) prog.detach(); return; } // 右侧栏：换别的 agent、退出，交给编辑区
       if (P.program !== prog) {
+        resetSelection();
         P.drawn = false;
         P.reviewEpoch = null;
         el.querySelector(".cx-review")?.remove();
@@ -1007,11 +2147,14 @@
     let scrollFrame = 0;
     const framePriorities = new Map();
     P.positionTranscript = function (node, reason, target) {
-      const priority = scrollPriority[reason];
+      // Inserting rows above a drag changes the coordinates of the same
+      // scroll intent. Preserve its priority even within the same frame.
+      const current = framePriorities.get(node) || 0;
+      const priority = reason === "prepend" ? Math.max(current, scrollPriority.anchor) : scrollPriority[reason];
       if (priority === undefined || P.off || !node.clientHeight) return false;
       if (reason === "user") finishViewport();
       if ((deferredView && node.matches(deferredView.selector) && priority < scrollPriority.restore) ||
-          priority < (framePriorities.get(node) || 0)) return false;
+          priority < current) return false;
       const max = Math.max(0, node.scrollHeight - node.clientHeight);
       let top = Math.max(0, Math.min(target,max));
       if (node === screen && P.program?.agentId && !P.program.gui && P.rowH && top < max)
@@ -1027,7 +2170,7 @@
       if (deferredView && !viewportMeasured) return deferredView;
       if (!el.isConnected || P.off || !screen.clientWidth && !el.clientWidth) return parkedView;
       if (P.program && P.program.agentId && !P.program.gui && !P.program.page) {
-        return following ? null : {selector: ".screen", top: screen.scrollTop, left: screen.scrollLeft, ...P.program.readingMark?.()};
+        return following && cfg.autoscroll !== false ? null : {selector: ".screen", top: screen.scrollTop, left: screen.scrollLeft, ...P.program.readingMark?.()};
       }
       for (var selector of scrollSelectors) {
         var node = el.querySelector(selector);
@@ -1112,8 +2255,10 @@
       finishViewport();
       cancelAnimationFrame(scrollFrame);
       paneEvents.abort();
+      if (P.win._lastAgentP === P) P.win._lastAgentP = null;
       resizeObservers.forEach(function (observer) { observer.disconnect(); });
       if (jro) jro.disconnect();
+      keptBlocks.clear();
       if (farIO) farIO.disconnect();
       clearTimeout(resizeT); resizeT = 0;
       cancelAnimationFrame(paintRaf);
@@ -1130,7 +2275,7 @@
       return [0, 1, 2].map(function (i) { return Math.round((fg[i] + bg[i]) / 2); }).join(";");
     }
     // ---- 全量重画：换主题、改宽度、换程序 ----
-    P.renderAll = function () {
+    P.renderAll = function (options) {
       if (P.off || !el.clientWidth) { P.dirty = true; if (P.off) P.prepareRestored?.(); return; } // 没露着（藏在同一组后面）：露出来时再画
       P.dirty = false;
       P.light = termLight();
@@ -1139,7 +2284,10 @@
       P.DIM = rgb(dimRGB());
       [term, foot, jump].forEach(function (x) { x.classList.toggle("ttu-light", P.light); });
       P.measure();
-      if (P.program) P.program.render();
+      // A tab reused from the start page still has a zero-height screen.
+      // Measure the new pane before deciding how many turns fit in it.
+      if (P.program?.readingMark && !P.side && (!P.drawn || el.clientHeight !== lastH)) P.fit();
+      if (P.program) P.program.render(options);
       P.drawn = true; // 这次打开后画过（标签页概览：没画过的不为了缩略图整段画一遍）
       P.fit();
       paintSelection();
@@ -1151,11 +2299,29 @@
     // 切回来（换标签页、别的组重排）：画好了、没被标脏、格数 / 字宽 / 深浅都没变——不整段重画（几千行的大会话整段重画要一两百毫秒，切一下卡一下）；
     //   离开时它在看哪儿（贴着底 / 翻到了中间）照原样回去：从页面上拿下来再放回去，滚动位置会归零——不回去就到了最顶上，还会触发往前读更早的记录
     var parked = null;
-    P.park = function () { if (P.off) return; parkedView = readViewport(); pauseViewport(); if (el.isConnected && screen.clientHeight) parked = { follow: following, top: screen.scrollTop }; if (el.isConnected && P.program && P.program.park) P.program.park(); };
+    P.park = function () {
+      if (P.off) return;
+      resetSelection();
+      parkedView = readViewport();
+      pauseViewport();
+      if (el.isConnected && screen.clientHeight) {
+        const follow = following && (!P.program?.readingMark || cfg.autoscroll !== false);
+        parked = { follow, top: screen.scrollTop, agentId: P.program?.agentId };
+      }
+      if (el.isConnected) P.program?.park?.();
+    };
     P.reshow = function () {
       watchViewport();
-      var s0 = parked;
+      const s0 = parked && parked.agentId === P.program?.agentId ? parked : null;
       parked = null;
+      // Reparenting a background pane can reset its native scroll offset. The
+      // old frame's scroll priority and the new DOM offset aren't user input.
+      const resume = s0 && P.program?.readingAnchor && !deferredView;
+      if (resume) {
+        framePriorities.delete(screen);
+        following = s0.follow;
+      }
+      const reading = resume && !s0.follow ? P.program.readingAnchor(parkedView) : null;
       if (P.program && P.program.pty && P.drawn && !P.dirty && termLight() === P.light && P.program.xterm && P.program.xterm()) {
         P.fit();
         P.program.fitted();
@@ -1163,15 +2329,24 @@
       }
       var full = P.dirty || !P.program || !el.clientWidth || !!P.program.pty;
       if (!full) { var ch0 = P.chPx, c0 = P.cols, cw = P.measure() !== c0 || P.chPx !== ch0; full = (cw && !P.program.gui) || termLight() !== P.light; } // 图形界面（gui.js）：换行交给浏览器，宽度变了不用整段重画
-      if (full) P.renderNow(); else P.fit();
+      if (full) {
+        P.renderAll(reading ? { parkedReading: reading } : undefined);
+      } else P.fit();
       if (!P.program) return;
       if (P.program.pty) { viewportWatch?.place(); return; }
-      if (s0 && !s0.follow) { P.positionTranscript(screen,"restore",s0.top); ownTop = screen.scrollTop; following = atBottom(); }
-      else if (!full) P.stick();
-      if (P.program.unpark) P.program.unpark();
+      if (P.program.unpark) P.program.unpark(reading);
+      // Apply the saved position after hidden turns and the composer have
+      // their final heights. Keep history prepends free to adjust the anchor.
+      if (s0 && !s0.follow) {
+        const top = reading && P.program.readingTop(reading);
+        P.positionTranscript(screen, resume ? "anchor" : "restore", top ?? s0.top);
+        ownTop = screen.scrollTop;
+        following = atBottom();
+      } else if (!full || P.program.readingMark) P.stick();
       viewportWatch?.place();
       if (!full) paintSelection();
       P.onScroll();
+      placeJump();
     };
 
     // ---- 临时提示：输入栏上沿的上一行，右对齐、淡紫（同 Claude Code）----
@@ -1208,7 +2383,7 @@
       caret.style.font = cs.font;
       caret.style.background = o.color || (root.classList.contains("termapp") ? "var(--st-fg)" : cs.color);
       caret.style.color = root.classList.contains("termapp") ? "var(--st-bg)" : P.light ? "#fff" : "#000";
-      caret.textContent = o.ch && o.ch !== "\n" ? o.ch : "";
+      caret.textContent = o.ch && !/[\r\n\u2028\u2029]/.test(o.ch) ? o.ch : "";
       caret.hidden = document.activeElement !== ta || !!o.hidden;
       // 输入法的候选框跟着光标：把透明的 textarea 挪到光标那一行
       if (page) {
@@ -1245,11 +2420,12 @@
       ownTop = screen.scrollTop;
       P.program?.afterScroll?.();
     };
-    P.stick = function () {
+    P.stick = function (reason = "follow") {
       if (P.off) return;
-      if (following && cfg.autoscroll !== false && !selActive()) P.toBottom("follow");
+      if (following && cfg.autoscroll !== false && !selActive()) P.toBottom(reason);
       else P.program?.afterScroll?.();
     };
+    P.atTranscriptBottom = function () { return atBottom() && !selActive(); };
     P.following = function () { return following && !selActive(); };
     P.scrollByRows = function (n) {
       var target = Math.max(0, Math.min(maxY(), Math.round(screen.scrollTop / P.rowH + n) * P.rowH));
@@ -1263,20 +2439,21 @@
     //   不当成你往上翻了，接着贴底。往上翻只认你自己的操作：滚轮、触控板、手指、按键（都走 scrollByRows，在那里定）；
     //   别的路（图片上原生滚、拖着选字、拖缩略图）看 USER_AT——刚用指针、滚轮、手指动过；跳到某一问的传 onScroll(true)
     P.onScroll = function (intent) {
-      if (P.program?.agentId && !P.program.gui && !P.off && P.rowH && !atBottom()) {
+      if (P.off) return;
+      if (P.program?.agentId && !P.program.gui && P.rowH && !atBottom()) {
         var top = screen.scrollTop, aligned = Math.round(top / P.rowH) * P.rowH;
         if (Math.abs(top - aligned) > 0.75) P.positionTranscript(screen,"align",aligned);
       }
       if (P.revealNear) P.revealNear();
       if (Math.abs(screen.scrollTop - ownTop) > 1) {
-        if (following && !selActive() && intent !== true && performance.now() - USER_AT > 400 && !atBottom() && !P.off) { P.positionTranscript(screen,"follow",screen.scrollHeight); }
+        if (following && !selActive() && intent !== true && performance.now() - USER_AT > 400 && !atBottom()) { P.positionTranscript(screen,"follow",screen.scrollHeight); }
         else following = atBottom();
         ownTop = screen.scrollTop;
       }
       if (screen.scrollLeft) screen.scrollLeft = 0; // 不许横着滚（宽的内容自己折行）
       topgap.classList.toggle("on", screen.scrollTop > 0);
       if (following) P.unread = 0;
-      var show = !following && !(P.program && P.program.noJump && P.program.noJump());
+      var show = !following && !atBottom() && !(P.program && P.program.noJump && P.program.noJump());
       var wasShown = jump.classList.contains("on");
       jump.classList.toggle("on", show);
       if (show) {
@@ -1285,16 +2462,26 @@
       }
       if (P.program && P.program.afterScroll) P.program.afterScroll();
     };
-    // CSS centers the button as its pane resizes. Only the terminal row and its bottom edge need measuring.
+    // Use pane-local layout pixels. Hover and overview previews scale the pane,
+    // but that transform must never change the button's stored bottom inset.
     function placeJump() {
-      if (!jump.classList.contains("on")) return;
-      var cb = jump.offsetParent || el, cr = cb.getBoundingClientRect(), er = el.getBoundingClientRect(), sr = screen.getBoundingClientRect(), fr = foot.getClientRects().length ? foot.getBoundingClientRect() : null;
-      var edge = P.reviewSlot.offsetHeight ? sr.bottom : fr && fr.height && fr.top >= sr.top && fr.top <= er.bottom + 1 ? fr.top : Math.min(sr.bottom, er.bottom); // 输入框在这一格里：贴着它的上沿；不在（输入框挪到右侧栏了）：贴着对话区的下沿
+      if (!jump.classList.contains("on") || !screen.offsetHeight) return;
+      const bottom = screen.offsetTop + screen.clientHeight;
+      let edge = bottom;
+      if (root.classList.contains("windows-app")) {
+        edge = Math.min(bottom, screen.offsetTop + botgap.offsetTop + botgap.offsetHeight - screen.scrollTop);
+      } else if (!P.reviewSlot.offsetHeight) {
+        const live = term.querySelector(".blk.status.live");
+        if (live) edge -= live.offsetHeight;
+      }
+      if (foot.offsetParent === el && foot.offsetHeight) edge = Math.min(edge, foot.offsetTop);
+      jump.style.visibility = edge - screen.offsetTop < P.rowH ? "hidden" : "";
       jump.style.font = getComputedStyle(term).font;
       jump.style.height = jump.style.lineHeight = P.rowH + "px";
       jump.style.padding = "0 " + P.chPx + "px";
-      jump.style.bottom = Math.max(0, Math.round(cr.bottom - (root.classList.contains("windows-app") ? botgap.getBoundingClientRect().bottom : edge))) + "px";
+      jump.style.bottom = Math.max(0, Math.round(el.clientHeight - Math.max(screen.offsetTop + P.rowH, edge))) + "px";
     }
+    P.placeJump = placeJump;
     if (window.ResizeObserver) { var jro = new ResizeObserver(placeJump); jro.observe(screen); jro.observe(foot); jro.observe(el); }
     screen.addEventListener("scroll", P.onScroll, { passive: true });
     jump.addEventListener("click", function () { P.toBottom(); P.onScroll(); if (!matchMedia("(hover: none)").matches) P.focus(); }); // 手机、iPad 上不把焦点给输入框：一给键盘就弹出来
@@ -1332,11 +2519,21 @@
       if (!P.side && tw.ws && tw.ws.active === P && term.clientWidth > 0 && el.offsetHeight && window.nadosNative && root.classList.contains("termapp")) {
         var gridRow = P.rowH;
         var chromeHeight = innerHeight - avail;
-        var chromeWidth = innerWidth - term.clientWidth + P.padL + (parseFloat(getComputedStyle(term).paddingRight) || 0);
-        var key = [gridRow, chromeHeight, P.chPx, chromeWidth].join(":");
+        // A window edge resizes both sides of a split. Convert one column
+        // of the active pane to its corresponding step in window coordinates.
+        let share = 1;
+        if (!root.classList.contains("st-focus")) {
+          for (let child = el; child && child !== tw.panesEl; child = child.parentElement) {
+            if (child.parentElement?.matches(".split.row")) share *= Number(child.style.flexGrow) || 1;
+          }
+        }
+        const column = P.chPx / share;
+        const contentWidth = term.clientWidth - P.padL - (parseFloat(getComputedStyle(term).paddingRight) || 0);
+        const chromeWidth = Math.max(0, innerWidth - contentWidth / share);
+        var key = [gridRow, chromeHeight, column, chromeWidth].join(":");
         if (tw.nativeRowGrid !== key) {
           tw.nativeRowGrid = key;
-          nadosNative.call("window.rowGrid", {row: gridRow, chrome: chromeHeight, viewport: innerHeight, column: P.chPx, chromeWidth: chromeWidth}).catch(function () {});
+          nadosNative.call("window.rowGrid", {row: gridRow, chrome: chromeHeight, viewport: innerHeight, column, chromeWidth}).catch(function () {});
         }
       }
       lastH = el.clientHeight;
@@ -1376,6 +2573,7 @@
     function paintSelection() {
       var blocks = [], sel = document.getSelection();
       const active = !!(sel && !sel.isCollapsed && sel.rangeCount && term.contains(sel.anchorNode));
+      if (!active) releaseKeptBlocks();
       if (active) {
         // Text, images and folded blocks need not start on a common cell grid.
         // Keep endpoint coordinates in the selection layer's local CSS pixels.
@@ -1445,7 +2643,7 @@
 
     // ---- 输入：透明 textarea；按键交给程序 ----
     P.focus = function () {
-      if (P.closed) return;
+      if (P.closed || P.preview) return;
       const review = el.querySelector(".cx-review");
       if (review && review.getClientRects().length) {
         if (!review.contains(document.activeElement)) (review.querySelector("input,select,button") || review).focus({preventScroll:true});
@@ -1456,16 +2654,21 @@
     };
     // 输入法选字：从哪儿开始、现在是哪几个字（程序给这几个字画下划线；textarea 挪到光标上，见 drawCaret）；选完重画一次（去掉下划线、textarea 放回去）
     P.ime = null;
+    ta.addEventListener("blur", function () {
+      if (!P.ime) return;
+      P.ime = null;
+      P.program?.inputChanged("input");
+    });
     ta.addEventListener("compositionstart", function () { P.ime = { start: ta.selectionStart, text: "" }; P.imeEnd = 0; });
     ta.addEventListener("compositionupdate", function (e) { if (P.ime) P.ime.text = e.data || ""; });
-    ta.addEventListener("compositionend", function () { P.ime = null; P.imeEnd = performance.now(); if (P.program && P.program.inputChanged) P.program.inputChanged("select"); });
+    ta.addEventListener("compositionend", function () { P.ime = null; P.imeEnd = performance.now(); if (P.program && P.program.inputChanged) P.program.inputChanged("input"); });
     ["input", "focus", "blur", "select", "click"].forEach(function (t) { ta.addEventListener(t, function () { if (P.program) { P.program.inputChanged(t); if (t === "input") lastCaret = caretKey(); } }); });
     // 光标动了才重画（重画会改 DOM；只看 selectionchange 本身可能自己触发自己）
     var lastCaret = "";
     function caretKey() { return ta.selectionStart + ":" + ta.selectionEnd + ":" + ta.selectionDirection + ":" + ta.value.length; }
     // 「[Image #N]」「[Pasted text #N +M lines]」是一整块（同 Claude Code）：光标不进到里面——方向键挪进去就跳到另一头、点在里面放到近的那一头；
     //   选中的一头落在里面就扩到整块；Delete（往后删）紧挨着它整块删（Backspace 往前删整块在各自的程序里）
-    var TAG_RE = /\[(?:Image #\d+|Pasted text #\d+(?: \+\d+ lines?)?|\.\.\.Truncated text #\d+(?: \+\d+ lines?)?(?:\.\.\.)?)\]/g, selWas = [0, 0];
+    var TAG_RE = /\[(?:Image #\d+|Citing #\d+|Pasted text #\d+(?: \+\d+ lines?)?|\.\.\.Truncated text #\d+(?: \+\d+ lines?)?(?:\.\.\.)?)\]/g, selWas = [0, 0];
     var tagSpans = function (v) { var out = [], m; TAG_RE.lastIndex = 0; while ((m = TAG_RE.exec(v))) out.push([m.index, m.index + m[0].length]); return out; };
     function snapTags() {
       var a = ta.selectionStart, b = ta.selectionEnd, a1 = a, b1 = b;
@@ -1487,8 +2690,13 @@
     ta.addEventListener("keydown", function (e) {
       // 输入法：正在选字（composition）的键不管；中文输入法开着时 WebKit 给方向键、Esc、Tab 的 keyCode 也是 229——这些照常处理（以前一律丢掉：问答面板里 ↑↓ 没反应）；
       //   字（交给输入法）、回车（Safari 选完字那一下的回车也是 229）照旧不管
-      if (e.isComposing || P.ime) return;
-      if (e.keyCode === 229 && !(/^(ArrowUp|ArrowDown|ArrowLeft|ArrowRight|Escape|Tab|PageUp|PageDown|Home|End)$/.test(e.key) && performance.now() - (P.imeEnd || 0) > 80)) return;
+      if (e.isComposing || P.ime) {
+        if (e.key === "Enter") P.lastCompositionEnter = Date.now();
+        return;
+      }
+      if (e.key === "Enter" && P.imeEnd && performance.now() - P.imeEnd < 80) { e.preventDefault(); return; }
+      var isEscIme = e.key === "Escape" || e.code === "Escape";
+      if (e.keyCode === 229 && !((isEscIme || /^(ArrowUp|ArrowDown|ArrowLeft|ArrowRight|Tab|PageUp|PageDown|Home|End)$/.test(e.key)) && performance.now() - (P.imeEnd || 0) > 80)) return;
       if (e.key === "Delete" && !e.metaKey && !e.altKey && ta.selectionStart === ta.selectionEnd) { // 往后删：紧挨着的是一整块就整块删
         var c0 = ta.selectionStart, hitR = tagSpans(ta.value).filter(function (r) { return r[0] === c0; })[0];
         if (hitR) { e.preventDefault(); ta.setRangeText("", hitR[0], hitR[1], "start"); ta.dispatchEvent(new Event("input")); return; }
@@ -1501,7 +2709,14 @@
     }, true);
     for (const type of ["copy", "cut"]) ta.addEventListener(type, e => P.program?.copyDraft?.(e));
     ta.addEventListener("paste", function (e) { if (P.program && P.program.paste) P.program.paste(e); });
-    el.addEventListener("click", function (e) { var ref = e.target.closest(".st-imgref"); if (ref && window.STUDIO && STUDIO.preview) { e.preventDefault(); STUDIO.preview(P.win, { src: TSU_IMG.srcOf(ref), title: ref.dataset.name }); } });
+    el.addEventListener("click", function (e) {
+      var ref = e.target.closest(".st-imgref");
+      if (!ref || !window.STUDIO || !STUDIO.preview) return;
+      e.preventDefault();
+      var src = TSU_IMG.srcOf(ref), title = ref.dataset.name;
+      if (src) STUDIO.preview(P.win, { src, title });
+      else if (ref.dataset.img) TSU_IMG.loadUrl(ref.dataset.img).then(u => { if (u) STUDIO.preview(P.win, { src: u, title }); });
+    });
     // 拖进来：访达的文件 → 插入路径（同 macOS 的终端）；这台电脑的文件 → 图片给 agent 当附件，别的先放进 ~/上传 再插入路径
     el.addEventListener("dragover", function (e) {
       if (P.program?.page) return;
@@ -1532,6 +2747,9 @@
     el.addEventListener("pointerdown", function (event) {
       pressOrigin = [event.clientX, event.clientY];
     }, true);
+    el.addEventListener("click", function (e) {
+      if (!e.button && !P.off) P.readPinnedReply();
+    }, true);
     // 普通正文和空白落回当前会话的输入框。让内层按钮、折叠和选区先处理点击。
     el.addEventListener("click", function (e) {
       if (!P.program || !P.program.agentId || e.defaultPrevented || e.button || e.detail > 1 ||
@@ -1540,7 +2758,7 @@
       pressOrigin = null;
       var target = e.target;
       if (dragged || !target.isConnected || !target.closest(".screen, .gv-scroll") ||
-          target.closest("a, button, input, textarea, select, summary, [contenteditable], [role=button], [tabindex='0'], .hot, .grp.trsw, .grp.uopen, .gdet.idet, .st-imgref, .gv-tr, .gv-tool.open > .gv-det, .gv-group.open > .gv-card, [data-more], [data-gmore]") ||
+          target.closest("a, button, input, textarea, select, summary, [contenteditable], [role=button], [tabindex='0'], .hot, .grp.trsw, .grp.uopen, .gdet.idet, .st-imgref, .st-citeref, .gv-tr, .gv-tool.open > .gv-det, .gv-group.open > .gv-card, [data-more], [data-gmore]") ||
           getComputedStyle(target).cursor === "pointer") return;
       P.focus();
     });
@@ -1552,9 +2770,12 @@
       messageClipboard(selected)(false);
     });
     // 选了字：按设置复制
-    el.addEventListener("mouseup", function (e) {
+    el.addEventListener("mouseup", copySelection);
+    function copySelection(e) {
       if (e.button !== 0 || e.ctrlKey || P.program?.gui) return; // 图形界面（同 Claude App）：点别处就是点别处，不把焦点拉回输入框（输入框自己失焦）
-      var sel = String(document.getSelection());
+      var selection = document.getSelection();
+      if (!selection.isCollapsed && !el.contains(selection.anchorNode)) return;
+      var sel = String(selection);
       if (!sel) { if (!P.program?.agentId && e.button === 0 && !e.target.closest(".grp")) P.focus(); return; } // 点折叠的一组（展开 / 收起）：不把焦点拉走
       // 选了字：按设置复制——松手在折叠的一组（工具、命令输出）里也照样复制（以前在组里松手就不复制：选中了却没进剪贴板）；
       //   网页的剪贴板不让写（App 里常见）就走原生的
@@ -1563,7 +2784,7 @@
       if (selected) { messageClipboard(selected)(false); return; }
       var ok = function () { P.flash("Copied " + sel.length + (sel.length === 1 ? " char" : " chars"), 2000); }, nat = function () { if (window.nadosNative) nadosNative.call("clipboard.write", { text: sel }).then(ok, function () {}); };
       if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(sel).then(ok, nat); else nat();
-    });
+    }
     foot.addEventListener("mousedown", function (e) { if (P.program && P.program.footDown) P.program.footDown(e); });
     el.addEventListener("mousedown", function () { if (!P.side) tw.ws.activate(P); }, true);
     ta.addEventListener("focus", function () {
@@ -1584,7 +2805,7 @@
     if (spec.page === "agy") spec = Object.assign({}, spec, { page: null, agent: "agy:" + spec.arg });
     var ag = spec.agent && (A.get(spec.agent) || connEnsure(spec.agent));
     if (spec.page && window.TSU_BROWSER) P.program = TSU_BROWSER.page(P, spec.page, spec.arg); // Paimon Terminal 的页面（claude.code、paimon.code、历史记录、设置、文件），见 browser.js、studio.js
-    else if (ag && !ag.archived) P.program = makeView(P, ag.id); else { P.program = P.shell; if (spec.agent && !ag) {
+    else if (ag && (!ag.archived || P.preview)) P.program = makeView(P, ag.id); else { P.program = P.shell; if (spec.agent && !ag) {
       P.lostSpec = spec;
       if (/^dsh:/.test(spec.agent)) P.program = {
         agentId: spec.agent, loadingSession: true, spec: function () { return spec; },
@@ -1624,8 +2845,8 @@
   // 网址用默认浏览器开（App 里经原生的桥；浏览器里新标签页）
   function openLink(uri) {
     if (!/^https?:\/\//i.test(uri)) return;
-    if (window.nadosNative) nadosNative.call("openExternal", { url: uri }).then(() => rememberVisit(uri), () => {});
-    else { window.open(uri, "_blank", "noopener"); rememberVisit(uri); }
+    if (window.nadosNative) nadosNative.call("openExternal", { url: uri }).then(() => { rememberVisit(uri); window.TSU_BROWSER?.recordVisit?.({ url: uri, kind: "web" }); }, () => {});
+    else { window.open(uri, "_blank", "noopener"); rememberVisit(uri); window.TSU_BROWSER?.recordVisit?.({ url: uri, kind: "web" }); }
   }
   // 点了网址：按 设置 › 通用 › 打开链接——默认在内置浏览器里开（新标签页），选了「系统浏览器」才交给 Safari 这些
   function openUrl(uri) {
@@ -1711,9 +2932,9 @@
   document.addEventListener("pointerdown",hidePathHint,true);
   // WebKit otherwise looks up the page URL, including Studio's internal file fragments.
   function forceLink(event) {
-    const a = event.target.closest?.("a[href], .st-imgref");
+    const a = event.target.closest?.("a[href], .st-imgref, .st-citeref");
     if (!a?.closest(".tpane, .tside, .st-fam, .st-panel")) return;
-    if (a.matches('.st-imgref, a[href*="#vs-img:"]')) return () => a.click();
+    if (a.matches('.st-imgref, .st-citeref, a[href*="#vs-img:"]')) return () => a.click();
     const path = fileReferencePath(a);
     if (path && window.TSU_REFERENCE_PREVIEW) return () => TSU_REFERENCE_PREVIEW(path);
     if (webLink(a) && window.TSU_REFERENCE_PREVIEW) return () => TSU_REFERENCE_PREVIEW(a.href);
@@ -1727,7 +2948,7 @@
       event.preventDefault();
       if (type === "webkitmouseforcedown" && !forceTarget) {
         hidePathHint();
-        const target = event.target.closest("a[href], .st-imgref");
+        const target = event.target.closest("a[href], .st-imgref, .st-citeref");
         preview();
         forceTarget = target;
       }
@@ -1780,9 +3001,34 @@
   }
   // 路径贴进 shell：同「终端」拖文件进来——空格、括号、引号这些前面加 \（中文不动）
   function shellEscape(p) { return String(p).replace(/[^A-Za-z0-9_\-.,:\/@%+=\u0080-\uffff]/g, "\\$&"); }
+  // Pass paths and notification JSON as arguments. They must survive spaces,
+  // quotes and line breaks regardless of the user's login shell.
+  async function runSessionLedger(args, signal) {
+    const loc = window.TSU_LOCAL;
+    const helper = await loc.studioHelper("session_ledger.py");
+    const windows = window.nadosNative?.remote ? loc.info()?.platform === "win32" : window.nadosNative?.platform === "windows";
+    if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+    return new Promise((resolve, reject) => {
+      let out = "", err = "";
+      const child = loc.proc({argv:[windows ? "python" : "python3", "-X", "utf8", helper, ...args]}, (chunk, stderr) => {
+        if (stderr) err += chunk;
+        else out += chunk;
+      }, (code, failure) => {
+        signal?.removeEventListener("abort", stop);
+        resolve({code, out, err:failure || err});
+      });
+      function stop() {
+        child.started.then(() => child.kill(), () => {});
+        reject(new DOMException("Aborted", "AbortError"));
+      }
+      signal?.addEventListener("abort", stop, {once:true});
+      child.started.catch(reject);
+    });
+  }
   // 要关的面板里有程序在跑（claude、npm run dev……）：先问一声（同「终端」：只开着 shell 的直接关）
   // 先问改了没存的文件（保存 / 不保存 / 取消，studio.js 的 askUnsaved），答好了再问正在跑的程序
   function askClose(panes, what, go) {
+    if (tabCloseLocked()) return;
     if (window.STUDIO && STUDIO.askUnsaved) return STUDIO.askUnsaved(panes, function () { askRunning(panes, what, go); });
     askRunning(panes, what, go);
   }
@@ -2179,7 +3425,7 @@
   var agoCN = function (t) { if (!t) return "从未启动"; var s0 = (Date.now() - t) / 1000; return s0 < 5 ? "刚刚" : s0 < 60 ? Math.floor(s0) + "秒前" : s0 < 3600 ? Math.floor(s0 / 60) + "分钟前" : s0 < 86400 ? Math.floor(s0 / 3600) + "小时前" : Math.floor(s0 / 86400) + "天前"; };
   var durCN = function (ms) { var m = Math.floor(Math.max(0, ms) / 60000), h = Math.floor(m / 60), d = Math.floor(h / 24); return ms < 5000 ? "刚刚" : ms < 60000 ? Math.floor(ms / 1000) + "秒" : m < 60 ? m + "分钟" : h < 24 ? h + "小时" + (m % 60 ? m % 60 + "分钟" : "") : d + "天" + (h % 24 ? h % 24 + "小时" : ""); };
   var ageOf = function (t) { if (!t) return "—"; var s0 = (Date.now() - t) / 1000; return s0 < 3600 ? Math.max(1, Math.floor(s0 / 60)) + "m" : s0 < 86400 ? (s0 / 3600).toFixed(1) + "h" : s0 < 604800 ? (s0 / 86400).toFixed(1) + "d" : s0 < 2592000 ? (s0 / 604800).toFixed(1) + "w" : (s0 / 2592000).toFixed(1) + "mo"; };
-  var tokStr = function (n) { return n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e3 ? (n / 1e3).toFixed(1) + "k" : String(n); };
+  var tokStr = function (n) { return window.TSU_FMT_TOK ? TSU_FMT_TOK(n) : String(n || 0); };
   var tokColor = function (n) { return n >= 2e7 ? rgb("200;100;230") : n >= 1e6 ? BLUE : GREEN; };
   // 同 macOS 的 date：Sat Sep 26 12:20:34 GMT+8 2026
   function macDate(d) {
@@ -2611,8 +3857,7 @@
   window.addEventListener("pagehide", function () { if (draftsT) saveDrafts(); });
   function expandedDraft(id) {
     var draft = draftFor(id), text = draft?.text || "";
-    for (var paste of draft?.pastes || []) text = text.split(paste.tag).join(paste.text);
-    return text;
+    return TSU_CITE.expand(text, draft?.pastes);
   }
   function prependDraft(id, text, images, pastes) {
     var tail = expandedDraft(id), rest = TSU_DRAFTIMG.get(id);
@@ -3060,9 +4305,39 @@
     const digits = badge.firstElementChild;
     if (digits.textContent !== String(count)) digits.textContent = String(count);
   }
+  function messageMenuKey(session) {
+    const key = "message-menu-v1:" + (window.TSU_UID || 0) + ":" + session;
+    return window.TSU_LOCAL?.hostKey(key) || key;
+  }
+  // Keep only the counters. A menu can close, or the view can be replaced,
+  // before a long transcript finishes indexing.
+  function savedMessageCounts(session) {
+    const key = messageMenuKey(session);
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(key) || localStorage.getItem(key));
+      if (Number.isFinite(saved?.all)) return saved;
+    } catch (_) {}
+  }
+  function saveMessageCounts(session, counts) {
+    const key = messageMenuKey(session), value = JSON.stringify(counts);
+    try {
+      localStorage.setItem(key, value);
+      sessionStorage.removeItem(key);
+    } catch (_) {
+      try { sessionStorage.setItem(key, value); } catch (_) {}
+    }
+  }
   function refreshErrorBadges(session, count, unconfirmed, unread) {
     for (const title of document.querySelectorAll("[data-error-session=" + CSS.escape(session) + "]"))
       updateErrorBadge(title, unread);
+    // Dismissal usually happens with the menu closed. Keep its startup copy
+    // in step, but never replace a full index with the count of just the tail.
+    const saved = savedMessageCounts(session);
+    if (saved?.error === count && saved.errorUnread !== unread) {
+      saved.errorUnread = unread;
+      saved.errorRead = count - unread;
+      saveMessageCounts(session, saved);
+    }
     document.dispatchEvent(new CustomEvent("studio-session-errors", {detail:{session, count, unconfirmed, unread}}));
   }
   const questionRevision = new Map(), questionRefresh = new Set();
@@ -3169,8 +4444,9 @@
     showQuestionRead(event.key, event.newValue === "1");
   });
   function bindTranscriptMenu(host, pane) {
+    const question = '.cx-inline-question[role="button"]';
     function acknowledge(event) {
-      const row = event.target.closest('.cx-inline-question[role="button"]');
+      const row = event.target.closest(question);
       if (!row || (event.type === "keydown" && (event.isComposing || !["Enter"," "].includes(event.key)))) return;
       if (event.type === "click" && (event.ctrlKey || event.button !== 0 || !getSelection().isCollapsed)) return;
       event.preventDefault();
@@ -3183,6 +4459,11 @@
     host.addEventListener("click", acknowledge, true);
     host.addEventListener("keydown", acknowledge, true);
     host.addEventListener("mousedown", e => {
+      // WebKit focuses the question before click, interrupting the composer and its IME.
+      if (e.button === 0 && !e.ctrlKey && !e.shiftKey && e.detail <= 1 && e.target.closest(question)) {
+        e.preventDefault();
+        return;
+      }
       if (pane.program?.agentId && !pane.side && (e.button === 2 || (e.button === 0 && e.ctrlKey)) &&
           e.target.closest("[data-message]")) e.preventDefault();
     }, true);
@@ -3214,11 +4495,17 @@
     }
     return images.length ? {text:result + text.slice(offset), images} : null;
   }
-  function messageClipboard(message) {
-    const attachments = new Map((message.images || []).map((image,i) => [image.tag || "[Image #" + (image.no || i+1) + "]",image]));
-    let text = message.text;
+  function messageAttachments(message) {
+    return new Map((message.images || []).map((image,i) => [image.tag || "[Image #" + (image.no || i+1) + "]",image]));
+  }
+  function messageSource(message, attachments = messageAttachments(message)) {
+    const text = message.text || "";
     const missing = Array.from(attachments.keys()).filter(tag => !text.includes(tag));
-    text = [...missing, text].filter(Boolean).join(" ");
+    return [...missing, text].filter(Boolean).join(" ");
+  }
+  function messageClipboard(message) {
+    const attachments = messageAttachments(message);
+    const text = messageSource(message, attachments);
     const plain = message.text.replace(/\[Image #\d+\]/g, tag => attachments.has(tag) ? "" : tag);
     async function html() {
       const wrapper = document.createElement("span");
@@ -3295,9 +4582,15 @@
     const physical = localPath?.replace(/(?:#L\d+(?:-L?\d+)?|:\d+(?::\d+)?)$/i, "");
     const target = physical ? {path:physical} : {url:href};
     const fail = error => STUDIO.toast(error.message);
-    const system = () => physical ? native.call("fs.openWith", target).catch(fail) : openLink(href);
+    const {hash, dataset: {vsLink}} = a;
+    function openedExternally() {
+      if (!physical) return;
+      rememberVisit(hash, vsLink);
+      window.TSU_BROWSER?.recordFile?.(physical);
+    }
+    const system = () => physical ? native.call("fs.openWith", target).then(openedExternally, fail) : openLink(href);
     function open() {
-      if (localPath) return STUDIO.openFile(pane.win, localPath).then(p => { if (p) rememberVisit(a.hash); }).catch(fail);
+      if (localPath) return STUDIO.openFile(pane.win, localPath).then(p => { if (p) rememberVisit(hash, vsLink); }).catch(fail);
       if (!window.TSU_WEB) return openUrl(href);
       TSU_WEB.open(pane.win, href);
       rememberVisit(href);
@@ -3310,7 +4603,7 @@
     const commands = native ? (await native.call("info").catch(() => null))?.commands || [] : [];
     if (commands.includes("fs.apps")) {
       const apps = await native.call("fs.apps",target).catch(() => []);
-      const launch = app => app ? native.call("fs.openWith",{...target,app}).catch(fail) : system();
+      const launch = app => app ? native.call("fs.openWith",{...target,app}).then(openedExternally, fail) : system();
       items.push({label:t("打开方式…","Open With…"), sym:"macwindow", icon:icons.window,
         items:STUDIO.openWithItems(apps,launch,async () => {
           try { const app = await native.call("fs.chooseApp",{}); if (app) launch(app); } catch (error) { fail(error); }
@@ -3352,7 +4645,14 @@
         run() { if (flag) clips.remove(flag.id); else clips.add("flag", text, src); }},
       {label: enLang() ? "Quote" : "引用", sym:"text.quote", icon:icons.chat, run:() => clips.quoteInto(pane, message)},
       {label: enLang() ? "Copy" : "复制", sym:"doc.on.doc", icon:icons.copy, run:() => copy(false)},
-      {label: enLang() ? "Copy as Plain Text" : "复制为纯文本", run:() => copy(true)}
+      {label: enLang() ? "Copy as Plain Text" : "复制为纯文本", run:() => copy(true)},
+      {label:uiT("另存为 Markdown…"), sym:"square.and.arrow.down", icon:icons.save, gesture:true,
+        run() {
+          const name = (enLang() ? "Message" : "消息") + "-" + fileStamp() + ".md";
+          STUDIO.saveMarkdown(name, messageSource(message)).catch(error => {
+            if (error.name !== "AbortError") STUDIO.toast(error.message);
+          });
+        }}
     ], {x:e.clientX, y:e.clientY, side:"right-center", onClose:() => row.classList.remove("context-message")});
   }
   var DOTS3 = '<svg viewBox="0 0 16 16"><circle cx="4" cy="8" r="1.1" fill="currentColor"/><circle cx="8" cy="8" r="1.1" fill="currentColor"/><circle cx="12" cy="8" r="1.1" fill="currentColor"/></svg>';
@@ -3361,10 +4661,21 @@
     return rt.stream ? rt.stream.turn === turn :
       rt.state && rt.state() === "working" && rt.session().turns.at(-1) === turn;
   }
+  function acceptedSteerLabel(q) {
+    const wait = q?.acceptedAt ? Date.now() - q.acceptedAt : 0;
+    const label = q?.waitingComputer
+      ? (enLang() ? "Queued · waiting for Computer Use" : "已排队，等待 Computer Use 返回")
+      : q?.waitingResponse
+      ? (enLang() ? "Received by Codex · waiting for model response" : "Codex 已接收，等待模型响应")
+      : (enLang() ? "Received by Codex · waiting for this turn" : "Codex 已接收，等待本轮处理");
+    return wait >= 1000 ? label + " · " + F.dur(Math.floor(wait / 1000) * 1000) : label;
+  }
   function queueIcon(delivery) {
     if (delivery) {
       var later = delivery === "queue" || delivery === "local";
       var label = delivery === "local" ? (enLang() ? "Waiting to send" : "等待发送") :
+        delivery === "recovering" ? (enLang() ? "Checking session history" : "正在核对会话记录") :
+        delivery === "accepted" ? acceptedSteerLabel() :
         delivery === "steer" ? (enLang() ? "Awaiting delivery to current turn" : "等待当前回合接收") :
         later ? (enLang() ? "Queued for next turn" : "等待后续回合") : (enLang() ? "Sending" : "发送中");
       var path = later ? "M2 4h11M2 8h8M2 12h5" : "M2 11h5a3 3 0 0 0 3-3V3m-3 3 3-3 3 3";
@@ -3384,7 +4695,7 @@
   function turnInterruption(turn) {
     return isInterruptedTurn(turn) && !turn.parts?.some(part => part.kind === "tool" && part.status === "interrupted");
   }
-  function runningPreview(tool) {
+  function runningPreview(tool, width) {
     var input = tool.input || {};
     var output = (tool.detail || []).flatMap(function (line) { return String(line).split("\n").map(currentTerminalLine); }).filter(function (line) { return line.trim(); });
     var context = [input.description !== input.command && input.description, input.file_path || input.path || input.workdir || input.cwd, input.query || input.pattern];
@@ -3393,7 +4704,17 @@
     var meta = [];
     if (output.length > 3) meta.push("+" + (output.length - 3) + " lines");
     if (tool.t0) meta.push(F.dur(Math.max(0, Date.now() - tool.t0)));
-    return rows.concat(meta.length ? [meta.join("  ")] : []);
+    return (width ? previewLines(rows, width) : rows).concat(meta.length ? [meta.join("  ")] : []);
+  }
+  // The dense view reserves three physical rows. Give spare rows to long lines
+  // without pushing the newest line or the duration out of the preview.
+  function previewLines(lines, width) {
+    const rows = [];
+    for (const [i, line] of lines.entries()) {
+      const room = 3 - rows.length - (lines.length - i - 1);
+      rows.push(...termLines(line.trimEnd(), width, room));
+    }
+    return rows;
   }
   function composerRuleY(button) {
     const foot = button?.closest(".foot");
@@ -3407,6 +4728,1633 @@
     }
     return null;
   }
+  // Per-session Studio Notification Center (independent per agentId)
+  var NOTIF_BELL_SVG = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.2a3.35 3.35 0 0 0-3.35 3.35v2.05c0 .8-.3 1.56-.88 2.13l-.37.37h9.2l-.37-.37a3 3 0 0 1-.88-2.13V5.55A3.35 3.35 0 0 0 8 2.2Z"/><path d="M6.55 12.1a1.55 1.55 0 0 0 2.9 0"/></svg>';
+  var NOTIF_CLOSE_SVG = '<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"><path d="M3 3l6 6M9 3L3 9"/></svg>';
+  var NOTIF_ARCH_SVG = '<svg viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.5" width="10" height="2.6" rx="0.7"/><path d="M3 5.1v5.6a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1V5.1M5.6 7.8h2.8"/></svg>';
+  var NOTIF_SYS_ICONS = {
+    app: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.8"/><path d="M8 7.2v3.4M8 5.2h.01"/></svg>',
+    update: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.6v7.4M5.2 7.2 8 10l2.8-2.8M3.2 12.6h9.6"/></svg>',
+    quota: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 11.8 6 7.6l2.8 2.2 4.7-5.6"/><path d="M2.5 13.3h11"/></svg>',
+    api: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.4 13.7 12.6a.7.7 0 0 1-.61 1.05H2.91a.7.7 0 0 1-.61-1.05L8 2.4Z"/><path d="M8 6.4v3M8 11.4h.01"/></svg>',
+  };
+  var openNotifPop = null;
+  var TSU_NOTIF = (function () {
+    var CACHE_KEY = "tsu-notif-cache-v1", SEED_KEY = "tsu-notif-seeded-v1", MIG_KEY = "tsu-notif-mig-v1";
+    var LIVE_STATE_KEY = "tsu-notif-live-state-v1", CACHE_MAX = 240;
+    var byId = new Map();
+    var storedTotal = 0;
+    var hydrated = false, hydrating = false;
+    var writeChain = Promise.resolve();
+    function readJson(k, fallback) {
+      try { var s = localStorage.getItem(k); return s ? JSON.parse(s) : fallback; } catch (_) { return fallback; }
+    }
+    function writeJson(k, val) {
+      try { localStorage.setItem(k, JSON.stringify(val)); } catch (_) {}
+    }
+    function liveState() {
+      var st = readJson(LIVE_STATE_KEY, null);
+      if (!st || typeof st !== "object") st = { read: {}, hidden: {} };
+      if (!st.read) st.read = {};
+      if (!st.hidden) st.hidden = {};
+      return st;
+    }
+    function saveLiveState(st) { writeJson(LIVE_STATE_KEY, st); }
+    function connectorOfAid(aid) {
+      if (!aid) return "system";
+      if (aid.indexOf("agy:") === 0) return "agy";
+      if (aid.indexOf("cc:") === 0) return "claude-code";
+      if (aid.indexOf("cx:") === 0) return "codex";
+      if (aid.indexOf("pi:") === 0) return "pi";
+      if (aid.indexOf("dsh:") === 0) return "dsh";
+      if (aid.indexOf("ty:") === 0) return "teyvat";
+      if (aid.indexOf("system:") === 0 || aid === "system") return "system";
+      return "paimon";
+    }
+    function sessionNameOf(aid) {
+      if (!aid) return "";
+      try {
+        var ag = window.TSU_AGENTS && TSU_AGENTS.get ? TSU_AGENTS.get(aid) : null;
+        if (ag && ag.name) return String(ag.name);
+        var rt = window.TSU_AGENTS && TSU_AGENTS.runtime ? TSU_AGENTS.runtime(aid) : null;
+        if (rt && rt.agent && rt.agent.name) return String(rt.agent.name);
+        var panes = window.TSU_TERM && TSU_TERM.panes ? TSU_TERM.panes() : [];
+        for (var i = 0; i < panes.length; i++) {
+          var pr = panes[i] && panes[i].program;
+          if (pr && pr.agentId === aid && pr.title) {
+            var tt = String(pr.title() || "").trim();
+            if (tt) return tt;
+          }
+        }
+      } catch (_) {}
+      return aid.length > 24 ? aid.slice(0, 22) + "…" : aid;
+    }
+    function sysLabelOf(sourceId, en) {
+      if (sourceId === "system:update") return en ? "System · Updates" : "系统 · 更新";
+      if (sourceId === "system:quota") return en ? "System · Quota" : "系统 · 额度";
+      if (sourceId === "system:api") return en ? "System · API" : "系统 · API";
+      if (sourceId === "system:connector") return en ? "System · Connectors" : "系统 · 连接器";
+      return en ? "System" : "系统";
+    }
+    function persistCache() {
+      var list = Array.from(byId.values()).sort(function (a, b) { return (b.at || 0) - (a.at || 0); });
+      if (list.length > CACHE_MAX) list = list.slice(0, CACHE_MAX);
+      writeJson(CACHE_KEY, list);
+      if (byId.size > storedTotal) storedTotal = byId.size;
+    }
+    function runHelper(args) {
+      if (!window.TSU_LOCAL?.studioHelper || !TSU_LOCAL.proc) return Promise.resolve(null);
+      return runSessionLedger(args).then(function (res) {
+        return res.code === 0 && res.out ? JSON.parse(res.out) : null;
+      }).catch(function () { return null; });
+    }
+    function enqueueDb(args, onDone) {
+      writeChain = writeChain.then(function () {
+        return runHelper(args).then(function (data) {
+          if (data && typeof data.storedTotal === "number") storedTotal = Math.max(storedTotal, data.storedTotal);
+          if (onDone) onDone(data);
+        });
+      }).catch(function () {});
+    }
+    function mergeEntry(raw, preserveFlags) {
+      if (!raw || !raw.id) return null;
+      var id = String(raw.id);
+      var prev = byId.get(id);
+      var stype = raw.sourceType === "session" || raw.source_type === "session" ? "session" : "system";
+      var sid = String(raw.sourceId || raw.source_id || (stype === "system" ? "system:app" : ""));
+      var entry = {
+        id: id,
+        sourceType: stype,
+        sourceId: sid,
+        sourceName: String(raw.sourceName || raw.source_name || (prev && prev.sourceName) || ""),
+        connector: String(raw.connector || (prev && prev.connector) || (stype === "session" ? connectorOfAid(sid) : "system")),
+        kind: String(raw.kind || (prev && prev.kind) || "notice"),
+        level: String(raw.level || (prev && prev.level) || "info"),
+        title: String(raw.title || (prev && prev.title) || ""),
+        body: String(raw.body != null ? raw.body : ((prev && prev.body) || "")),
+        detail: String(raw.detail != null ? raw.detail : ((prev && prev.detail) || "")),
+        meta: (raw.meta && typeof raw.meta === "object") ? raw.meta : ((prev && prev.meta) || {}),
+        at: Number(raw.at || raw.createdAt || raw.created_at || (prev && prev.at) || Date.now()),
+        readAt: preserveFlags && prev ? (prev.readAt || 0) : Number(raw.readAt != null ? raw.readAt : (raw.read_at != null ? raw.read_at : (raw.read ? (raw.at || Date.now()) : 0))),
+        hiddenAt: preserveFlags && prev ? (prev.hiddenAt || 0) : Number(raw.hiddenAt != null ? raw.hiddenAt : (raw.hidden_at != null ? raw.hidden_at : 0)),
+      };
+      byId.set(id, entry);
+      return entry;
+    }
+    // Load instant local cache synchronously
+    (function loadInitCache() {
+      var cached = readJson(CACHE_KEY, []);
+      if (Array.isArray(cached)) cached.forEach(function (it) { mergeEntry(it, false); });
+      storedTotal = byId.size;
+    })();
+    function collectLegacyItems() {
+      if (localStorage.getItem(MIG_KEY)) return [];
+      var out = [];
+      try {
+        for (var i = 0; i < localStorage.length; i++) {
+          var k = localStorage.key(i);
+          if (!k || k.indexOf("tsu-snotif:") !== 0) continue;
+          var aid = k.slice(11);
+          var seenArr = readJson("tsu-snotif-seen:" + aid, []);
+          var seen = new Set(Array.isArray(seenArr) ? seenArr : []);
+          var arr = readJson(k, []);
+          if (!Array.isArray(arr)) continue;
+          arr.forEach(function (x) {
+            if (!x || !x.id) return;
+            var at = Number(x.at || Date.now());
+            out.push({
+              id: "leg:" + aid + ":" + x.id,
+              sourceType: "session",
+              sourceId: aid,
+              sourceName: sessionNameOf(aid),
+              connector: connectorOfAid(aid),
+              kind: x.kind || "notice",
+              level: x.level || "info",
+              title: String(x.title || ""),
+              body: String(x.body || ""),
+              detail: String(x.detail || ""),
+              meta: { migrated: true },
+              at: at,
+              readAt: seen.has(x.id) ? at : 0,
+              hiddenAt: 0,
+            });
+          });
+        }
+        localStorage.setItem(MIG_KEY, "1");
+      } catch (_) {}
+      return out;
+    }
+    function buildPreviewSeeds() {
+      if (localStorage.getItem(SEED_KEY)) return [];
+      var now = Date.now(), en = enLang();
+      try { localStorage.setItem(SEED_KEY, "1"); } catch (_) {}
+      return [
+        {
+          id: "sys:welcome-notif-center-v1",
+          sourceType: "system",
+          sourceId: "system:update",
+          sourceName: en ? "System · Updates" : "系统 · 更新",
+          connector: "system",
+          kind: "update",
+          level: "info",
+          title: en ? "Notification center moved here" : "通知中心已移至顶栏右上角",
+          body: en
+            ? "Grouped by session source and system alerts. Marking read or archiving updates display state only — full history stays stored in local SQLite."
+            : "按会话来源与系统类型统一归档；标记已读或收起仅切换显示状态，全部历史记录均保存在本地 SQLite 中，不会删除。",
+          detail: "",
+          meta: { sample: false },
+          at: now - 60000,
+          readAt: 0,
+          hiddenAt: 0,
+        },
+        {
+          id: "sample:session-agy-done-v1",
+          sourceType: "session",
+          sourceId: "sample:agy",
+          sourceName: en ? "Antigravity Preview" : "Antigravity 示例会话",
+          connector: "agy",
+          kind: "done",
+          level: "success",
+          title: en ? "Turn completed" : "回复已完成",
+          body: en
+            ? "Preview: background session completions appear here under their connector & session name so you can jump back in one click."
+            : "示例：后台会话完成一轮回复后会按连接器与会话来源显示在这里，点击来源可直达对应标签页。",
+          detail: "",
+          meta: { sample: true },
+          at: now - 8 * 60000,
+          readAt: 0,
+          hiddenAt: 0,
+        },
+        {
+          id: "sample:session-cc-wait-v1",
+          sourceType: "session",
+          sourceId: "sample:cc",
+          sourceName: en ? "Claude Code Preview" : "Claude Code 示例会话",
+          connector: "claude-code",
+          kind: "waiting",
+          level: "warn",
+          title: en ? "Awaiting your confirmation" : "等待你的确认",
+          body: en
+            ? "Preview: when a background session asks a question or requests tool approval, it queues here with an unread badge."
+            : "示例：当后台会话提出问题或等待工具权限确认时，会在此保留未读提醒。",
+          detail: "",
+          meta: { sample: true },
+          at: now - 23 * 60000,
+          readAt: 0,
+          hiddenAt: 0,
+        },
+        {
+          id: "sample:system-quota-v1",
+          sourceType: "system",
+          sourceId: "system:quota",
+          sourceName: en ? "System · Quota" : "系统 · 额度",
+          connector: "system",
+          kind: "quota",
+          level: "info",
+          title: en ? "1h & 24h quota charts enabled" : "额度弹窗趋势图已开启",
+          body: en
+            ? "Click footer quota to inspect remaining curves and reset markers. Toggle anytime under Settings › Usage."
+            : "点击底栏额度可查看过去 1 小时与 24 小时剩余额度曲线与重置标记，可在「设置 › 用量」中关闭。",
+          detail: "",
+          meta: { sample: true },
+          at: now - 52 * 60000,
+          readAt: now - 40 * 60000,
+          hiddenAt: 0,
+        },
+        {
+          id: "sample:system-api-err-v1",
+          sourceType: "system",
+          sourceId: "system:api",
+          sourceName: en ? "System · API" : "系统 · API",
+          connector: "codex",
+          kind: "api_error",
+          level: "error",
+          title: en ? "Rate limit (HTTP 429)" : "上游限流异常（HTTP 429）",
+          body: en
+            ? "Preview: redacted API errors (paths, emails, and tokens scrubbed) are logged here and summarized in Activity Monitor › API Errors."
+            : "示例：脱敏后的 API 异常（自动去除路径、邮箱与密钥）会同步写入「活动监视器 › API 错误」与通知存档。",
+          detail: "HTTP 429 · rate_limit_exceeded",
+          meta: { sample: true },
+          at: now - 115 * 60000,
+          readAt: now - 100 * 60000,
+          hiddenAt: 0,
+        },
+      ];
+    }
+    function failId(aid, q) {
+      return "fail:" + aid + ":" + (q.first || q.at || 0) + ":" + String(q.text || "").slice(0, 32);
+    }
+    function liveFailures(filterAid) {
+      if (!window.TSU_AGENTS) return [];
+      var aids = new Set();
+      if (filterAid) {
+        aids.add(filterAid);
+      } else {
+        (window.TSU_TERM && TSU_TERM.panes ? TSU_TERM.panes() : []).forEach(function (p) {
+          if (p && p.program && p.program.agentId) aids.add(p.program.agentId);
+        });
+      }
+      var en = enLang(), st = liveState(), out = [];
+      aids.forEach(function (aid) {
+        var ag = TSU_AGENTS.get ? TSU_AGENTS.get(aid) : null;
+        var rt = TSU_AGENTS.runtime ? TSU_AGENTS.runtime(aid) : null;
+        var list = rt && rt.pending ? rt.pending() : [];
+        if (!Array.isArray(list) || !list.length) return;
+        for (var i = 0; i < list.length; i++) {
+          var q = list[i];
+          if (!q || !q.err) continue;
+          if (ag && ag.connector === "codex" && !q.local) continue;
+          var id = failId(aid, q);
+          var preview = String(q.text || "").replace(/\s+/g, " ").trim();
+          var errText = typeof q.err === "string" && q.err.trim() ? q.err.trim() : "";
+          out.push({
+            id: id,
+            isLiveFail: true,
+            sourceType: "session",
+            sourceId: aid,
+            sourceName: sessionNameOf(aid),
+            connector: connectorOfAid(aid),
+            kind: "unsent",
+            level: "error",
+            title: q.unconfirmed
+              ? deliveryStatus(q)
+              : (en ? "Message not delivered" : "消息未送达"),
+            body: preview || (en ? "(Empty or attachment message)" : "（附件或空白消息）"),
+            detail: errText && errText !== preview ? errText : "",
+            at: Number(q.first || q.at || Date.now()),
+            readAt: Number(st.read[id] || 0),
+            hiddenAt: Number(st.hidden[id] || 0),
+            li: q.li,
+            qAt: q.at,
+            local: !!q.local,
+            retryable: !!(rt.retryOne || rt.retryQueued),
+            cancelable: !!(rt.cancelUnsent && q.local),
+            meta: {},
+          });
+        }
+      });
+      return out;
+    }
+    function allItems(opts) {
+      opts = opts || {};
+      var live = liveFailures(opts.aid || "");
+      var liveIds = new Set(live.map(function (x) { return x.id; }));
+      var saved = [];
+      byId.forEach(function (it) {
+        if (!it || liveIds.has(it.id)) return;
+        if (opts.aid && it.sourceId !== opts.aid) return;
+        saved.push(it);
+      });
+      var all = live.concat(saved);
+      all.sort(function (a, b) { return (b.at || 0) - (a.at || 0); });
+      if (!opts.includeHidden) all = all.filter(function (x) { return !x.hiddenAt; });
+      if (opts.sourceType === "session" || opts.sourceType === "system") {
+        all = all.filter(function (x) { return x.sourceType === opts.sourceType; });
+      }
+      if (opts.unreadOnly) all = all.filter(function (x) { return !x.readAt; });
+      return all;
+    }
+    function itemsFor(aid) { return allItems({ aid: aid }); }
+    function stats(aid) {
+      var raw = allItems({ aid: aid || "", includeHidden: true });
+      var visible = 0, unread = 0, hasErr = false, sessionCount = 0, systemCount = 0, hiddenCount = 0;
+      for (var i = 0; i < raw.length; i++) {
+        var it = raw[i];
+        if (it.hiddenAt) { hiddenCount++; continue; }
+        visible++;
+        if (it.sourceType === "session") sessionCount++;
+        else systemCount++;
+        if (!it.readAt) {
+          unread++;
+          if (it.level === "error") hasErr = true;
+        }
+      }
+      return {
+        count: visible,
+        storedTotal: Math.max(storedTotal, raw.length),
+        unread: unread,
+        hasErr: hasErr,
+        sessionCount: sessionCount,
+        systemCount: systemCount,
+        hiddenCount: hiddenCount,
+      };
+    }
+    function unreadInfo(aid) { return stats(aid); }
+    function setRead(ids, read, sourceType) {
+      var val = read === false ? 0 : Date.now();
+      var st = liveState(), liveChanged = false, dbIds = [];
+      if (ids === "all") {
+        allItems({ includeHidden: false }).forEach(function (it) {
+          if (sourceType && sourceType !== "all" && it.sourceType !== sourceType) return;
+          if (it.isLiveFail) {
+            if (val && !st.read[it.id]) { st.read[it.id] = val; liveChanged = true; }
+            else if (!val && st.read[it.id]) { delete st.read[it.id]; liveChanged = true; }
+          } else {
+            var cur = byId.get(it.id);
+            if (cur && ((val && !cur.readAt) || (!val && cur.readAt))) cur.readAt = val;
+          }
+        });
+        if (liveChanged) saveLiveState(st);
+        persistCache();
+        enqueueDb(["--notif-mark", JSON.stringify({ ids: "all", read: read !== false, sourceType: sourceType || "" })]);
+        syncNotifButtons();
+        return;
+      }
+      var list = Array.isArray(ids) ? ids : [ids];
+      list.forEach(function (id) {
+        if (!id) return;
+        var s = String(id);
+        if (s.indexOf("fail:") === 0) {
+          if (val) st.read[s] = val; else delete st.read[s];
+          liveChanged = true;
+        } else {
+          var cur = byId.get(s);
+          if (cur) cur.readAt = val;
+          dbIds.push(s);
+        }
+      });
+      if (liveChanged) saveLiveState(st);
+      persistCache();
+      if (dbIds.length) enqueueDb(["--notif-mark", JSON.stringify({ ids: dbIds, read: read !== false })]);
+      syncNotifButtons();
+    }
+    function setHidden(ids, hidden) {
+      // Non-deleting archive toggle: rows always stay in SQLite & history.
+      var val = hidden === false ? 0 : Date.now();
+      var st = liveState(), liveChanged = false, dbIds = [];
+      if (ids === "all") {
+        allItems({ includeHidden: true }).forEach(function (it) {
+          if (it.isLiveFail) {
+            if (val && !st.hidden[it.id]) { st.hidden[it.id] = val; liveChanged = true; }
+            else if (!val && st.hidden[it.id]) { delete st.hidden[it.id]; liveChanged = true; }
+          } else {
+            var cur = byId.get(it.id);
+            if (cur) cur.hiddenAt = val;
+          }
+        });
+        if (liveChanged) saveLiveState(st);
+        persistCache();
+        enqueueDb(["--notif-hide", JSON.stringify({ ids: "all", hidden: hidden !== false })]);
+        syncNotifButtons();
+        return;
+      }
+      var list = Array.isArray(ids) ? ids : [ids];
+      list.forEach(function (id) {
+        if (!id) return;
+        var s = String(id);
+        if (s.indexOf("fail:") === 0) {
+          if (val) st.hidden[s] = val; else delete st.hidden[s];
+          liveChanged = true;
+        } else {
+          var cur = byId.get(s);
+          if (cur) cur.hiddenAt = val;
+          dbIds.push(s);
+        }
+      });
+      if (liveChanged) saveLiveState(st);
+      persistCache();
+      if (dbIds.length) enqueueDb(["--notif-hide", JSON.stringify({ ids: dbIds, hidden: hidden !== false })]);
+      syncNotifButtons();
+    }
+    function markRead(aid, ids) {
+      if (Array.isArray(aid) || aid === "all") return setRead(aid, ids !== false);
+      if (ids && ids.length) return setRead(ids, true);
+    }
+    function archive(ids) {
+      // Dismiss = read + moved to silent SQLite history (never deleted).
+      setRead(ids, true);
+      setHidden(ids, true);
+    }
+    function dismiss(aid, id) { if (id) archive([id]); }
+    function clear(aid, cancelLocal) {
+      var items = allItems({ aid: aid || "", includeHidden: false, unreadOnly: true });
+      if (cancelLocal && window.TSU_AGENTS && TSU_AGENTS.runtime) {
+        var byAid = new Map();
+        items.forEach(function (x) {
+          if (x.kind === "unsent" && x.local && x.li != null) {
+            if (!byAid.has(x.sourceId)) byAid.set(x.sourceId, []);
+            byAid.get(x.sourceId).push(x);
+          }
+        });
+        byAid.forEach(function (arr, sa) {
+          var rt = TSU_AGENTS.runtime(sa);
+          if (!rt || !rt.cancelUnsent) return;
+          arr.sort(function (a, b) { return (+b.li || 0) - (+a.li || 0); });
+          arr.forEach(function (x) { rt.cancelUnsent(+x.li, +x.qAt); });
+        });
+      }
+      if (!aid) archive("all");
+      else if (items.length) archive(items.map(function (x) { return x.id; }));
+    }
+    function push(aid, rec) {
+      if (!rec && aid && typeof aid === "object") { rec = aid; aid = rec.sourceId || "system:app"; }
+      if (!rec) return null;
+      var src = String(aid || rec.sourceId || "system:app");
+      var isSys = rec.sourceType === "system" || src === "system" || src.indexOf("system:") === 0;
+      if (!isSys && rec.force !== true && !shouldNotifySession(src, rec.kind)) return null;
+      var id = String(rec.id || ("n:" + Date.now() + ":" + Math.random().toString(36).slice(2, 7)));
+      var en = enLang();
+      var raw = {
+        id: id,
+        sourceType: isSys ? "system" : "session",
+        sourceId: isSys ? (src === "system" ? "system:app" : src) : src,
+        sourceName: String(rec.sourceName || (isSys ? sysLabelOf(src, en) : sessionNameOf(src))),
+        connector: String(rec.connector || (isSys ? "system" : connectorOfAid(src))),
+        kind: String(rec.kind || "notice"),
+        level: String(rec.level || "info"),
+        title: String(rec.title || ""),
+        body: String(rec.body || ""),
+        detail: rec.detail ? String(rec.detail) : "",
+        meta: (rec.meta && typeof rec.meta === "object") ? rec.meta : {},
+        at: Number(rec.at || Date.now()),
+        readAt: rec.readAt ? Number(rec.readAt) : (rec.read ? Number(rec.at || Date.now()) : 0),
+        hiddenAt: 0,
+      };
+      var wasKnown = byId.has(id);
+      var entry = mergeEntry(raw, true);
+      persistCache();
+      enqueueDb(["--notif-push", JSON.stringify(raw)]);
+      syncNotifButtons();
+      if (!wasKnown && !entry.readAt && !entry.hiddenAt && rec.banner !== false && shouldPopFocus(entry)) {
+        try { showNotifBanner(entry); } catch (_) {}
+      }
+      return entry;
+    }
+    function pushSystem(rec) {
+      if (!rec) return null;
+      var sub = rec.sourceId || (rec.kind === "quota" ? "system:quota" : rec.kind === "update" ? "system:update" : rec.kind === "api_error" ? "system:api" : "system:app");
+      return push(sub, Object.assign({ sourceType: "system", sourceId: sub }, rec));
+    }
+    function hydrate(force) {
+      if (hydrating || (hydrated && !force)) return Promise.resolve();
+      hydrating = true;
+      var toSeed = collectLegacyItems();
+      var previews = buildPreviewSeeds();
+      if (previews.length) toSeed = toSeed.concat(previews);
+      if (toSeed.length) {
+        toSeed.forEach(function (it) { mergeEntry(it, true); });
+        persistCache();
+        syncNotifButtons();
+      }
+      var seedP = toSeed.length ? runHelper(["--notif-push-batch", JSON.stringify(toSeed)]) : Promise.resolve(null);
+      return seedP.then(function () {
+        return runHelper(["--notif-list", "--limit", "240", "--include-hidden"]);
+      }).then(function (data) {
+        if (data && Array.isArray(data.items)) {
+          data.items.forEach(function (it) { mergeEntry(it, false); });
+          if (typeof data.storedTotal === "number") storedTotal = data.storedTotal;
+          persistCache();
+        }
+        hydrated = true;
+        syncNotifButtons();
+      }).catch(function () {
+        hydrated = true;
+      }).finally(function () {
+        hydrating = false;
+      });
+    }
+    // Kick off gentle initial hydration (populates preview seeds once & syncs SQLite archive)
+    setTimeout(function () { hydrate(false); }, 600);
+    return {
+      itemsFor: itemsFor,
+      allItems: allItems,
+      stats: stats,
+      unreadInfo: unreadInfo,
+      markRead: markRead,
+      setRead: setRead,
+      setHidden: setHidden,
+      archive: archive,
+      dismiss: dismiss,
+      clear: clear,
+      push: push,
+      pushSystem: pushSystem,
+      hydrate: hydrate,
+      toggle: function (button, tw) { return toggleGlobalNotifications(button, tw); },
+      toggleControl: function (button, tw) { return toggleControlCenter(button, tw); },
+      close: function () { closeControlCenter(); return closeSessionNotifications(); },
+      syncButtons: function () { return syncNotifButtons(); },
+      focusMode: function () { return getFocusMode(); },
+      setFocusMode: function (m) { return setFocusMode(m); },
+      detail: function () { return getNotifDetail(); },
+      setDetail: function (v, fromStudio) { return setNotifDetail(v, fromStudio); },
+      isSessionForeground: function (aid) { return isSessionForeground(aid); },
+      isStudioFocused: function () { return isStudioFocused(); },
+      shouldNotify: shouldNotifySession,
+      shouldPop: function (it) { return shouldPopFocus(it); },
+      showBanner: function (it, opts) { return showNotifBanner(it, opts); },
+    };
+  })();
+  window.TSU_NOTIF = TSU_NOTIF;
+  // ---- 5h / weekly quota reset monitor (dedicated "quota" notification category) ----
+  (function initQuotaResetWatcher() {
+    var WATCH_KEY = "tsu-quota-reset-watch-v1";
+    var MAX_STALE_MS = 12 * 3600000;
+    var CONN_NAMES = {
+      codex: "Codex",
+      claude: "Claude Code",
+      "claude-code": "Claude Code",
+      agy: "Antigravity",
+      paimon: "Paimon",
+      dsh: "DeepSeek Harness",
+      pi: "pi",
+    };
+    function loadWatch() {
+      try {
+        var raw = JSON.parse(localStorage.getItem(WATCH_KEY) || "{}");
+        return (raw && typeof raw === "object") ? raw : {};
+      } catch (_) { return {}; }
+    }
+    function saveWatch(map) {
+      try { localStorage.setItem(WATCH_KEY, JSON.stringify(map)); } catch (_) {}
+    }
+    function parseResetMs(v) {
+      if (v == null || v === "") return 0;
+      if (typeof v === "number") {
+        if (!Number.isFinite(v) || v <= 0) return 0;
+        return v < 1e12 ? Math.round(v * 1000) : Math.round(v);
+      }
+      var n = Number(v);
+      if (Number.isFinite(n) && n > 0) return n < 1e12 ? Math.round(n * 1000) : Math.round(n);
+      var parsed = Date.parse(String(v));
+      return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+    }
+    function normRemaining(b) {
+      if (!b || typeof b !== "object") return null;
+      if (typeof b.remaining === "number" && Number.isFinite(b.remaining)) {
+        return b.remaining > 1 ? Math.max(0, Math.min(1, b.remaining / 100)) : Math.max(0, Math.min(1, b.remaining));
+      }
+      if (typeof b.usedPercent === "number" && Number.isFinite(b.usedPercent)) {
+        return Math.max(0, Math.min(1, 1 - b.usedPercent / 100));
+      }
+      return null;
+    }
+    function classifyWindow(name) {
+      var s = String(name || "").toLowerCase();
+      if (/(^|[^a-z0-9])(5h|5hr|5-?hour|five[_ -]?hour)($|[^a-z0-9])/i.test(s)) return "5h";
+      if (/(week|7d|seven[_ -]?day)/i.test(s)) return "weekly";
+      return "";
+    }
+    function bucketSubLabel(connector, name) {
+      if (connector !== "agy") return "";
+      var s = String(name || "").toLowerCase();
+      if (s.indexOf("claude") >= 0) return "Claude";
+      if (s.indexOf("gemini") >= 0) return "Gemini";
+      return "";
+    }
+    function extractWatchedBuckets(connector, quota) {
+      var out = [];
+      if (!quota || typeof quota !== "object") return out;
+      var list = Array.isArray(quota.buckets) ? quota.buckets : [];
+      var hasWeekly = false;
+      for (var i = 0; i < list.length; i++) {
+        var b = list[i];
+        if (!b || typeof b !== "object") continue;
+        var bname = String(b.name || b.id || b.label || "").trim();
+        var winKind = classifyWindow(bname);
+        if (!winKind) continue;
+        var rem = normRemaining(b);
+        if (rem == null) continue;
+        if (winKind === "weekly") hasWeekly = true;
+        out.push({
+          bucketKey: bname.toLowerCase().replace(/[^a-z0-9_-]+/g, "-") || winKind,
+          bucketName: bname || winKind,
+          winKind: winKind,
+          remaining: rem,
+          resetMs: parseResetMs(b.reset || b.resetsAt || b.resets_at || b.reset_time),
+        });
+      }
+      if (!hasWeekly && connector === "agy" && typeof quota.remaining === "number" && Number.isFinite(quota.remaining)) {
+        var r0 = quota.remaining > 1 ? Math.max(0, Math.min(1, quota.remaining / 100)) : Math.max(0, Math.min(1, quota.remaining));
+        var rm0 = parseResetMs(quota.reset);
+        if (rm0 > 0) {
+          out.push({ bucketKey: "weekly", bucketName: "weekly", winKind: "weekly", remaining: r0, resetMs: rm0 });
+        }
+      }
+      return out;
+    }
+    function fireQuotaReset(connector, rec, resetMs) {
+      var en = enLang();
+      var conn = String(connector || "").toLowerCase();
+      var cname = CONN_NAMES[conn] || connector || "Quota";
+      var sub = bucketSubLabel(conn, rec.bucketName);
+      var labelPrefix = sub ? (cname + " (" + sub + ")") : cname;
+      var winLabel = rec.winKind === "5h" ? "5h" : (en ? "weekly" : "每周");
+      var title = en
+        ? (labelPrefix + " " + winLabel + " quota reset")
+        : (labelPrefix + " " + (rec.winKind === "5h" ? "5h 额度已重置" : "每周额度已重置"));
+      var body = en
+        ? "Quota has been refreshed and is ready to use."
+        : "额度已刷新恢复，可以继续使用了。";
+      var detail = en ? "Quota reset" : "额度重置";
+      var nid = "quota-reset:" + conn + ":" + rec.bucketKey + ":" + Math.round(resetMs / 1000);
+      var entry = TSU_NOTIF.pushSystem({
+        id: nid,
+        sourceId: "system:quota",
+        kind: "quota",
+        connector: conn || "system",
+        level: "info",
+        title: title,
+        detail: detail,
+        body: body,
+        at: Date.now(),
+        meta: { connector: conn, bucket: rec.bucketName, window: rec.winKind, resetAt: resetMs },
+      });
+      if (entry && !isStudioFocused() && shouldPopFocus(entry) && window.nadosNative && window.nadosNative.call) {
+        window.nadosNative.call("notify", {
+          id: "quota:" + nid,
+          title: title,
+          subtitle: en ? "Quota" : "额度",
+          body: body,
+        }).catch(function () {});
+      }
+    }
+    function ingestSnapshot(connector, quota, at) {
+      var conn = String(connector || "").toLowerCase();
+      if (!conn || !quota) return;
+      var buckets = extractWatchedBuckets(conn, quota);
+      if (!buckets.length) return;
+      var now = Number(at) || Date.now();
+      var map = loadWatch();
+      var changed = false;
+      for (var i = 0; i < buckets.length; i++) {
+        var b = buckets[i];
+        var key = conn + ":" + b.bucketKey;
+        var prev = map[key];
+        var notifiedResetMs = prev ? (Number(prev.notifiedResetMs) || 0) : 0;
+        if (prev && prev.remaining < 0.995 && prev.resetMs > 0 && notifiedResetMs !== prev.resetMs) {
+          var rolledWindow = b.resetMs > prev.resetMs + 60000 && b.remaining > prev.remaining + 0.05;
+          var clearedFull = !b.resetMs && now >= prev.resetMs - 60000 && b.remaining >= 0.99;
+          var passedClock = now >= prev.resetMs && now - prev.resetMs < MAX_STALE_MS && b.remaining >= prev.remaining;
+          if (rolledWindow || clearedFull || passedClock) {
+            notifiedResetMs = prev.resetMs;
+            fireQuotaReset(conn, b, prev.resetMs);
+          }
+        }
+        map[key] = {
+          connector: conn,
+          bucketKey: b.bucketKey,
+          bucketName: b.bucketName,
+          winKind: b.winKind,
+          remaining: b.remaining,
+          resetMs: b.resetMs,
+          notifiedResetMs: notifiedResetMs,
+          updatedAt: now,
+        };
+        changed = true;
+      }
+      if (changed) saveWatch(map);
+    }
+    function checkClockResets() {
+      var now = Date.now();
+      var map = loadWatch();
+      var keys = Object.keys(map);
+      var changed = false;
+      for (var i = 0; i < keys.length; i++) {
+        var rec = map[keys[i]];
+        if (!rec || !rec.resetMs || rec.remaining >= 0.995) continue;
+        if (now >= rec.resetMs && rec.notifiedResetMs !== rec.resetMs) {
+          rec.notifiedResetMs = rec.resetMs;
+          changed = true;
+          if (now - rec.resetMs < MAX_STALE_MS) {
+            fireQuotaReset(rec.connector, rec, rec.resetMs);
+          }
+        }
+      }
+      if (changed) saveWatch(map);
+    }
+    function seedFromCache() {
+      try {
+        var cc = JSON.parse(localStorage.getItem("tsu-cc-limits") || "null");
+        if (cc && (cc.five != null || cc.week != null)) {
+          var b = [];
+          if (cc.five != null) b.push({ name: "5h", usedPercent: cc.five, reset: cc.resets5 });
+          if (cc.week != null) b.push({ name: "weekly", usedPercent: cc.week, reset: cc.resets7 });
+          ingestSnapshot("claude", { buckets: b }, cc.at || Date.now());
+        }
+      } catch (_) {}
+      try {
+        for (var i = 0; i < localStorage.length; i++) {
+          var k = localStorage.key(i);
+          if (k && k.indexOf("tsu-agy-quota") === 0 && k.indexOf("next") < 0) {
+            var q = JSON.parse(localStorage.getItem(k) || "null");
+            if (q && (Number.isFinite(q.remaining) || Array.isArray(q.buckets))) {
+              ingestSnapshot("agy", q, Date.now());
+            }
+          }
+        }
+      } catch (_) {}
+      checkClockResets();
+    }
+    document.addEventListener("tsu-quota-snapshot", function (e) {
+      var d = e && e.detail;
+      if (d && d.connector && d.quota) ingestSnapshot(d.connector, d.quota, d.at);
+    });
+    document.addEventListener("visibilitychange", function () {
+      if (!document.hidden) checkClockResets();
+    });
+    setTimeout(seedFromCache, 1800);
+    setInterval(checkClockResets, 30000);
+  })();
+  var NOTIF_CLOSE_SVG = '<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"><path d="M3.1 3.1l5.8 5.8M8.9 3.1l-5.8 5.8"/></svg>';
+  var NOTIF_COLLAPSE_SVG = '<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7.5L6 4.5l3 3"/></svg>';
+  function formatNotifTime(ts) {
+    if (!ts || !Number.isFinite(ts)) return "";
+    var nowMs = Date.now(), diff = nowMs - ts, en = enLang();
+    if (diff >= 0 && diff < 45000) return en ? "now" : "现在";
+    if (diff >= 0 && diff < 3600000) {
+      var m = Math.max(1, Math.floor(diff / 60000));
+      return en ? (m + "m ago") : (m + "分钟前");
+    }
+    if (diff >= 0 && diff < 6 * 3600000) {
+      var hr = Math.floor(diff / 3600000);
+      return en ? (hr + "h ago") : (hr + "小时前");
+    }
+    var d = new Date(ts), now = new Date();
+    var hh = String(d.getHours()).padStart(2, "0"), mm = String(d.getMinutes()).padStart(2, "0");
+    var hm = hh + ":" + mm;
+    if (d.toDateString() === now.toDateString()) return hm;
+    var y = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+    if (d.toDateString() === y.toDateString()) return en ? "Yesterday" : ("昨天 " + hm);
+    return en ? ((d.getMonth() + 1) + "/" + d.getDate()) : ((d.getMonth() + 1) + "月" + d.getDate() + "日");
+  }
+  function notifButtonTitle(info) {
+    var en = enLang();
+    if (info.unread > 0) return en ? ("Notifications (" + info.unread + ")") : ("通知（" + info.unread + "）");
+    return en ? "Notifications" : "通知";
+  }
+  function notifGroupMeta(it, en) {
+    if (it.kind === "quota" || it.sourceId === "system:quota") return { key: "quota", label: en ? "Quota" : "额度" };
+    if (it.sourceType === "system") return { key: "system", label: en ? "System" : "系统" };
+    var c = String(it.connector || "").toLowerCase();
+    var names = {
+      agy: "Antigravity",
+      claude: "Claude Code",
+      "claude-code": "Claude Code",
+      codex: "Codex",
+      pi: "pi",
+      dsh: "DeepSeek Harness",
+      teyvat: "Teyvat",
+      paimon: "Paimon",
+    };
+    return { key: "conn:" + (c || "session"), label: names[c] || (en ? "Sessions" : "会话") };
+  }
+  function notifAppBadge(it) {
+    if (it.connector && it.connector !== "system") {
+      var logo = (window.TSU_LOGOS && TSU_LOGOS[it.connector]) ||
+        (it.connector === "claude-code" && window.TSU_LOGOS && (TSU_LOGOS.claude || TSU_LOGOS.cc)) ||
+        (window.TSU_CONNECTORS && TSU_CONNECTORS.get && TSU_CONNECTORS.get(it.connector)?.logo);
+      if (logo) {
+        var tint = it.level === "error" ? " is-err" : it.level === "warn" ? " is-warn" : "";
+        return '<span class="st-nf-app is-logo is-c-' + escHtml(String(it.connector).replace(/[^a-z0-9_-]/gi, "")) + tint + '">' + logo + "</span>";
+      }
+    }
+    var sk = it.sourceId === "system:update" ? "update"
+      : it.sourceId === "system:quota" ? "quota"
+      : it.sourceId === "system:api" || it.level === "error" ? "api" : "app";
+    return '<span class="st-nf-app is-sys is-s-' + sk + '">' + (NOTIF_SYS_ICONS[sk] || NOTIF_SYS_ICONS.app) + "</span>";
+  }
+  var FOCUS_KEY = "tsu-focus-mode-v1";
+  var focusModeVal = (function () {
+    try {
+      var v = localStorage.getItem(FOCUS_KEY);
+      return (v === "work" || v === "dnd") ? v : "off";
+    } catch (_) { return "off"; }
+  })();
+  function getFocusMode() { return focusModeVal; }
+  function setFocusMode(m) {
+    var next = (m === "work" || m === "dnd") ? m : "off";
+    if (focusModeVal === next) return next;
+    focusModeVal = next;
+    try { localStorage.setItem(FOCUS_KEY, next); } catch (_) {}
+    if (next === "dnd") clearNotifBanners();
+    syncNotifButtons();
+    return next;
+  }
+  function isUrgentNotif(it) {
+    if (!it) return false;
+    return it.level === "error" || it.level === "warn" ||
+      it.kind === "waiting" || it.kind === "api_error" || it.kind === "unsent";
+  }
+  var DETAIL_KEY = "tsu-notif-detail-v1";
+  var notifDetailVal = (function () {
+    try {
+      var v = localStorage.getItem(DETAIL_KEY);
+      if (v === "verbose" || v === "recommended") return v;
+      var sv = window.STUDIO && STUDIO.get ? STUDIO.get("notifDetail") : "";
+      return sv === "verbose" ? "verbose" : "recommended";
+    } catch (_) { return "recommended"; }
+  })();
+  function getNotifDetail() { return notifDetailVal; }
+  function setNotifDetail(v, fromStudio) {
+    var next = v === "verbose" ? "verbose" : "recommended";
+    var changed = notifDetailVal !== next;
+    notifDetailVal = next;
+    try {
+      if (localStorage.getItem(DETAIL_KEY) !== next) localStorage.setItem(DETAIL_KEY, next);
+    } catch (_) {}
+    if (!fromStudio && window.STUDIO && STUDIO.setv && STUDIO.get("notifDetail") !== next) {
+      STUDIO.setv("notifDetail", next);
+    }
+    if (changed) syncNotifButtons();
+    return next;
+  }
+  var FG_WINS_KEY = "tsu-notif-fg-wins-v1";
+  var FG_WIN_ID = "w:" + Date.now().toString(36) + ":" + Math.random().toString(36).slice(2, 7);
+  var FG_WIN_TTL = 12000;
+  var lastFgSig = "", lastFgWrite = 0;
+  function isPaneShownInDoc(p) {
+    if (!p || p.off || !p.el || !p.el.isConnected) return false;
+    if (p.el.classList.contains("tpoff")) return false;
+    if (p.win && p.win.open === false) return false;
+    if (root.classList.contains("st-focus")) {
+      var tg = p.el.closest && p.el.closest(".tgroup");
+      if (tg && !tg.classList.contains("on")) return false;
+    }
+    var r = p.el.getBoundingClientRect ? p.el.getBoundingClientRect() : null;
+    return !!(r && r.width > 1 && r.height > 1);
+  }
+  function visibleSessionIdsInDoc() {
+    var out = new Set();
+    if (document.hidden) return out;
+    var panes;
+    try { panes = allPanes(); } catch (_) { return out; }
+    for (var i = 0; i < panes.length; i++) {
+      var p = panes[i];
+      var aid = p && p.program && p.program.agentId;
+      if (aid && isPaneShownInDoc(p)) out.add(String(aid));
+    }
+    return out;
+  }
+  function readFgWins(now) {
+    var raw = null;
+    try { raw = JSON.parse(localStorage.getItem(FG_WINS_KEY) || "null"); } catch (_) { raw = null; }
+    var clean = {};
+    if (raw && typeof raw === "object") {
+      Object.keys(raw).forEach(function (k) {
+        var e = raw[k];
+        if (e && typeof e === "object" && now - Number(e.ts || 0) < FG_WIN_TTL) clean[k] = e;
+      });
+    }
+    return clean;
+  }
+  function publishFgWin(force) {
+    var now = Date.now();
+    var vis = !document.hidden;
+    var foc = vis && document.hasFocus();
+    var aids = vis ? Array.from(visibleSessionIdsInDoc()).sort() : [];
+    var sig = (vis ? "1" : "0") + (foc ? "1" : "0") + "|" + aids.join(",");
+    if (!force && sig === lastFgSig && now - lastFgWrite < 5000) return;
+    lastFgSig = sig;
+    lastFgWrite = now;
+    try {
+      var map = readFgWins(now);
+      map[FG_WIN_ID] = { visible: vis, focused: foc, aids: aids, ts: now };
+      localStorage.setItem(FG_WINS_KEY, JSON.stringify(map));
+    } catch (_) {}
+  }
+  function clearFgWin() {
+    try {
+      var map = readFgWins(Date.now());
+      delete map[FG_WIN_ID];
+      localStorage.setItem(FG_WINS_KEY, JSON.stringify(map));
+    } catch (_) {}
+  }
+  function readActivePin() {
+    if (document.hidden || !document.hasFocus()) return;
+    const pane = frontTerm()?.ws?.active;
+    if (pane?.tabPinned && !pane.off) pane.readPinnedReply();
+  }
+  window.addEventListener("focus", function () { publishFgWin(true); readActivePin(); });
+  window.addEventListener("blur", function () { publishFgWin(true); });
+  document.addEventListener("visibilitychange", function () { publishFgWin(true); readActivePin(); });
+  document.addEventListener("studio-focus-group", function () { publishFgWin(true); });
+  window.addEventListener("pagehide", clearFgWin);
+  setInterval(function () { publishFgWin(false); }, 4000);
+  function isSessionForeground(aid, requireFocus) {
+    var s = String(aid || "");
+    if (!s || s === "system" || s.indexOf("system:") === 0 || s.indexOf("sample:") === 0) return false;
+    publishFgWin(false);
+    if (!document.hidden && (!requireFocus || document.hasFocus()) && visibleSessionIdsInDoc().has(s)) return true;
+    var map = readFgWins(Date.now());
+    var keys = Object.keys(map);
+    for (var i = 0; i < keys.length; i++) {
+      if (keys[i] === FG_WIN_ID) continue;
+      var e = map[keys[i]];
+      if (e && e.visible && (!requireFocus || e.focused) && Array.isArray(e.aids) && e.aids.indexOf(s) >= 0) return true;
+    }
+    return false;
+  }
+  function isStudioFocused() {
+    if (!document.hidden && document.hasFocus()) return true;
+    var map = readFgWins(Date.now());
+    var keys = Object.keys(map);
+    for (var i = 0; i < keys.length; i++) {
+      if (keys[i] === FG_WIN_ID) continue;
+      if (map[keys[i]] && map[keys[i]].focused) return true;
+    }
+    return false;
+  }
+  function shouldNotifySession(aid, kind) {
+    if (notifDetailVal === "verbose") return true;
+    return !isSessionForeground(aid, kind === "waiting" || kind === "app_access");
+  }
+  function shouldPopFocus(it) {
+    if (focusModeVal === "dnd") return false;
+    if (focusModeVal === "work") return isUrgentNotif(it);
+    return true;
+  }
+  window.addEventListener("storage", function (e) {
+    if (e.key === FOCUS_KEY) {
+      focusModeVal = (e.newValue === "work" || e.newValue === "dnd") ? e.newValue : "off";
+      if (focusModeVal === "dnd") clearNotifBanners();
+      syncNotifButtons();
+    } else if (e.key === DETAIL_KEY) {
+      notifDetailVal = e.newValue === "verbose" ? "verbose" : "recommended";
+      syncNotifButtons();
+    }
+  });
+  var CC_ICONS = {
+    bell: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.2a3.5 3.5 0 0 0-3.5 3.5v2c0 .7-.25 1.35-.7 1.88l-.5.6a.45.45 0 0 0 .34.74h8.72a.45.45 0 0 0 .34-.74l-.5-.6A2.9 2.9 0 0 1 11.5 7.7v-2A3.5 3.5 0 0 0 8 2.2Z"/><path d="M6.5 12.6a1.65 1.65 0 0 0 3 0"/></svg>',
+    work: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="8" cy="8" r="5.2"/><circle cx="8" cy="8" r="1.8" fill="currentColor" stroke="none"/></svg>',
+    moon: '<svg viewBox="0 0 16 16" fill="currentColor"><path d="M12.7 10.2A5.3 5.3 0 0 1 6 3.5a5.4 5.4 0 1 0 6.7 6.7Z"/></svg>',
+    push: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><rect x="2.2" y="3.8" width="11.6" height="8.4" rx="2.2"/><path d="M5 7.2h6M5 9.6h3.8"/></svg>',
+    spark: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.3l1.35 3.7L13 7.35 9.35 8.7 8 12.4 6.65 8.7 3 7.35 6.65 6 8 2.3Z"/></svg>',
+  };
+  var openCtrlPop = null;
+  var bannerStage = null, activeBanners = new Map(), seenLiveFailIds = new Set(), notifBootAt = Date.now();
+  function ensureBannerStage() {
+    if (bannerStage && bannerStage.isConnected) return bannerStage;
+    var el = document.createElement("div");
+    el.className = "st-nf-stage";
+    el.setAttribute("popover", "manual");
+    el.setAttribute("aria-live", "polite");
+    document.body.appendChild(el);
+    bannerStage = el;
+    positionBannerStage();
+    return el;
+  }
+  function positionBannerStage() {
+    if (!bannerStage || !bannerStage.isConnected) return;
+    var vw = window.innerWidth;
+    var w = Math.max(296, Math.min(368, vw - 16));
+    var bell = document.querySelector('.st-lay button[data-l="notifications"]');
+    var top = 34, right = 6;
+    if (bell && bell.isConnected) {
+      var r = bell.getBoundingClientRect();
+      if (r.width && r.height) {
+        top = Math.round(r.bottom + 4);
+        right = Math.max(4, Math.round(vw - r.right - 6));
+      }
+    }
+    bannerStage.style.top = top + "px";
+    bannerStage.style.right = right + "px";
+    bannerStage.style.left = "auto";
+    bannerStage.style.bottom = "auto";
+    bannerStage.style.width = w + "px";
+  }
+  function notifDisplayParts(it, en) {
+    var srcName = String(it.sourceName || "").trim();
+    var rawTitle = String(it.title || "").trim();
+    var rawDetail = String(it.detail || "").trim();
+    var rawBody = String(it.body || "").trim();
+    if (it.kind === "done") rawDetail = rawDetail.replace(/^(?:\d+m\s*)?\d+s(?:\s*·\s*|$)/, "");
+    var isGenericDone = /^(回复已完成|Turn completed|Done)$/i.test(rawTitle);
+    if (it.sourceType === "session" && srcName) {
+      var sub = "", subCls = "";
+      var body = rawBody;
+      if (it.kind === "done") {
+        if (rawDetail) { sub = rawDetail; subCls = " is-meta"; }
+        else if (rawTitle && !isGenericDone && rawTitle !== srcName) { sub = rawTitle; subCls = " is-meta"; }
+        else if (!body) { sub = en ? "Turn completed" : "回复已完成"; subCls = " is-meta"; }
+      } else if (it.kind === "waiting") {
+        var wt = rawTitle && rawTitle !== srcName ? rawTitle : (en ? "Awaiting confirmation" : "等待你的确认");
+        sub = rawDetail && wt.indexOf(rawDetail) < 0 ? (wt + " · " + rawDetail) : wt;
+        subCls = " is-warn";
+      } else if (it.kind === "api_error" || it.kind === "unsent" || it.level === "error") {
+        var et = rawTitle && rawTitle !== srcName
+          ? rawTitle
+          : (it.kind === "unsent" ? (en ? "Message not delivered" : "消息未送达") : (en ? "Request error" : "请求异常"));
+        sub = rawDetail && et.indexOf(rawDetail) < 0 ? (et + " · " + rawDetail) : et;
+        subCls = " is-err";
+      } else if (rawTitle && rawTitle !== srcName) {
+        sub = rawDetail ? (rawTitle + " · " + rawDetail) : rawTitle;
+      } else if (rawDetail) {
+        sub = rawDetail;
+        subCls = " is-meta";
+      }
+      if (!body && rawDetail && sub !== rawDetail) body = rawDetail;
+      return { title: srcName, sub: sub, subCls: subCls, body: body };
+    }
+    return {
+      title: rawTitle || srcName || (en ? "Notification" : "通知"),
+      sub: rawDetail && rawDetail !== rawTitle && rawDetail !== rawBody ? rawDetail : "",
+      subCls: it.level === "error" ? " is-err" : it.level === "warn" ? " is-warn" : " is-meta",
+      body: rawBody || (!rawTitle ? rawDetail : ""),
+    };
+  }
+  function hideBannerById(id, instant) {
+    var rec = activeBanners.get(id);
+    if (!rec) return;
+    clearTimeout(rec.timer);
+    activeBanners.delete(id);
+    var el = rec.el;
+    var finish = function () {
+      if (el && el.isConnected) el.remove();
+      if (bannerStage && !activeBanners.size) {
+        try { bannerStage.hidePopover(); } catch (_) {}
+      }
+    };
+    if (instant || !el || !el.isConnected) return finish();
+    el.classList.add("is-leaving");
+    setTimeout(finish, 165);
+  }
+  function clearNotifBanners() {
+    Array.from(activeBanners.keys()).forEach(function (id) { hideBannerById(id, true); });
+  }
+  function showNotifBanner(it, opts) {
+    if (!it || document.hidden) return false;
+    opts = opts || {};
+    // Do not duplicate while the Notification Center stack is already open
+    if (openNotifPop && openNotifPop.box && openNotifPop.box.isConnected) return false;
+    if (!opts.force && !shouldPopFocus(it)) return false;
+    if (!opts.force && !opts.ephemeral && it.sourceType === "session" && !shouldNotifySession(it.sourceId, it.kind)) return false;
+    var en = enLang();
+    var id = String(it.id || ("b:" + Date.now() + ":" + Math.random().toString(36).slice(2, 6)));
+    if (activeBanners.has(id)) hideBannerById(id, true);
+    // Keep at most 3 simultaneous banners (oldest quietly retires into the bell stack)
+    while (activeBanners.size >= 3) {
+      var oldest = activeBanners.keys().next().value;
+      hideBannerById(oldest, false);
+    }
+    var stage = ensureBannerStage();
+    positionBannerStage();
+    var isSample = !!(it.meta && it.meta.sample) || !!opts.ephemeral;
+    var isRealSession = it.sourceType === "session" && it.sourceId && !isSample && it.sourceId.indexOf("sample:") !== 0;
+    var disp = notifDisplayParts(it, en);
+    var card = document.createElement("div");
+    card.className = "st-nf-card" + (isRealSession ? " is-jump" : "");
+    card.innerHTML =
+      '<button type="button" class="st-nf-x" data-ba="close" title="' + (en ? "Clear" : "清除") + '" aria-label="' + (en ? "Clear" : "清除") + '">' + NOTIF_CLOSE_SVG + "</button>" +
+      notifAppBadge(it) +
+      '<div class="st-nf-c">' +
+        '<div class="st-nf-r1">' +
+          '<span class="st-nf-title">' + escHtml(disp.title) + "</span>" +
+          '<span class="st-nf-time">' + escHtml(en ? "now" : "现在") + "</span>" +
+        "</div>" +
+        (disp.sub ? '<div class="st-nf-sub' + disp.subCls + '">' + escHtml(disp.sub) + "</div>" : "") +
+        (disp.body ? '<div class="st-nf-body">' + escHtml(disp.body) + "</div>" : "") +
+      "</div>";
+    var ttl = Number(opts.duration) || 10000;
+    var rec = { el: card, timer: 0, remaining: ttl, started: Date.now() };
+    function arm(ms) {
+      clearTimeout(rec.timer);
+      rec.remaining = ms;
+      rec.started = Date.now();
+      rec.timer = setTimeout(function () { hideBannerById(id, false); }, ms);
+    }
+    card.addEventListener("pointerenter", function () {
+      clearTimeout(rec.timer);
+      rec.remaining = Math.max(1800, rec.remaining - (Date.now() - rec.started));
+    });
+    card.addEventListener("pointerleave", function () {
+      if (activeBanners.has(id)) arm(Math.max(1800, rec.remaining));
+    });
+    card.addEventListener("click", function (e) {
+      e.preventDefault(); e.stopPropagation();
+      var xBtn = e.target.closest('[data-ba="close"]');
+      hideBannerById(id, false);
+      if (!opts.ephemeral) TSU_NOTIF.archive([id]);
+      if (!xBtn && isRealSession && it.sourceId && window.TSU_TERM && TSU_TERM.agent) {
+        if (it.kind === "waiting") TSU_TERM.openWaiting(it.sourceId);
+        else TSU_TERM.agent(it.sourceId);
+      }
+    });
+    stage.insertBefore(card, stage.firstChild);
+    activeBanners.set(id, rec);
+    try { if (!stage.matches(":popover-open")) stage.showPopover(); } catch (_) {}
+    arm(ttl);
+    return true;
+  }
+  window.addEventListener("resize", positionBannerStage);
+  function closeControlCenter() {
+    if (!openCtrlPop) return;
+    var cur = openCtrlPop;
+    openCtrlPop = null;
+    cur.events.abort();
+    if (cur.button && cur.button.isConnected) cur.button.classList.remove("on");
+    try { cur.box.hidePopover(); } catch (_) {}
+    cur.box.remove();
+  }
+  function toggleControlCenter(button, tw) {
+    var wasSame = openCtrlPop && openCtrlPop.box.isConnected && (!button || openCtrlPop.button === button);
+    closeControlCenter();
+    closeSessionNotifications();
+    if (wasSame) return;
+    var box = document.createElement("div");
+    box.className = "st-cc-pop";
+    box.setAttribute("popover", "manual");
+    box.setAttribute("role", "dialog");
+    box.setAttribute("aria-label", enLang() ? "Control Center" : "控制中心");
+    var events = new AbortController();
+    var previewNote = "", previewNoteT = 0;
+    function place() {
+      var vw = window.innerWidth;
+      var top = 34, right = 12;
+      if (button && button.isConnected) {
+        var r = button.getBoundingClientRect();
+        if (r.width && r.height) {
+          top = Math.round(r.bottom + 6);
+          right = Math.max(8, Math.round(vw - r.right));
+        }
+      }
+      box.style.top = top + "px";
+      box.style.right = right + "px";
+      box.style.left = "auto";
+      box.style.bottom = "auto";
+    }
+    function themeBucket() {
+      var cs = window.STUDIO && STUDIO.get ? STUDIO.get("colorScheme") : "auto";
+      if (!cs || cs === "auto") return "auto";
+      if (typeof cs === "object") return cs.type === "light" ? "light" : "dark";
+      var cur = window.STUDIO && STUDIO.scheme ? STUDIO.scheme() : null;
+      return cur && cur.type === "light" ? "light" : "dark";
+    }
+    function render() {
+      var en = enLang();
+      var fm = getFocusMode();
+      var det = getNotifDetail();
+      var fMeta = {
+        off: { sub: en ? "Alerts on" : "允许提醒", ico: CC_ICONS.bell, cls: "" },
+        work: { sub: en ? "Urgent only" : "仅等待与异常", ico: CC_ICONS.work, cls: "is-work" },
+        dnd: { sub: en ? "Silenced" : "已静音", ico: CC_ICONS.moon, cls: "is-dnd" },
+      }[fm];
+      var fRows = [
+        ["off", en ? "Standard" : "标准", en ? "Follows detail" : "按详细度弹出", CC_ICONS.bell],
+        ["work", en ? "Focus" : "专注", en ? "Waiting & errors" : "仅等待与异常", CC_ICONS.work],
+        ["dnd", en ? "Do Not Disturb" : "勿扰", en ? "Silent" : "全部静默", CC_ICONS.moon],
+      ];
+      var detSub = det === "verbose"
+        ? (en ? "All incl. active" : "含前台全部")
+        : (en ? "Background only" : "仅后台会话");
+      var osNotifyOn = !!(window.STUDIO && STUDIO.get && (STUDIO.get("agentNotify") || "off") !== "off");
+      var tb = themeBucket();
+      box.innerHTML =
+        '<div class="st-cc-card">' +
+          '<div class="st-cc-fhd">' +
+            '<span class="st-cc-ico ' + fMeta.cls + '">' + fMeta.ico + "</span>" +
+            '<div class="st-cc-ftxt">' +
+              '<div class="st-cc-ftitle">' + (en ? "Focus" : "专注模式") + "</div>" +
+              '<div class="st-cc-fsub">' + fMeta.sub + "</div>" +
+            "</div>" +
+          "</div>" +
+          '<div class="st-cc-fopts" role="radiogroup">' +
+            fRows.map(function (r) {
+              var on = fm === r[0];
+              return '<button type="button" role="radio" aria-checked="' + on + '" class="st-cc-fopt is-m-' + r[0] + (on ? " on" : "") + '" data-ca="focus" data-v="' + r[0] + '">' +
+                '<span class="st-cc-foi">' + r[3] + "</span>" +
+                '<span>' + escHtml(r[1]) + "</span>" +
+                '<span class="st-cc-fod">' + escHtml(r[2]) + "</span>" +
+              "</button>";
+            }).join("") +
+          "</div>" +
+        "</div>" +
+        '<div class="st-cc-card st-cc-detcard">' +
+          '<div class="st-cc-dethd">' +
+            '<span class="st-cc-albl">' + (en ? "Notification detail" : "通知详细度") + "</span>" +
+            '<span class="st-cc-detsub">' + escHtml(detSub) + "</span>" +
+          "</div>" +
+          '<div class="st-cc-seg is-full" role="radiogroup" aria-label="' + (en ? "Notification detail" : "通知详细度") + '">' +
+            [["recommended", en ? "Recommended" : "推荐"], ["verbose", en ? "Most detailed" : "最详细"]].map(function (o) {
+              var on = det === o[0];
+              return '<button type="button" role="radio" aria-checked="' + on + '" class="st-cc-segb' + (on ? " on" : "") + '" data-ca="detail" data-v="' + o[0] + '">' + escHtml(o[1]) + "</button>";
+            }).join("") +
+          "</div>" +
+        "</div>" +
+        '<div class="st-cc-grid">' +
+          '<button type="button" class="st-cc-tile" data-ca="os-notify" aria-pressed="' + osNotifyOn + '">' +
+            '<span class="st-cc-ico' + (osNotifyOn ? " is-on" : "") + '">' + CC_ICONS.push + "</span>" +
+            '<div class="st-cc-ftxt">' +
+              '<div class="st-cc-tname">' + (en ? "OS Alerts" : "系统推送") + "</div>" +
+              '<div class="st-cc-tsub">' + (osNotifyOn ? (en ? "On" : "已开启") : (en ? "Off" : "已关闭")) + "</div>" +
+            "</div>" +
+          "</button>" +
+          '<button type="button" class="st-cc-tile" data-ca="test-banner">' +
+            '<span class="st-cc-ico">' + CC_ICONS.spark + "</span>" +
+            '<div class="st-cc-ftxt">' +
+              '<div class="st-cc-tname">' + (en ? "Test Banner" : "预览横幅") + "</div>" +
+              '<div class="st-cc-tsub">' + escHtml(previewNote || (en ? "Preview pop" : "试弹一条")) + "</div>" +
+            "</div>" +
+          "</button>" +
+        "</div>" +
+        '<div class="st-cc-card st-cc-appcard">' +
+          '<span class="st-cc-albl">' + (en ? "Appearance" : "外观") + "</span>" +
+          '<div class="st-cc-seg" role="radiogroup">' +
+            [["auto", en ? "Auto" : "自动"], ["light", en ? "Light" : "浅色"], ["dark", en ? "Dark" : "深色"]].map(function (o) {
+              return '<button type="button" class="st-cc-segb' + (tb === o[0] ? " on" : "") + '" data-ca="theme" data-v="' + o[0] + '">' + escHtml(o[1]) + "</button>";
+            }).join("") +
+          "</div>" +
+        "</div>";
+      place();
+    }
+    box.addEventListener("click", function (e) {
+      var b = e.target.closest("[data-ca]");
+      if (!b) return;
+      e.preventDefault(); e.stopPropagation();
+      var act = b.dataset.ca, en = enLang();
+      if (act === "focus") {
+        setFocusMode(b.dataset.v);
+        render();
+      } else if (act === "detail") {
+        setNotifDetail(b.dataset.v);
+        render();
+      } else if (act === "os-notify" && window.STUDIO && STUDIO.setv) {
+        var curOn = (STUDIO.get("agentNotify") || "off") !== "off";
+        STUDIO.setv("agentNotify", curOn ? "off" : "done");
+        render();
+      } else if (act === "theme" && window.STUDIO && STUDIO.setv) {
+        var tv = b.dataset.v;
+        STUDIO.setv("colorScheme", tv === "auto" ? "auto" : tv === "light" ? "paimon-light" : "paimon-dark");
+        setTimeout(render, 20);
+      } else if (act === "test-banner") {
+        var fm = getFocusMode();
+        if (fm === "dnd") {
+          clearTimeout(previewNoteT);
+          previewNote = en ? "Silenced by DND" : "勿扰已静默";
+          render();
+          previewNoteT = setTimeout(function () {
+            previewNote = "";
+            if (openCtrlPop && openCtrlPop.box === box) render();
+          }, 2200);
+          return;
+        }
+        closeControlCenter();
+        var isWork = fm === "work";
+        showNotifBanner({
+          id: "preview:" + Date.now(),
+          sourceType: "session",
+          sourceId: "sample:preview",
+          sourceName: isWork ? (en ? "Release Pipeline" : "发布脚本示例会话") : (en ? "UI Polish Session" : "界面优化示例会话"),
+          connector: isWork ? "claude" : "agy",
+          kind: isWork ? "waiting" : "done",
+          level: isWork ? "warn" : "success",
+          title: isWork ? (en ? "Awaiting confirmation" : "等待你的确认") : (en ? "UI Polish Session" : "界面优化示例会话"),
+          detail: isWork
+            ? (en ? "Command" : "运行命令")
+            : (en ? "38s · edited app.js, style.css · 2 cmds" : "38s · 改 app.js, style.css · 2 命令"),
+          body: isWork
+            ? (en ? "npm run build && git status — Focus mode only surfaces waiting & error banners." : "npm run build && git status —— 专注模式下仅弹出等待确认与异常横幅，其余静默收入铃铛。")
+            : (en ? "Replaced generic completion banners with the actual final reply excerpt and edited files. Hover to pause." : "已将泛泛的「回复已完成」改为真实回复摘要与改动文件统计，悬停可暂停倒计时，点击直达会话。"),
+          at: Date.now(),
+        }, { ephemeral: true });
+      }
+    });
+    document.body.appendChild(box);
+    if (button) button.classList.add("on");
+    openCtrlPop = { button: button, tw: tw, box: box, events: events, render: render };
+    render();
+    try { box.showPopover({ source: button || undefined }); } catch (_) { box.showPopover(); }
+    place();
+    document.addEventListener("pointerdown", function (e) {
+      var hitBtn = e.target.closest && e.target.closest('.st-lay button[data-l="control"]');
+      if (!box.contains(e.target) && !hitBtn) closeControlCenter();
+    }, { capture: true, signal: events.signal });
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape" || e.code === "Escape") { e.preventDefault(); e.stopPropagation(); closeControlCenter(); }
+    }, { capture: true, signal: events.signal });
+    window.addEventListener("resize", place, { signal: events.signal });
+    box.addEventListener("toggle", function (e) {
+      if (e.newState === "closed" && openCtrlPop && openCtrlPop.box === box) closeControlCenter();
+    });
+  }
+  function syncNotifButtons() {
+    var info = TSU_NOTIF.stats();
+    publishFgWin(false);
+    var fm = getFocusMode(), det = getNotifDetail(), en = enLang();
+    var tip = notifButtonTitle(info) + (fm === "dnd" ? (en ? " · Do Not Disturb" : " · 勿扰中") : fm === "work" ? (en ? " · Focus" : " · 专注中") : "");
+    var ctrlTip = (en ? "Control Center" : "控制中心")
+      + (fm === "dnd" ? (en ? " · Do Not Disturb" : " · 勿扰") : fm === "work" ? (en ? " · Focus" : " · 专注") : "")
+      + (det === "verbose" ? (en ? " · Most detailed" : " · 最详细") : "");
+    document.querySelectorAll('.st-lay button[data-l="notifications"]').forEach(function (b) {
+      b.classList.toggle("has-unread", info.unread > 0);
+      b.classList.toggle("has-err", info.unread > 0 && info.hasErr && fm !== "dnd");
+      b.classList.toggle("is-dnd", fm === "dnd");
+      b.classList.toggle("on", !!(openNotifPop && openNotifPop.button === b && openNotifPop.box.isConnected));
+      b.title = tip;
+      b.setAttribute("aria-label", tip);
+    });
+    document.querySelectorAll('.st-lay button[data-l="control"]').forEach(function (b) {
+      b.classList.remove("is-focus-work", "is-focus-dnd");
+      b.classList.toggle("on", !!(openCtrlPop && openCtrlPop.button === b && openCtrlPop.box.isConnected));
+      b.title = ctrlTip;
+      b.setAttribute("aria-label", ctrlTip);
+    });
+    // Pop transient banner for newly arriving live delivery failures (after initial startup grace)
+    var nowMs = Date.now();
+    TSU_NOTIF.allItems({ includeHidden: false, unreadOnly: true }).forEach(function (it) {
+      if (!it.isLiveFail) return;
+      if (seenLiveFailIds.has(it.id)) return;
+      seenLiveFailIds.add(it.id);
+      if (nowMs - notifBootAt > 3000 && shouldNotifySession(it.sourceId) && shouldPopFocus(it)) showNotifBanner(it);
+    });
+    if (openNotifPop && openNotifPop.box.isConnected) {
+      openNotifPop.render();
+    }
+    if (openCtrlPop && openCtrlPop.box.isConnected) {
+      openCtrlPop.render();
+    }
+  }
+  function closeSessionNotifications() {
+    if (!openNotifPop) return;
+    var cur = openNotifPop;
+    openNotifPop = null;
+    cur.events.abort();
+    if (cur.button && cur.button.isConnected) cur.button.classList.remove("on");
+    try { cur.box.hidePopover(); } catch (_) {}
+    cur.box.remove();
+  }
+  function toggleGlobalNotifications(button, tw) {
+    var wasSame = openNotifPop && openNotifPop.box.isConnected && (!button || openNotifPop.button === button);
+    closeSessionNotifications();
+    closeControlCenter();
+    if (wasSame) return;
+    clearNotifBanners();
+    TSU_NOTIF.hydrate(false);
+    var box = document.createElement("div");
+    box.className = "st-notif-pop";
+    box.setAttribute("popover", "manual");
+    box.setAttribute("role", "dialog");
+    box.setAttribute("aria-label", enLang() ? "Notifications" : "通知");
+    var expanded = new Set();
+    var events = new AbortController();
+    function place() {
+      var vw = window.innerWidth, vh = window.innerHeight;
+      var w = Math.max(296, Math.min(368, vw - 16));
+      var top = 34, right = 6;
+      if (button && button.isConnected) {
+        var r = button.getBoundingClientRect();
+        if (r.width && r.height) {
+          top = Math.round(r.bottom + 4);
+          right = Math.max(4, Math.round(vw - r.right - 6));
+        }
+      }
+      var mh = Math.max(160, Math.min(620, vh - top - 10));
+      box.style.top = top + "px";
+      box.style.right = right + "px";
+      box.style.left = "auto";
+      box.style.bottom = "auto";
+      box.style.width = w + "px";
+      box.style.maxHeight = mh + "px";
+    }
+    function cardHtml(it, en, stackMore, groupKey) {
+      var isSample = !!(it.meta && it.meta.sample);
+      var isRealSession = it.sourceType === "session" && it.sourceId && !isSample && it.sourceId.indexOf("sample:") !== 0;
+      var disp = notifDisplayParts(it, en);
+      var acts = "";
+      if (!stackMore && it.kind === "unsent" && it.isLiveFail) {
+        var pane = findPaneByAid(it.sourceId);
+        var btns = [];
+        if (pane && pane.program && pane.program.jumpUnsent) btns.push('<button type="button" class="st-nf-act" data-na="jump">' + (en ? "Show" : "查看") + "</button>");
+        if (it.retryable) btns.push('<button type="button" class="st-nf-act" data-na="retry">' + (en ? "Retry" : "重试") + "</button>");
+        if (it.local && pane && pane.program && pane.program.editUnsent) btns.push('<button type="button" class="st-nf-act" data-na="edit">' + (en ? "Edit" : "取回草稿") + "</button>");
+        if (it.cancelable) btns.push('<button type="button" class="st-nf-act is-danger" data-na="cancel">' + (en ? "Remove" : "移除") + "</button>");
+        if (btns.length) acts = '<div class="st-nf-acts">' + btns.join("") + "</div>";
+      }
+      var closeAct = stackMore ? 'data-na="clear-group" data-gk="' + escHtml(groupKey) + '"' : 'data-na="dismiss"';
+      var closeTip = stackMore ? (en ? "Clear all in stack" : "清除这组通知") : (en ? "Clear" : "清除");
+      return '<div class="st-nf-card' + (isRealSession && !stackMore ? " is-jump" : "") + (stackMore ? " is-stack-top" : "") + '"' +
+        ' data-nid="' + escHtml(it.id) + '" data-aid="' + escHtml(it.sourceId || "") + '"' +
+        (isRealSession ? ' data-real="1"' : "") + (it.kind === "waiting" ? ' data-waiting="1"' : "") +
+        (groupKey ? ' data-gk="' + escHtml(groupKey) + '"' : "") +
+        (it.li != null ? ' data-li="' + escHtml(String(it.li)) + '"' : "") +
+        (it.qAt != null ? ' data-at="' + escHtml(String(it.qAt)) + '"' : "") + ">" +
+        '<button type="button" class="st-nf-x" ' + closeAct + ' title="' + closeTip + '" aria-label="' + closeTip + '">' + NOTIF_CLOSE_SVG + "</button>" +
+        notifAppBadge(it) +
+        '<div class="st-nf-c">' +
+          '<div class="st-nf-r1">' +
+            '<span class="st-nf-title">' + escHtml(disp.title) + "</span>" +
+            '<span class="st-nf-time">' + escHtml(formatNotifTime(it.at)) + "</span>" +
+          "</div>" +
+          (disp.sub ? '<div class="st-nf-sub' + disp.subCls + '">' + escHtml(disp.sub) + "</div>" : "") +
+          (disp.body ? '<div class="st-nf-body">' + escHtml(disp.body) + "</div>" : "") +
+          (stackMore > 0 ? '<div class="st-nf-more">' + (en ? (stackMore + " more notification" + (stackMore > 1 ? "s" : "")) : ("还有 " + stackMore + " 条通知")) + "</div>" : "") +
+          acts +
+        "</div></div>";
+    }
+    var curGroups = new Map();
+    function render() {
+      var en = enLang();
+      var items = TSU_NOTIF.allItems({ includeHidden: false, unreadOnly: true });
+      curGroups.clear();
+      var html = "";
+      if (!items.length) {
+        expanded.clear();
+        html = '<div class="st-nf-empty">' + (en ? "No Notifications" : "没有通知") + "</div>";
+      } else {
+        var order = [];
+        items.forEach(function (it) {
+          var gm = notifGroupMeta(it, en);
+          var g = curGroups.get(gm.key);
+          if (!g) {
+            g = { key: gm.key, label: gm.label, items: [] };
+            curGroups.set(gm.key, g);
+            order.push(g);
+          }
+          g.items.push(it);
+        });
+        Array.from(expanded).forEach(function (k) {
+          var g = curGroups.get(k);
+          if (!g || g.items.length < 2) expanded.delete(k);
+        });
+        html += '<div class="st-nf-top">' +
+          '<button type="button" class="st-nf-pill" data-na="clear-all">' + (en ? "Clear All" : "全部清除") + "</button>" +
+          '</div><div class="st-nf-list">';
+        order.forEach(function (g) {
+          if (g.items.length === 1) {
+            html += cardHtml(g.items[0], en, 0, g.key);
+          } else if (expanded.has(g.key)) {
+            html += '<div class="st-nf-group is-open" data-gk="' + escHtml(g.key) + '">' +
+              '<div class="st-nf-ghd">' +
+                '<span class="st-nf-gtitle">' + escHtml(g.label) + "</span>" +
+                '<button type="button" class="st-nf-pill is-sm" data-na="collapse-group" data-gk="' + escHtml(g.key) + '">' + NOTIF_COLLAPSE_SVG + "<span>" + (en ? "Show Less" : "收起") + "</span></button>" +
+                '<button type="button" class="st-nf-circ" data-na="clear-group" data-gk="' + escHtml(g.key) + '" title="' + (en ? "Clear" : "清除") + '" aria-label="' + (en ? "Clear" : "清除") + '">' + NOTIF_CLOSE_SVG + "</button>" +
+              "</div>" +
+              '<div class="st-nf-gcards">' + g.items.map(function (it) { return cardHtml(it, en, 0, g.key); }).join("") + "</div></div>";
+          } else {
+            var depth = g.items.length >= 3 ? 2 : 1;
+            html += '<div class="st-nf-stack is-d' + depth + '" data-gk="' + escHtml(g.key) + '">' +
+              (depth === 2 ? '<div class="st-nf-deck st-nf-deck2" aria-hidden="true"></div>' : "") +
+              '<div class="st-nf-deck st-nf-deck1" aria-hidden="true"></div>' +
+              cardHtml(g.items[0], en, g.items.length - 1, g.key) +
+              "</div>";
+          }
+        });
+        html += "</div>";
+      }
+      var prevScroll = box.querySelector(".st-nf-list")?.scrollTop || 0;
+      box.innerHTML = html;
+      var listEl = box.querySelector(".st-nf-list");
+      if (listEl && prevScroll) listEl.scrollTop = prevScroll;
+      place();
+    }
+    function findPaneByAid(aid) {
+      if (!aid || !window.TSU_TERM || !TSU_TERM.panes) return null;
+      var all = TSU_TERM.panes();
+      for (var i = 0; i < all.length; i++) {
+        if (all[i] && all[i].program && all[i].program.agentId === aid) return all[i];
+      }
+      return null;
+    }
+    function animateOut(el, done) {
+      if (!el || el.classList.contains("is-leaving")) return done();
+      el.classList.add("is-leaving");
+      setTimeout(done, 145);
+    }
+    function archiveAndMaybeClose(ids) {
+      var idSet = new Set(ids);
+      var hasLeft = TSU_NOTIF.allItems({ includeHidden: false, unreadOnly: true }).some(function (x) { return !idSet.has(x.id); });
+      if (!hasLeft) closeSessionNotifications();
+      TSU_NOTIF.archive(ids);
+    }
+    box.addEventListener("click", function (e) {
+      var btn = e.target.closest("[data-na]");
+      if (btn) {
+        e.preventDefault(); e.stopPropagation();
+        var act = btn.dataset.na;
+        if (act === "clear-all") {
+          var topEl = box.querySelector(".st-nf-top");
+          if (topEl) { topEl.style.transition = "opacity 120ms ease"; topEl.style.opacity = "0"; topEl.style.pointerEvents = "none"; }
+          animateOut(box.querySelector(".st-nf-list"), function () {
+            closeSessionNotifications();
+            TSU_NOTIF.clear();
+          });
+          return;
+        }
+        if (act === "collapse-group") {
+          expanded.delete(btn.dataset.gk || "");
+          render();
+          return;
+        }
+        if (act === "clear-group") {
+          var gk = btn.dataset.gk || "", grp = curGroups.get(gk);
+          if (!grp) return;
+          var ids = grp.items.map(function (x) { return x.id; });
+          var hostEl = btn.closest(".st-nf-stack, .st-nf-group");
+          expanded.delete(gk);
+          animateOut(hostEl, function () { archiveAndMaybeClose(ids); });
+          return;
+        }
+        var card = btn.closest(".st-nf-card");
+        if (!card) return;
+        var nid = card.dataset.nid, aid = card.dataset.aid || "";
+        var li = card.dataset.li != null ? +card.dataset.li : undefined;
+        var qAt = card.dataset.at != null ? +card.dataset.at : undefined;
+        var rt = aid && window.TSU_AGENTS && TSU_AGENTS.runtime ? TSU_AGENTS.runtime(aid) : null;
+        var pane = findPaneByAid(aid);
+        if (act === "dismiss") {
+          animateOut(card, function () { archiveAndMaybeClose([nid]); });
+        } else if (act === "jump") {
+          TSU_NOTIF.archive([nid]);
+          if (pane?.win?.ws?.show) {
+            pane.win.ws.show(pane);
+            if (pane.win.ws.active === pane) pane.readPinnedReply();
+          }
+          if (pane && pane.program && pane.program.jumpUnsent) pane.program.jumpUnsent(qAt, li);
+          closeSessionNotifications();
+        } else if (act === "retry" && rt) {
+          if (rt.retryOne && li !== undefined) rt.retryOne(li, qAt);
+          else if (rt.retryQueued) rt.retryQueued();
+          if (pane && pane.program && pane.program.refreshStatus) pane.program.refreshStatus();
+          render();
+        } else if (act === "edit") {
+          TSU_NOTIF.archive([nid]);
+          if (pane && pane.program && pane.program.editUnsent && li !== undefined) pane.program.editUnsent(li, qAt);
+          closeSessionNotifications();
+        } else if (act === "cancel" && rt && rt.cancelUnsent && li !== undefined) {
+          rt.cancelUnsent(li, qAt);
+          if (pane && pane.program && pane.program.refreshStatus) pane.program.refreshStatus();
+          if (!TSU_NOTIF.allItems({ includeHidden: false, unreadOnly: true }).length) closeSessionNotifications();
+          syncNotifButtons();
+        }
+        return;
+      }
+      var stk = e.target.closest(".st-nf-stack");
+      if (stk && stk.dataset.gk) {
+        expanded.add(stk.dataset.gk);
+        render();
+        return;
+      }
+      var hitCard = e.target.closest(".st-nf-card");
+      if (hitCard && hitCard.dataset.nid) {
+        var cid = hitCard.dataset.nid, caid = hitCard.dataset.aid || "";
+        if (hitCard.dataset.real === "1" && caid && window.TSU_TERM && TSU_TERM.agent) {
+          TSU_NOTIF.archive([cid]);
+          closeSessionNotifications();
+          if (hitCard.dataset.waiting) TSU_TERM.openWaiting(caid);
+          else TSU_TERM.agent(caid);
+        } else {
+          animateOut(hitCard, function () { archiveAndMaybeClose([cid]); });
+        }
+      }
+    });
+    document.body.appendChild(box);
+    if (button) button.classList.add("on");
+    openNotifPop = { button: button, tw: tw, box: box, events: events, render: render };
+    render();
+    try { box.showPopover({ source: button || undefined }); } catch (_) { box.showPopover(); }
+    place();
+    document.addEventListener("pointerdown", function (e) {
+      var hitBell = e.target.closest && e.target.closest('.st-lay button[data-l="notifications"]');
+      if (!box.contains(e.target) && !hitBell) closeSessionNotifications();
+    }, { capture: true, signal: events.signal });
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape" || e.code === "Escape") { e.preventDefault(); e.stopPropagation(); closeSessionNotifications(); }
+    }, { capture: true, signal: events.signal });
+    window.addEventListener("resize", place, { signal: events.signal });
+    box.addEventListener("toggle", function (e) {
+      if (e.newState === "closed" && openNotifPop && openNotifPop.box === box) closeSessionNotifications();
+    });
+  }
+  function toggleSessionNotifications(pane, button) { return toggleGlobalNotifications(button, pane && pane.win); }
   function footerPopover(P, button, kind) {
     const old = P.el.querySelector(".connector-footer-pop");
     if (old) {
@@ -3418,10 +6366,19 @@
     const box = document.createElement("div");
     box.className = "connector-footer-pop st-footer-popover " + kind;
     box.setAttribute("popover", "manual");
-    box.style.cssText = "position:fixed;inset:auto;margin:0;white-space:pre;font:" + getComputedStyle(button).font;
+    const cs = getComputedStyle(button);
+    box.style.cssText = "position:fixed;inset:auto;margin:0;white-space:pre;";
+    box.style.fontFamily = cs.fontFamily;
+    box.style.fontSize = cs.fontSize;
+    box.style.lineHeight = cs.lineHeight;
+    box.style.fontWeight = cs.fontWeight;
+    box.style.fontStyle = cs.fontStyle;
+    box.style.letterSpacing = cs.letterSpacing;
+    box.style.webkitFontSmoothing = cs.webkitFontSmoothing;
+    box.style.textRendering = cs.textRendering;
     const triggerKey = button.dataset.footerChoice;
     const events = new AbortController();
-    function close() { events.abort(); box.hidePopover(); box.remove(); }
+    function close() { events.abort(); if (box.isConnected) { box.hidePopover(); box.remove(); } }
     function place(anchor, column, centered = false) {
       const rect = anchor.getBoundingClientRect();
       const bottom = composerRuleY(anchor) ?? rect.top - 5;
@@ -3438,19 +6395,422 @@
         if (!box.contains(e.target) && !button.contains(e.target) && !(hit && P.el.contains(hit) && hit.dataset.footerChoice === triggerKey)) close();
       }, {capture:true, signal:events.signal});
       document.addEventListener("keydown", e => {
-        if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); }
+        if (e.key === "Escape" || e.code === "Escape") { e.preventDefault(); e.stopPropagation(); close(); }
       }, {capture:true, signal:events.signal});
       box.addEventListener("toggle", e => { if (e.newState === "closed") { events.abort(); box.remove(); } });
     }
     return {box, show, place, close};
   }
+  function serviceTierItem() {
+    const key = "codex.serviceTier";
+    const checked = cfg.connectorFooter?.[key] !== "off";
+    return {
+      label: enLang() ? "Service tier" : "服务档位", checked,
+      icon: window.STUDIO?.menuIcons?.().sliders, sym: "bolt",
+      run() {
+        A.setCfg("connectorFooter", {...cfg.connectorFooter, [key]:checked ? "off" : "on"});
+        allPanes().forEach(p => {
+          if (p.program?.agentId && A.runtime(p.program.agentId)?.agent?.connector === "codex") p.renderNow?.();
+        });
+      }
+    };
+  }
+  // Both views use the same per-thread controls. Repainting the working
+  // line replaces the terminal trigger, so resolve it again before placing.
+  function showEffortTier(P, rt, button, pointer = false) {
+    if (rt.readOnly) return;
+    const popup = footerPopover(P, button, "cx-effort-tier");
+    if (!popup) return;
+    const {box, close} = popup;
+    // WebKit can carry the composer's focus ring across programmatic focus.
+    box.classList.toggle("pointer-choice", pointer);
+    const selector = button.dataset.footerChoice ? '[data-footer-choice="#cx-select-effort"]' : '.gv-bar [data-c="effort"]';
+    const columns = [];
+    function column(title, entries, selected, apply) {
+      const group = document.createElement("div");
+      let saving = false;
+      group.setAttribute("role", "radiogroup");
+      group.setAttribute("aria-label", title);
+      const heading = document.createElement("div");
+      heading.className = "st-dim";
+      heading.textContent = title;
+      group.append(heading);
+      const choices = entries.map(([value, label]) => {
+        const item = document.createElement("button");
+        item.type = "button";
+        item.setAttribute("role", "radio");
+        item.textContent = label;
+        item.onclick = async e => {
+          e.stopPropagation();
+          if (saving || selected() === value) return;
+          saving = true;
+          group.setAttribute("aria-busy", "true");
+          try { await apply(value); }
+          catch (err) { P.flash(err.message, 4000); }
+          finally {
+            saving = false;
+            group.removeAttribute("aria-busy");
+            refresh();
+          }
+        };
+        group.append(item);
+        return {item, value};
+      });
+      if (choices.length) {
+        columns.push({choices, selected});
+        box.append(group);
+      }
+    }
+    function refresh() {
+      if (!box.isConnected) return;
+      const anchor = P.el.querySelector(selector);
+      if (!anchor?.getClientRects().length) { close(); return; }
+      for (const {choices, selected} of columns) {
+        const current = selected();
+        const index = Math.max(0, choices.findIndex(x => x.value === current));
+        choices.forEach(({item, value}, i) => {
+          item.setAttribute("aria-checked", String(value === current));
+          item.tabIndex = i === index ? 0 : -1;
+        });
+      }
+      popup.place(anchor, null, true);
+    }
+    box.addEventListener("keydown", e => {
+      box.classList.remove("pointer-choice");
+      const index = columns.findIndex(c => c.choices.some(x => x.item === e.target));
+      if (index < 0) return;
+      const {choices} = columns[index];
+      const i = choices.findIndex(x => x.item === e.target);
+      let next;
+      if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+        const other = columns[index + (e.key === "ArrowRight" ? 1 : -1)];
+        next = other?.choices.find(x => x.item.tabIndex === 0);
+      } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        next = choices[(i + (e.key === "ArrowDown" ? 1 : -1) + choices.length) % choices.length];
+      } else if (e.key === "Tab") { close(); return; }
+      else return;
+      e.preventDefault();
+      e.stopPropagation();
+      next?.item.focus({preventScroll:true});
+    });
+    box.addEventListener("pointerdown", e => {
+      box.classList.add("pointer-choice");
+      e.stopPropagation();
+    });
+    function showChoices(levels) {
+      const current = rt.currentEffort();
+      if (current && !levels.includes(current)) levels.push(current);
+      const previous = columns[0]?.choices;
+      if (previous && previous.length === levels.length && previous.every((x,i) => x.value === levels[i])) {
+        refresh();
+        return;
+      }
+      box.replaceChildren();
+      columns.length = 0;
+      column("Effort", levels.map(level => [level, level]), rt.currentEffort, rt.setEffort);
+      column("Service tier", [[false, "Default"], [true, "Fast"]], rt.currentFast, rt.setFast);
+      refresh();
+      box.style.visibility = "";
+      box.querySelector('button[tabindex="0"]')?.focus({preventScroll:true});
+    }
+    // Keep Escape and outside clicks live even on a cold catalog. Subsequent
+    // reads just refresh the checkmarks without replacing the focused item.
+    box.style.visibility = "hidden";
+    box.refreshDetails = refresh;
+    popup.show();
+    const cached = rt.efforts();
+    if (cached.length) showChoices(cached);
+    rt.prepareEffort().then(() => {
+      if (box.isConnected) showChoices(rt.efforts());
+    }).catch(err => {
+      if (!box.isConnected) return;
+      if (!columns.length) close();
+      P.flash(err.message, 4000);
+    });
+  }
+  var qtChartUid = 0;
+  // Shared by quota history and system throughput. Only quotas have cycle resets.
+  function timelineCard({mode, choices = [], switchOnPlot = true, secondary, onSelect, isAlt, pts, tStart, spanMs, dataEnd, now,
+    yMin, yMax, gapMs, label, fmtVal, fmtTime, multiDay, ticks, snap = false, resetBetween = () => false}, previous) {
+    // Keep the controls, plot and hover target mounted for the life of a popover.
+    var card = previous || document.createElement("div");
+    var uid = card.chartId || (card.chartId = "qtg" + (++qtChartUid) + "_");
+    var W = 300, H = 44, padT = 2.5, padB = 2.5;
+    var plotH = H - padT - padB;
+    var fracOf = function (t) { return Math.max(0, Math.min(1, (t - tStart) / spanMs)); };
+    var xOf = function (t) { return fracOf(t) * W; };
+    var yOf = function (v) { return padT + (1 - Math.max(0, Math.min(1, (v - yMin) / (yMax - yMin)))) * plotH; };
+    var ns = "http://www.w3.org/2000/svg";
+    if (!previous) {
+      card.className = "qt-card";
+      card.innerHTML = '<div class="qt-bar"><span class="qt-sws"></span><span class="qt-stag"></span></div>' +
+        '<div class="qt-plot"><svg class="qt-svg" viewBox="0 0 300 44" preserveAspectRatio="none"></svg></div>' +
+        '<div class="qt-xaxis"></div>';
+      const sws = card.querySelector(".qt-sws");
+      choices.forEach(([key, text],idx) => {
+        if (idx) {
+          const sep = document.createElement("span");
+          sep.className = "qt-sw-sep";
+          sep.textContent = "/";
+          sws.append(sep);
+        }
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "qt-sw";
+        btn.dataset.mode = key;
+        btn.textContent = text;
+        btn.onclick = e => {
+          e.stopPropagation();
+          if (key !== card.dataset.mode) onSelect?.(key);
+        };
+        sws.append(btn);
+      });
+    }
+    card.dataset.mode = mode;
+    card.classList.remove("is-scrub");
+    for (const btn of card.querySelectorAll(".qt-sw")) {
+      const active = btn.dataset.mode === mode;
+      btn.classList.toggle("on",active);
+      btn.setAttribute("aria-pressed", String(active));
+    }
+    const stag = card.querySelector(".qt-stag");
+    stag.classList.toggle("is-alt",!!isAlt);
+    if (stag.textContent !== label) stag.textContent = label;
+    const plot = card.querySelector(".qt-plot");
+    if (switchOnPlot && onSelect && choices.length > 1) plot.onclick = e => {
+      e.stopPropagation();
+      onSelect(choices[0][0] === mode ? choices[1][0] : choices[0][0]);
+    };
+    const svg = plot.querySelector(".qt-svg");
+    const drawing = document.createDocumentFragment();
+    function el(tag, attrs, parent) {
+      var n = document.createElementNS(ns, tag);
+      if (attrs) Object.keys(attrs).forEach(k => n.setAttribute(k, String(attrs[k])));
+      if (parent) parent.appendChild(n);
+      return n;
+    }
+    var defs = el("defs", null, drawing);
+    var midY = yOf((yMin + yMax) / 2).toFixed(1);
+    el("line", { class: "qt-grid", x1: 0, x2: W, y1: midY, y2: midY }, drawing);
+
+    ticks.forEach(function (tk) {
+      if (tk.frac <= 0.001 || tk.frac >= 0.999) return;
+      var tx = (tk.frac * W).toFixed(1);
+      el("line", { class: "qt-xtick", x1: tx, x2: tx, y1: H - (tk.label ? 3.5 : 2), y2: H }, drawing);
+    });
+
+    function drawSeries(pts, index) {
+      if (!pts.length) return;
+      var gid = uid + index;
+      var lg = el("linearGradient", { id: gid, x1: "0", y1: "0", x2: "0", y2: "1" }, defs);
+      el("stop", { offset: "0%", "stop-color": "currentColor", "stop-opacity": "0.08" }, lg);
+      el("stop", { offset: "100%", "stop-color": "currentColor", "stop-opacity": "0" }, lg);
+      var g = el("g", { class: "qt-series qt-series-" + index, opacity: "0.88" }, drawing);
+      var runs = [], gaps = [], steps = [];
+      var cur = [pts[0]];
+      for (var i = 1; i < pts.length; i++) {
+        var a = pts[i - 1], b = pts[i];
+        var isReset = resetBetween(a,b);
+        var dt = b.t - a.t;
+        var isGap = dt > gapMs && !(a.anchorAge && a.anchorAge <= gapMs);
+        if (b.gap) {
+          runs.push(cur);
+          cur = [b];
+        } else if (isReset) {
+          if (!isGap) cur.push({ t: b.t, v: a.v });
+          runs.push(cur);
+          if (isGap) gaps.push([a, { t: b.t, v: a.v }]);
+          steps.push({ t: b.t, v0: a.v, v1: b.v });
+          cur = [b];
+        } else if (isGap) {
+          runs.push(cur);
+          gaps.push([a, b]);
+          cur = [b];
+        } else {
+          cur.push(b);
+        }
+      }
+      runs.push(cur);
+      var baseY = H.toFixed(1);
+      runs.forEach(function (run) {
+        if (run.length < 2) {
+          if (snap && run[0] !== pts.at(-1))
+            el("circle", {cx:xOf(run[0].t), cy:yOf(run[0].v), r:1.2, fill:"currentColor"}, g);
+          return;
+        }
+        var coords = run.map(p => xOf(p.t).toFixed(1) + "," + yOf(p.v).toFixed(1));
+        var dLine = "M" + coords.join(" L");
+        var dArea = dLine + " L" + xOf(run[run.length - 1].t).toFixed(1) + "," + baseY + " L" + xOf(run[0].t).toFixed(1) + "," + baseY + " Z";
+        el("path", { d: dArea, fill: "url(#" + gid + ")" }, g);
+        el("path", {
+          d: dLine, fill: "none", stroke: "currentColor",
+          "stroke-width": "1.35",
+          "stroke-linejoin": "round", "stroke-linecap": "round",
+          "vector-effect": "non-scaling-stroke",
+        }, g);
+      });
+      gaps.forEach(function (pair) {
+        el("line", {
+          x1: xOf(pair[0].t).toFixed(1), y1: yOf(pair[0].v).toFixed(1),
+          x2: xOf(pair[1].t).toFixed(1), y2: yOf(pair[1].v).toFixed(1),
+          stroke: "currentColor", "stroke-width": "0.8", "stroke-dasharray": "1.5 2.2", opacity: "0.38",
+          "vector-effect": "non-scaling-stroke",
+        }, g);
+      });
+      steps.forEach(function (st) {
+        el("line", {
+          x1: xOf(st.t).toFixed(1), y1: yOf(st.v0).toFixed(1),
+          x2: xOf(st.t).toFixed(1), y2: yOf(st.v1).toFixed(1),
+          stroke: "currentColor", "stroke-width": "0.85", "stroke-dasharray": "1.6 1.6", opacity: "0.48",
+          "vector-effect": "non-scaling-stroke",
+        }, g);
+      });
+    }
+    drawSeries(pts, 0);
+    if (secondary) drawSeries(secondary, 1);
+    svg.replaceChildren(drawing);
+    while (svg.nextSibling) svg.nextSibling.remove();
+    plot.onpointermove = null;
+    plot.onpointerleave = null;
+
+    if (mode === "week") {
+      var nowFrac = fracOf(now);
+      if (nowFrac > 0.005 && nowFrac < 0.995) {
+        var nowLine = document.createElement("i");
+        nowLine.className = "qt-nowline";
+        nowLine.style.left = (nowFrac * 100).toFixed(3) + "%";
+        plot.appendChild(nowLine);
+      }
+    }
+    function markEnd(pts, index) {
+      var lastPt = pts[pts.length - 1];
+      var endDot = document.createElement("i");
+      endDot.className = "qt-enddot qt-series-" + index;
+      endDot.style.left = (fracOf(lastPt.t) * 100).toFixed(3) + "%";
+      endDot.style.top = ((yOf(lastPt.v) / H) * 100).toFixed(3) + "%";
+      plot.appendChild(endDot);
+    }
+    if (pts.length) {
+      markEnd(pts, 0);
+      if (secondary?.length) markEnd(secondary, 1);
+    } else {
+      var emptyEl = document.createElement("span");
+      emptyEl.className = "qt-inempty";
+      emptyEl.textContent = "—";
+      plot.appendChild(emptyEl);
+    }
+
+    // HTML crosshair + circular intersection dot + sharp monochrome readout box
+    var vline = document.createElement("i");
+    vline.className = "qt-vline";
+    var idot = document.createElement("i");
+    idot.className = "qt-idot";
+    var tipEl = document.createElement("div");
+    tipEl.className = "qt-tip";
+    plot.append(vline, idot, tipEl);
+
+    if (secondary) {
+      idot.classList.add("qt-series-0");
+      var otherDot = document.createElement("i");
+      otherDot.className = "qt-idot qt-series-1";
+      plot.appendChild(otherDot);
+    }
+    function valueAt(list, t) {
+      if (!list.length) return null;
+      if (t <= list[0].t) return (list[0].t - t <= spanMs * 0.03) ? list[0] : null;
+      if (t >= list[list.length - 1].t) return list[list.length - 1];
+      var lo = 0, hi = list.length - 1;
+      while (lo + 1 < hi) {
+        var mid = (lo + hi) >> 1;
+        if (list[mid].t <= t) lo = mid; else hi = mid;
+      }
+      var a = list[lo], b = list[hi];
+      if (b.gap && Math.min(t-a.t,b.t-t) > spanMs / 150) return null;
+      if (snap || resetBetween(a,b) || b.t - a.t > gapMs) return (t - a.t < b.t - t) ? a : b;
+      var ratio = (b.t > a.t) ? (t - a.t) / (b.t - a.t) : 0;
+      return { t: t, v: a.v + (b.v - a.v) * ratio };
+    }
+    if (pts.length) {
+      plot.onpointermove = function (e) {
+        var rect = plot.getBoundingClientRect();
+        if (!rect.width || !rect.height) return;
+        var px = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
+        var ct = tStart + (px / rect.width) * spanMs;
+        if (ct > dataEnd + spanMs * 0.02) {
+          card.classList.remove("is-scrub");
+          return;
+        }
+        ct = Math.min(ct, dataEnd);
+        var sv = valueAt(pts, ct);
+        if (!sv) {
+          card.classList.remove("is-scrub");
+          return;
+        }
+        var sxPx = fracOf(sv.t) * rect.width;
+        var syPx = (yOf(sv.v) / H) * rect.height;
+        card.classList.add("is-scrub");
+        vline.style.left = sxPx.toFixed(1) + "px";
+        idot.style.left = sxPx.toFixed(1) + "px";
+        idot.style.top = syPx.toFixed(1) + "px";
+        var other = secondary && valueAt(secondary, sv.t);
+        if (other) {
+          otherDot.style.left = idot.style.left;
+          otherDot.style.top = (yOf(other.v) / H * 100) + "%";
+        }
+        tipEl.textContent = fmtVal(sv.v, other?.v) + " · " + fmtTime(sv.t, multiDay);
+        var tw = tipEl.offsetWidth || 68, th = tipEl.offsetHeight || 14;
+        var flipLeft = sxPx + tw + 8 > rect.width;
+        var tx = flipLeft ? Math.max(2, sxPx - tw - 6) : Math.min(rect.width - tw - 2, sxPx + 6);
+        var ty = syPx - th - 5;
+        if (ty < 1) ty = Math.min(rect.height - th - 1, syPx + 6);
+        tipEl.style.left = tx.toFixed(1) + "px";
+        tipEl.style.top = ty.toFixed(1) + "px";
+      };
+      plot.onpointerleave = function () {
+        card.classList.remove("is-scrub");
+      };
+    }
+
+    // Horizontal X-axis tick labels (absolute % aligned to plot ticks)
+    const axisKey = JSON.stringify(ticks);
+    if (card.axisKey === axisKey) return card;
+    card.axisKey = axisKey;
+    const xaxis = card.querySelector(".qt-xaxis");
+    xaxis.replaceChildren();
+    ticks.forEach(function (tk) {
+      if (!tk.label) return;
+      var sp = document.createElement("span");
+      sp.className = "qt-xlbl" + (tk.align === "l" ? " is-l" : tk.align === "r" ? " is-r" : "");
+      sp.style.left = (tk.frac * 100).toFixed(3) + "%";
+      sp.textContent = tk.label;
+      xaxis.appendChild(sp);
+    });
+
+    return card;
+  }
   function showAgentQuota(P, rt, button) {
     const popup = footerPopover(P, button, "agy-quota-popup");
     if (!popup) return;
     const {box, close: dismiss} = popup;
+    var en = enLang();
     var agyPeriods = {"gemini-5h":"Gemini · 5h", "gemini-weekly":"Gemini · weekly", "3p-5h":"Third-party · 5h", "3p-weekly":"Third-party · weekly"};
-
-    box.style.columnGap = "0.65em";
+    var connName = (rt && rt.quotaConnector && rt.quotaConnector()) || (rt && rt.agent && rt.agent.connector) || (rt && rt.quotaBuckets ? "codex" : "agy");
+    var chartsEnabled = !window.STUDIO || !STUDIO.get || STUDIO.get("quotaPopoverCharts") !== false;
+    var canChart = chartsEnabled && !!(window.TSU_LOCAL && TSU_LOCAL.readQuotaHistory) && /^(agy|claude|codex|pi|dsh|paimon)$/.test(connName);
+    var topMode = "week"; // "week" (this week) <-> "7d"
+    var botMode = "24h"; // "24h" <-> "1h"
+    function defaultSeriesKey() {
+      if (isBalanceMode) return "balance";
+      if (currentSeriesKeys.indexOf("gemini-weekly") >= 0) return "gemini-weekly";
+      return currentSeriesKeys.find(k => /(^|-)(weekly|7d)$/.test(k)) || currentSeriesKeys[0] || "";
+    }
+    function seriesLabel(key) {
+      if (key === "gemini-weekly" || key === "weekly" || key === "7d") return "weekly";
+      if (key === "gemini-5h" || key === "5h") return "5h";
+      if (key === "3p-5h") return "3p · 5h";
+      if (key === "3p-weekly") return "3p · weekly";
+      return key;
+    }
     function remainingTime(reset) {
       var end = Date.parse(reset);
       if (!(end > 0)) return "—";
@@ -3460,56 +6820,457 @@
       if (sec >= 60) return Math.floor(sec / 60) + "m " + sec % 60 + "s";
       return sec + "s";
     }
+    var chartsWrap = null;
+    if (canChart) {
+      box.classList.add("has-charts");
+      chartsWrap = document.createElement("div");
+      chartsWrap.className = "qt-charts-wrap";
+      box.appendChild(chartsWrap);
+    }
+    var rowsEl = document.createElement("div");
+    rowsEl.className = "qt-rows";
+    rowsEl.style.columnGap = "0.65em";
+    rowsEl.style.gridTemplateColumns = "max-content max-content max-content max-content max-content";
+    box.appendChild(rowsEl);
     var periodAnchor;
     var activePeriod = button.textContent.trim().split(/\s+/)[0];
-    box.style.gridTemplateColumns = "max-content max-content max-content max-content max-content";
+    var pinnedKey = "", hoverKey = "", renderedSeriesKey = "";
+    var rowCells = new Map(), cachedHist = null, currentSeriesKeys = [], isBalanceMode = false;
+    const historyWindow = 173 * 3600 * 1000;
+    if (canChart) cachedHist = TSU_LOCAL.peekQuotaHistory?.(connName, historyWindow) || null;
+    function focusKey() { return hoverKey || pinnedKey || ""; }
+    function activeSeriesKey() { return focusKey() || defaultSeriesKey(); }
+    function applySpotlight() {
+      var fk = focusKey();
+      var ak = activeSeriesKey();
+      rowCells.forEach(function (cells, k) {
+        var dim = !!fk && fk !== k;
+        var pin = pinnedKey === k;
+        for (var i = 0; i < cells.length; i++) {
+          cells[i].classList.toggle("is-dim", dim);
+          cells[i].classList.toggle("is-pinned", pin);
+        }
+      });
+      if (cachedHist !== null && ak !== renderedSeriesKey) renderCharts(false);
+    }
+    if (canChart) {
+      // The spaces between cells belong to the same row. Moving across a
+      // column gap must not briefly restore the default series.
+      rowsEl.addEventListener("pointerleave", function () {
+        if (hoverKey) { hoverKey = ""; applySpotlight(); }
+      });
+    }
     function buildRows(names) {
-      box.replaceChildren(); periodAnchor = null;
+      rowsEl.replaceChildren(); periodAnchor = null; rowCells.clear();
+      rowsEl.style.gridTemplateColumns = "max-content max-content max-content max-content max-content";
+      currentSeriesKeys = Object.keys(names);
+      isBalanceMode = false;
       return Object.entries(names).map(([key, name]) => {
         var [provider, period] = name.split(" · ");
         var cells = [provider + " ·", period, "", "left", ""].map(value => {
           var cell = document.createElement("span");
           cell.textContent = value;
-          box.appendChild(cell);
+          cell.className = canChart ? "qt-cell is-interactive" : "qt-cell";
+          if (canChart) {
+            cell.addEventListener("pointerenter", function () {
+              if (hoverKey !== key) { hoverKey = key; applySpotlight(); }
+            });
+            cell.addEventListener("click", function (e) {
+              e.stopPropagation();
+              var defK = defaultSeriesKey();
+              if (key === defK && pinnedKey && pinnedKey !== defK) pinnedKey = "";
+              else pinnedKey = pinnedKey === key ? "" : key;
+              applySpotlight();
+            });
+          }
+          rowsEl.appendChild(cell);
           return cell;
         });
+        rowCells.set(key, cells);
         if (!periodAnchor || period === activePeriod) periodAnchor = cells[1];
         cells[2].style.textAlign = "right";
         return buckets => {
           var item = buckets.find(b => b.name === key);
-          cells[2].textContent = item ? Math.round(item.remaining * 100) + "%" : "—";
-          cells[4].textContent = "· " + remainingTime(item?.reset);
+          const left = item ? Math.round(item.remaining * 100) + "%" : "—";
+          const reset = "· " + remainingTime(item?.reset);
+          if (cells[2].textContent !== left) cells[2].textContent = left;
+          if (cells[4].textContent !== reset) cells[4].textContent = reset;
         };
       });
     }
-    var updateRows = [], periodKey;
+    var updateRows = [], periodKey, liveBuckets = [], liveDetails = [];
     function refreshRows() {
-      var buckets = rt.quotaBuckets ? rt.quotaBuckets() : TSU_AGY.quota().data?.buckets || [];
-      var key = rt.quotaBuckets ? buckets.map(b => b.name).join("|") : "agy";
+      var details = rt.quotaDetails ? rt.quotaDetails() : [];
+      liveDetails = details;
+      if (details.length) {
+        var dKey = "details:" + details.map(r => r.join("=")).join("|");
+        if (periodKey !== dKey) {
+          periodKey = dKey;
+          isBalanceMode = true;
+          currentSeriesKeys = ["balance"];
+          rowsEl.replaceChildren(); rowCells.clear();
+          rowsEl.classList.add("is-details");
+          rowsEl.style.gridTemplateColumns = "max-content 1fr";
+          periodAnchor = null;
+          details.forEach(function (pair, i) {
+            var k = document.createElement("span"), v = document.createElement("span");
+            k.className = "qt-dk"; v.className = "qt-dv";
+            k.textContent = pair[0]; v.textContent = pair[1];
+            rowsEl.append(k, v);
+            if (i === 0) periodAnchor = k;
+          });
+        }
+        return;
+      }
+      rowsEl.classList.remove("is-details");
+      var buckets = rt.quotaBuckets ? rt.quotaBuckets() : (window.TSU_AGY && TSU_AGY.quota().data?.buckets) || [];
+      liveBuckets = buckets;
+      var useAgy = connName === "agy" && (!rt.quotaBuckets || buckets.some(b => /^gemini-|^3p-/.test(b.name)));
+      var key = useAgy ? "agy" : buckets.map(b => b.name).join("|");
       if (periodKey !== key) {
-        var names = rt.quotaBuckets ? Object.fromEntries(buckets.map(b => [b.name, (rt.label || "Codex") + " · " + b.name])) : agyPeriods;
+        var brand = rt.label || (connName === "claude" ? "Claude" : connName === "codex" ? "Codex" : connName === "agy" ? "Gemini" : connName);
+        var names = useAgy ? agyPeriods : Object.fromEntries(buckets.map(b => [b.name, brand + " · " + b.name]));
         updateRows = buildRows(names); periodKey = key;
         if (!updateRows.length && box.isConnected) { dismiss(); return; }
       }
       updateRows.forEach(update => update(buckets));
     }
+    function fmtDate(ms) {
+      var d = new Date(ms);
+      return (d.getMonth() + 1) + "/" + d.getDate();
+    }
+    function fmtClock(ms) {
+      var d = new Date(ms);
+      return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+    }
+    function fmtTime(ms, multiDay) {
+      return multiDay ? fmtDate(ms) + " " + fmtClock(ms) : fmtClock(ms);
+    }
+    function currencySym(code) {
+      return code === "CNY" ? "¥" : code === "USD" ? "$" : code === "EUR" ? "€" : code ? code + " " : "";
+    }
+    function extractBalance(q) {
+      if (!q || typeof q !== "object") return null;
+      if (Array.isArray(q.balances) && q.balances.length) {
+        var b0 = q.balances[0];
+        var v = Number(b0.total_balance != null ? b0.total_balance : b0.total);
+        if (Number.isFinite(v)) return { v: v, sym: currencySym(b0.currency) };
+      }
+      if (Number.isFinite(Number(q.balance))) return { v: Number(q.balance), sym: "¥" };
+      if (typeof q.label === "string") {
+        var m = /([¥$€])?\s*(-?\d+(?:\.\d+)?)/.exec(q.label);
+        if (m) return { v: Number(m[2]), sym: m[1] || "" };
+      }
+      return null;
+    }
+    function computeWeekRange(seriesKey, now) {
+      var weekMs = 7 * 86400 * 1000;
+      if (!isBalanceMode && liveBuckets.length) {
+        var wb = (/(^|-)(weekly|7d)$/.test(seriesKey) ? liveBuckets.find(b => b && b.name === seriesKey) : null)
+          || liveBuckets.find(b => b && b.name === "gemini-weekly")
+          || liveBuckets.find(b => b && /(^|-)(weekly|7d)$/.test(b.name));
+        var rMs = wb && wb.reset ? Date.parse(wb.reset) : 0;
+        if (rMs > 946684800000 && rMs >= now - 3600000 && rMs <= now + weekMs + 3600000) {
+          return { tStart: rMs - weekMs, tEnd: rMs, calDays: false };
+        }
+      }
+      // Fallback: local Monday 00:00 -> next Monday 00:00
+      var d0 = new Date(now);
+      d0.setHours(0, 0, 0, 0);
+      d0.setDate(d0.getDate() - ((d0.getDay() + 6) % 7));
+      var d1 = new Date(d0.getTime());
+      d1.setDate(d1.getDate() + 7);
+      return { tStart: d0.getTime(), tEnd: d1.getTime(), calDays: true };
+    }
+    function buildSeriesPoints(rows, key, tStart, tEnd, now, isBal, isCycleWeek) {
+      var dataEnd = Math.min(now, tEnd);
+      var spanMs = Math.max(60000, tEnd - tStart);
+      var maxCarry = spanMs <= 3600000 ? 6 * 3600000 : spanMs <= 24 * 3600000 ? 24 * 3600000 : 48 * 3600000;
+      var anchor = null, pts = [], sym = "";
+      for (var i = 0; i < rows.length; i++) {
+        var r = rows[i];
+        if (!r || !(r.at > 0) || r.at > dataEnd + 60000) continue;
+        var val = null, resetMs = 0;
+        if (isBal) {
+          var eb = extractBalance(r.quota);
+          if (!eb) continue;
+          val = eb.v;
+          if (eb.sym) sym = eb.sym;
+        } else {
+          var bs = r.quota && r.quota.buckets;
+          if (!Array.isArray(bs)) continue;
+          var hit = bs.find(b => b && b.name === key);
+          if (!hit) continue;
+          if (Number.isFinite(hit.remaining)) val = Math.max(0, Math.min(100, hit.remaining * 100));
+          else if (Number.isFinite(hit.usedPercent)) val = Math.max(0, Math.min(100, 100 - hit.usedPercent));
+          if (val == null) continue;
+          resetMs = hit.reset ? (Date.parse(hit.reset) || 0) : 0;
+          if (resetMs < 946684800000) resetMs = 0;
+        }
+        var pt = { t: Math.min(r.at, dataEnd), v: val, resetMs: resetMs, real: true };
+        if (r.at < tStart) anchor = pt;
+        else pts.push(pt);
+      }
+      var lb = !isBal ? liveBuckets.find(b => b && b.name === key) : null;
+      var lrm = lb && lb.reset ? (Date.parse(lb.reset) || 0) : 0;
+      if (lrm < 946684800000) lrm = 0;
+      if (anchor && (tStart - anchor.t) <= maxCarry) {
+        var refReset = (pts.length && pts[0].resetMs > 0) ? pts[0].resetMs : lrm;
+        var crossedCycle = !isBal && isCycleWeek && anchor.resetMs > 0 && refReset > 0 && (refReset - anchor.resetMs > 60000);
+        if (!crossedCycle) {
+          pts.unshift({ t: tStart, v: anchor.v, resetMs: anchor.resetMs, real: false, anchorAge: tStart - anchor.t });
+        }
+      }
+      if (!isBal) {
+        if (lb && Number.isFinite(lb.remaining) && dataEnd >= tStart) {
+          var lv = Math.max(0, Math.min(100, lb.remaining * 100));
+          if (!pts.length || dataEnd - pts[pts.length - 1].t > 5000) {
+            pts.push({ t: dataEnd, v: lv, resetMs: lrm, real: false, live: true });
+          } else {
+            pts[pts.length - 1].v = lv;
+          }
+        }
+      } else if (pts.length && dataEnd >= tStart && dataEnd - pts[pts.length - 1].t <= maxCarry && liveDetails.length) {
+        var mLive = /([¥$€])?\s*(-?\d+(?:\.\d+)?)/.exec(liveDetails[0][1] || "");
+        if (mLive) {
+          if (!sym && mLive[1]) sym = mLive[1];
+          pts.push({ t: dataEnd, v: Number(mLive[2]), resetMs: 0, real: false, live: true });
+        }
+      }
+      return { pts: pts, sym: sym };
+    }
+    function buildXAxisTicks(mode, tStart, tEnd, calDays) {
+      var spanMs = Math.max(1, tEnd - tStart);
+      var ticks = [];
+      if (mode === "week" || mode === "7d") {
+        for (var i = 0; i <= 7; i++) {
+          var tm;
+          if (mode === "week" && calDays) {
+            var di = new Date(tStart);
+            di.setDate(di.getDate() + i);
+            tm = di.getTime();
+          } else {
+            tm = tStart + (i / 7) * spanMs;
+          }
+          var frac = Math.max(0, Math.min(1, (tm - tStart) / spanMs));
+          var lbl = "";
+          var align = "c";
+          if (i === 0) { lbl = fmtDate(tm); align = "l"; }
+          else if (i === 2 || i === 5) { lbl = fmtDate(tm); align = "c"; }
+          else if (i === 7) { lbl = mode === "7d" ? "now" : fmtDate(tm); align = "r"; }
+          ticks.push({ frac: frac, label: lbl, align: align });
+        }
+      } else {
+        for (var j = 0; j <= 4; j++) {
+          var t2 = tStart + (j / 4) * spanMs;
+          ticks.push({
+            frac: j / 4,
+            label: j === 4 ? "now" : fmtClock(t2),
+            align: j === 0 ? "l" : j === 4 ? "r" : "c",
+          });
+        }
+      }
+      return ticks;
+    }
+    function buildChartCard(opts) {
+      var rows = opts.rows, mode = opts.mode, choices = opts.choices;
+      var tStart = opts.tStart, tEnd = opts.tEnd, now = opts.now, calDays = !!opts.calDays;
+      var seriesKey = opts.seriesKey, isAlt = !!opts.isAlt, onSelect = opts.onSelect;
+      var spanMs = Math.max(60000, tEnd - tStart);
+      var dataEnd = Math.min(now, tEnd);
+      var multiDay = spanMs > 26 * 3600 * 1000;
+      var gapMs = spanMs <= 3600000 ? 40 * 60000 : spanMs <= 24 * 3600000 ? 180 * 60000 : 12 * 3600000;
+      var isBal = isBalanceMode;
+      var built = seriesKey ? buildSeriesPoints(rows, seriesKey, tStart, tEnd, now, isBal, mode === "week") : { pts: [], sym: "" };
+      var pts = built.pts, sym = built.sym || "";
+      var yMin = 0, yMax = 100;
+      if (isBal && pts.length) {
+        var allV = pts.map(p => p.v);
+        var mn = Math.min.apply(null, allV), mx = Math.max.apply(null, allV);
+        var vSpan = mx - mn;
+        if (vSpan < Math.max(0.5, mx * 0.08)) {
+          var pad = Math.max(0.5, mx * 0.12);
+          yMin = Math.max(0, mn - pad);
+          yMax = mx + pad;
+        } else {
+          yMin = Math.max(0, mn - vSpan * 0.18);
+          yMax = mx + vSpan * 0.14;
+        }
+        if (yMax <= yMin) yMax = yMin + 1;
+      }
+      var fmtVal = function (v) {
+        if (!isBal) return Math.round(v) + "%";
+        return sym + (Math.abs(v) >= 100 ? v.toFixed(1) : v.toFixed(2));
+      };
+      return timelineCard({
+        mode, choices, onSelect, isAlt, pts, tStart, spanMs, dataEnd, now, yMin, yMax, gapMs,
+        label: isBal ? (pts.length ? fmtVal(yMin) + "–" + fmtVal(yMax) : "") : seriesLabel(seriesKey),
+        fmtVal, fmtTime, multiDay, ticks:buildXAxisTicks(mode, tStart, tEnd, calDays),
+        resetBetween(a,b) {
+          return !isBal
+            ? ((b.v - a.v >= 8) || (a.resetMs > 0 && b.resetMs > 0 && b.resetMs - a.resetMs > 60000 && b.v >= a.v + 0.5))
+            : (b.v - a.v >= Math.max(1, yMax * 0.06));
+        }
+      }, opts.previous);
+    }
+    function renderCharts(reposition) {
+      if (!chartsWrap || !box.isConnected) return;
+      var rows = cachedHist || [];
+      var now = Date.now();
+      var defKey = defaultSeriesKey();
+      var ak = activeSeriesKey();
+      var isAlt = !isBalanceMode && !!ak && ak !== defKey;
+      renderedSeriesKey = ak;
+      var wkRange = topMode === "week"
+        ? computeWeekRange(ak, now)
+        : { tStart: now - 7 * 86400 * 1000, tEnd: now, calDays: false };
+      var botStart = botMode === "24h" ? (now - 24 * 3600 * 1000) : (now - 3600 * 1000);
+      var stack = chartsWrap.firstElementChild || document.createElement("div");
+      stack.className = "qt-charts";
+      var c1 = buildChartCard({
+        previous: stack.children[0],
+        rows: rows,
+        mode: topMode,
+        choices: [["week", "this week"], ["7d", "7d"]],
+        tStart: wkRange.tStart,
+        tEnd: wkRange.tEnd,
+        calDays: wkRange.calDays,
+        now: now,
+        seriesKey: ak,
+        isAlt: isAlt,
+        onSelect: function (next) { topMode = next; renderCharts(false); },
+      });
+      var c2 = buildChartCard({
+        previous: stack.children[1],
+        rows: rows,
+        mode: botMode,
+        choices: [["24h", "24h"], ["1h", "1h"]],
+        tStart: botStart,
+        tEnd: now,
+        now: now,
+        seriesKey: ak,
+        isAlt: isAlt,
+        onSelect: function (next) { botMode = next; renderCharts(false); },
+      });
+      if (!stack.parentNode) {
+        stack.append(c1,c2);
+        chartsWrap.append(stack);
+      }
+      if (reposition !== false && box.matches(":popover-open")) placeQuota();
+    }
+    // The TUI may rebuild the composer while the history file is being read.
+    // Never use an old button's zero rect to position the popover.
+    function placeQuota() {
+      if (!button.isConnected) {
+        const replacement = P.input.querySelector("[data-quota]");
+        if (!replacement) return;
+        button = replacement;
+      }
+      if (periodAnchor && box.isConnected && button.offsetWidth) popup.place(button, periodAnchor);
+    }
     refreshRows();
     if (!periodAnchor) return;
     popup.show();
-    box.style.display = "grid";
+    box.style.display = "block";
+    box.refreshDetails = () => { if (!button.isConnected) placeQuota(); };
+    const layout = new ResizeObserver(placeQuota);
+    layout.observe(P.foot);
+    layout.observe(box);
     var tick = setInterval(() => {
       if (box.isConnected && box.matches(":popover-open")) refreshRows();
-      else clearInterval(tick);
+      else { clearInterval(tick); layout.disconnect(); }
     }, 1000);
-    popup.place(button, periodAnchor);
-    box.addEventListener("click", dismiss);
+    if (canChart) {
+      // Reserve the final geometry on a cold read without painting a one-point
+      // graph that will disappear as soon as the actual samples arrive.
+      if (!cachedHist) chartsWrap.style.visibility = "hidden";
+      renderCharts(false);
+    }
+    placeQuota();
+    if (canChart) {
+      TSU_LOCAL.readQuotaHistory(connName, {windowMs:historyWindow}).then(rows => {
+        if (!box.isConnected || !Array.isArray(rows) || (!rows.length && cachedHist?.length)) return;
+        if (cachedHist?.length === rows.length && cachedHist?.[0] === rows[0] && cachedHist?.at(-1) === rows.at(-1)) return;
+        cachedHist = rows;
+        renderCharts(true);
+      }).catch(() => {}).finally(() => {
+        chartsWrap.style.visibility = "";
+      });
+    } else {
+      box.addEventListener("click", dismiss);
+    }
+    void en;
   }
-  function filteredParts(turn, mode, rt, pane) {
-    const parts = turn.parts || [{kind: "text", text: turn.answer}];
-    const lastTool = parts.findLastIndex(p => p.kind === "tool");
+  // 流式中只排写完了的行；开头的围栏、表格分隔行不单独出（免得冒出空代码块、空表格）
+  function settled(text) {
+    var lines = text.slice(0, text.lastIndexOf("\n") + 1).split("\n");
+    lines.pop();
+    var fences = lines.filter(function (l) { return /^\s*```/.test(l); }).length;
+    if (fences % 2 === 1 && lines.length && /^\s*```/.test(lines[lines.length - 1])) lines.pop();
+    if (lines.length && /^\s*\|?\s*:?-{2,}/.test(lines[lines.length - 1])) lines.pop();
+    return lines.join("\n");
+  }
+  // Keep the partial assistant message out of the persisted transcript and its counters.
+  function partsForDisplay(turn, live) {
+    const parts = turn.parts || [{kind:"text", text:turn.answer || ""}];
+    const tail = live && turn.codexLiveText;
+    if (!tail || window.STUDIO?.get("codexStream") === "message") return parts;
+    const visible = settled(tail.text);
+    if (!visible.trim()) return parts;
+    return parts.concat({kind:"text", whole:true, streaming:true, text:visible, phase:tail.phase});
+  }
+  // Merge the transient AGY frame before either view applies its text filter.
+  function turnDisplayParts(turn, live, rt) {
+    let parts = partsForDisplay(turn, live);
+    const frame = rt.plannerFrame;
+    let turnErrorInParts = false;
+    if (frame && turn === rt.plannerTurn()) {
+      parts = parts.slice();
+      const frameThought = String(frame.thought || "").trim();
+      const hasFrameThought = !frameThought || parts.some(p => {
+        if (p.kind !== "agyThinking") return false;
+        if (p.step === frame.step || p.streaming) return true;
+        const pt = String(p.text || "").trim();
+        return !!pt && (pt === frameThought || pt.startsWith(frameThought) || frameThought.startsWith(pt));
+      });
+      const frameAnswer = String(frame.answer || "").trim().replace(/\s+/g, " ");
+      const hasFrameAnswer = !frameAnswer || turn.agyTextSteps?.has(frame.step) || parts.some(p => {
+        if (p.kind !== "text") return false;
+        if (p.acpLive) return true;
+        const pt = String(p.text || "").trim().replace(/\s+/g, " ");
+        return !!pt && (pt === frameAnswer || pt.startsWith(frameAnswer) || frameAnswer.startsWith(pt));
+      });
+      if ((!hasFrameThought || !hasFrameAnswer) && turn.error && !isInterruptedTurn(turn)) {
+        parts.push({kind:"agyError", text:turn.error, agyErrorId:turn.agyErrorId, at:turn.at});
+        turnErrorInParts = true;
+      }
+      if (!hasFrameThought)
+        parts.push({kind:"agyThinking", text:frame.thought, streaming:!frame.done && !frame.answer});
+      if (!hasFrameAnswer)
+        parts.push({kind:"text", text:frame.answer, whole:true, streaming:!frame.done, phase:"final"});
+    }
+    return {parts, turnErrorInParts};
+  }
+  // Pending delivery rows, local event records and empty stream placeholders
+  // do not supersede the command that is still at the end of the conversation.
+  function toolPreviewTurn(rt) {
+    return rt.session().turns.findLast(t => !t.pendingDelivery && !t.local &&
+      (t.compact || t.recap !== undefined || (t.ask && !t.promptMoved) || t.images?.length ||
+       t.parts?.some(p => p.kind === "tool" || p.kind === "text" && p.text?.trim())));
+  }
+  function filteredParts(turn, mode, rt, pane, displayedParts) {
     const live = isCurrentToolTurn(turn, rt);
-    const showLatest = !turn.beforeCompaction && turn === rt.session().turns.at(-1) &&
-      !parts.slice(lastTool + 1).some(part => part.kind === "text" && part.text?.trim() && allowsPart(pane, part));
+    const parts = displayedParts || partsForDisplay(turn, live);
+    const lastTool = parts.findLastIndex(part => {
+      if (part.kind !== "tool" || !allowsPart(pane, part)) return false;
+      if (mode !== "body" || part.status === "interrupted") return true;
+      // A trailing file change belongs to history and cannot take the preview slot.
+      const edit = part.codexEdits?.length || (part.name === "Edit" && rt.agent?.connector === "codex" && part.status !== "error");
+      return !edit;
+    });
+    const showLatest = mode === "body" && lastTool >= 0 && parts[lastTool].status !== "interrupted" &&
+      !turn.beforeCompaction && turn === toolPreviewTurn(rt) &&
+      !parts.some((part, i) => i > lastTool && part.kind === "text" && part.text?.trim() && allowsPart(pane, part));
     const result = [];
     let group = null;
     for (const [i, part] of parts.entries()) {
@@ -3518,11 +7279,14 @@
         if (allowsPart(pane, part) && (mode === "body" || part.phase === "final" ||
             (part.phase !== "progress" && !live && i > lastTool))) result.push(part);
       } else if (mode === "body" && part.kind === "tool" && allowsPart(pane, part)) {
-        if (part.status === "interrupted" || (showLatest && i === lastTool)) { group = null; result.push(part); continue; }
+        if (showLatest && i === lastTool) continue;
+        if (part.status === "interrupted") { group = null; result.push(part); continue; }
         if (!group) { group = {kind:"toolHistory", start:i, items:[]}; result.push(group); }
         group.items.push(part);
       }
     }
+    // Keep one summary above the preview, even when edits follow the command.
+    if (showLatest) result.push(parts[lastTool]);
     return result;
   }
   function filterLines(count) {
@@ -3531,11 +7295,23 @@
     }).join("");
     return '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4">' + lines + '</svg>';
   }
-  const MESSAGE_KINDS = {user:["用户消息","User messages"], reply:["回复","Replies"], question:["提问","Questions"], thinking:["思考","Thinking"], tool:["工具调用","Tools"], error:["错误","Errors"], unconfirmed:["投递未确认","Delivery unconfirmed"], system:["系统消息","System messages"]};
+  const MESSAGE_KINDS = {user:["用户消息","User messages"], reply:["回复","Replies"], question:["提问","Questions"], thinking:["思考","Thinking"], tool:["工具调用","Tools"], warning:["提示","Warning"], error:["错误","Errors"], unconfirmed:["投递未确认","Delivery unconfirmed"], system:["系统消息","System messages"]};
   const ERROR_KINDS = ["errorUnread","errorRead"];
-  function errorKey(entry) {
+  function sessionNeedsInput(rt) {
+    const wait = rt.inputWait?.();
+    const question = rt.question?.();
+    if (question) return {kind:"question", request:question.id, text:question.questions?.[0]?.question || question.questions?.[0]?.header || ""};
+    if (wait === "Waiting for approval") return {kind:"approval", request:rt.approvalEpoch, text:""};
+    if (wait) return {kind:"question", text:""};
+    const live = rt.info?.live;
+    return rt.agent?.claude && live?.status === "waiting" ? {kind:"waiting", request:live.statusAt, text:""} : null;
+  }
+  function legacyErrorKey(entry) {
     if (entry.key) return "delivery:" + entry.key;
-    return JSON.stringify([entry.uuid || entry.id || entry.at || entry.t0 || 0, entry.error || entry.err || entry.text]);
+    return JSON.stringify([entry.agyErrorId || entry.uuid || entry.id || entry.at || entry.t0 || 0, entry.error || entry.err || entry.text]);
+  }
+  function errorKey(entry) {
+    return entry.codexErrorTurn ? "cx-turn:" + entry.codexErrorTurn : legacyErrorKey(entry);
   }
   function errorStore(session) {
     const key = "vs-ignored-errors:" + (window.TSU_UID || 0) + ":" + session;
@@ -3551,16 +7327,80 @@
     }
     return ignoredByStore.get(store);
   }
-  function errorKind(session,entry) { return ignoredErrors(session).has(errorKey(entry)) ? "errorRead" : "errorUnread"; }
-  function ignoreAction(session,entry) {
-    if (!entry || entry.unconfirmed || errorKind(session,entry) === "errorRead") return "";
-    return '<button type="button" class="vs-ignore-error" data-error-key="' + escHtml(errorKey(entry)) + '" data-agent="' + escHtml(session) + '">' + (enLang() ? "Ignore error" : "忽略错误") + '</button>';
+  function errorKeys(entry) {
+    const keys = [errorKey(entry)];
+    if (entry.codexErrorTurn) keys.push(legacyErrorKey(entry));
+    if (entry.agyErrorId) {
+      const text = entry.error || entry.text;
+      keys.push(JSON.stringify([entry.at || 0,text]));
+      if (entry.kind === "agyError") keys.push(JSON.stringify([0,text]));
+    }
+    return keys;
   }
-  function refreshIgnored(session) {
+  // Old filter indexes contain a single key. New indexes include the legacy
+  // key too, so existing dismissals survive the move to stable Codex turn IDs.
+  function errorIgnored(ignored, keys) {
+    return Array.isArray(keys) ? keys.some(key => ignored.has(key)) : ignored.has(keys);
+  }
+  // Earlier versions stored only [timestamp, message]. The journal and the
+  // daemon may timestamp the same failure differently. Upgrade exact matches
+  // while the old pair is still available, never by message text alone.
+  function migrateIgnoredTurns(session, errors) {
+    const ignored = ignoredErrors(session);
+    if (!ignored.size) return ignored;
+    let changed = false;
+    for (const keys of errors) {
+      if (!Array.isArray(keys) || !keys[0]?.startsWith("cx-turn:") ||
+          ignored.has(keys[0]) || !errorIgnored(ignored, keys)) continue;
+      ignored.add(keys[0]);
+      changed = true;
+    }
+    if (changed) {
+      try { localStorage.setItem(errorStore(session), JSON.stringify([...ignored])); } catch (_) {}
+    }
+    return ignored;
+  }
+  function errorKind(session,entry) {
+    if (entry.usageWarning) return "warning";
+    return errorIgnored(ignoredErrors(session),errorKeys(entry)) ? "errorRead" : "errorUnread";
+  }
+  function ignoreAction(session,entry) {
+    if (!entry || entry.unconfirmed) return "";
+    const keys = errorKeys(entry), dismissed = errorIgnored(ignoredErrors(session),keys);
+    if (dismissed) return "";
+    const label = entry.usageWarning ? (enLang() ? "Dismiss warning" : "忽略提示") : (enLang() ? "Ignore error" : "忽略错误");
+    return '<button type="button" class="vs-ignore-error" data-error-key="' + escHtml(keys[0]) + '" data-agent="' + escHtml(session) + '">' + label + '</button>';
+  }
+  function refreshIgnored(session, additionsOnly) {
     A.runtime(session)?.refreshErrors?.();
+    const ignored = ignoredErrors(session);
     for (const pane of allPanes()) if (pane.program?.agentId === session) {
-      if (pane.off) pane.dirty = true;
-      else pane.program.render({alignBottom:false});
+      if (pane.off) { pane.dirty = true; continue; }
+      const unread = allowsMessage(pane,"errorUnread"), read = allowsMessage(pane,"errorRead");
+      if (!additionsOnly || (read && !unread)) {
+        pane.program.render({alignBottom:false});
+        continue;
+      }
+      const buttons = Array.from(pane.el.querySelectorAll(".vs-ignore-error")).filter(b => b.dataset.agent === session);
+      const removed = buttons.filter(b => ignored.has(b.dataset.errorKey));
+      const filtered = unread && !read;
+      const sc = pane.program.gui ? pane.el.querySelector(".gv-scroll") : pane.screen;
+      // When an unread row disappears, keep a surviving error in the viewport at its previous height.
+      const viewport = filtered ? sc?.getBoundingClientRect() : null;
+      const neighbor = viewport && buttons.find(b => {
+        if (ignored.has(b.dataset.errorKey)) return false;
+        const y = b.getBoundingClientRect().top;
+        return y >= viewport.top && y < viewport.bottom;
+      });
+      const y = neighbor?.getBoundingClientRect().top;
+      if (pane.program.updateIgnored) pane.program.updateIgnored(removed,filtered);
+      else if (filtered) pane.program.render({alignBottom:false});
+      if (!filtered) removed.forEach(b => b.remove());
+
+      if (neighbor) {
+        const next = neighbor.isConnected ? neighbor : pane.el.querySelector('.vs-ignore-error[data-error-key="' + CSS.escape(neighbor.dataset.errorKey) + '"]');
+        if (next) pane.positionTranscript(sc,"anchor",sc.scrollTop + next.getBoundingClientRect().top - y);
+      }
     }
   }
   document.addEventListener("click", e => {
@@ -3572,13 +7412,17 @@
     const ignored = ignoredErrors(session);
     ignored.add(button.dataset.errorKey);
     localStorage.setItem(store,JSON.stringify([...ignored]));
-    refreshIgnored(session);
+    refreshIgnored(session,true);
   }, true);
   window.addEventListener("storage", e => {
     if (!e.key?.includes("vs-ignored-errors:")) return;
+    const before = ignoredByStore.get(e.key);
     ignoredByStore.delete(e.key);
     for (const session of new Set(allPanes().map(p => p.program?.agentId).filter(Boolean)))
-      if (errorStore(session) === e.key) refreshIgnored(session);
+      if (errorStore(session) === e.key) {
+        const now = ignoredErrors(session);
+        refreshIgnored(session,before && [...before].every(key => now.has(key)));
+      }
   });
   const TOOL_KINDS = ["toolSuccess", "toolFailure", "toolOther"];
   const FILTER_KINDS = Object.keys(MESSAGE_KINDS).flatMap(key => key === "tool" ? TOOL_KINDS : key === "error" ? ERROR_KINDS : [key]);
@@ -3593,7 +7437,11 @@
     return q.err ? errorKind(session,q) : q.sys ? "system" : "user";
   }
   function deliveryStatus(q) {
-    if (q.unconfirmed) return enLang() ? "Delivery unconfirmed" : "投递未确认";
+    if (q.unconfirmed && q.err === "追加消息尚未写入会话记录")
+      return enLang() ? "Turn interrupted before message was recorded" : "回合已中断，消息未写入会话";
+    if (q.unconfirmed && q.acceptedAt && q.err?.includes("追加消息未获投递确认"))
+      return enLang() ? "Turn ended before message was recorded" : "回合已结束，消息未写入会话";
+    if (q.unconfirmed) return enLang() ? "No receipt from Codex" : "尚未收到 Codex 回执";
     return (enLang() ? "Not sent: " : "未发送：") + q.err;
   }
   function partMessageKind(part) {
@@ -3610,7 +7458,7 @@
     return "system";
   }
   function sparseKinds(pane) {
-    return !pane.savedKinds.length && pane.messageKinds?.every(k => k === "question" || ERROR_KINDS.includes(k) || k === "unconfirmed");
+    return !pane.savedKinds.length && pane.messageKinds?.every(k => k === "question" || k === "warning" || ERROR_KINDS.includes(k) || k === "unconfirmed");
   }
   function sparseTurn(pane, turn) {
     if (systemRecord(turn)) return turn.err && allowsMessage(pane,errorKind(pane.program.agentId,turn));
@@ -3624,10 +7472,10 @@
     return t.compact || t.recap !== undefined || t.cmd !== undefined || t.bash !== undefined || t.tySep !== undefined || (t.note && t.ask === undefined);
   }
   function turnHasError(turn) {
-    return systemRecord(turn) ? !!turn.err : !!turn.error && !isInterruptedTurn(turn);
+    return systemRecord(turn) ? !!turn.err : !turn.usageWarning && !!turn.error && !isInterruptedTurn(turn);
   }
   function messageCounts(rt, turns, session) {
-    const count = { all:0, user:0, reply:0, question:0, thinking:0, tool:0, toolSuccess:0, toolFailure:0, toolOther:0, error:0, errorUnread:0, errorRead:0, unconfirmed:0, system:0 };
+    const count = { all:0, user:0, reply:0, question:0, thinking:0, tool:0, toolSuccess:0, toolFailure:0, toolOther:0, warning:0, error:0, errorUnread:0, errorRead:0, unconfirmed:0, system:0 };
     function add(kind) { count[kind]++; count.all++; if (ERROR_KINDS.includes(kind)) count.error++; }
     for (const t of turns || rt?.session()?.turns || []) {
       if (systemRecord(t)) { add(t.err ? errorKind(session,t) : "system"); continue; }
@@ -3650,10 +7498,19 @@
       if (!reply && t.answer) add("reply");
       for (const step of t.think || []) if (step.text?.trim()) { add("thinking"); thinking = true; }
       if (!thinking && t.thinking?.trim()) add("thinking");
-      if (turnHasError(t)) add(errorKind(session,t));
+      if (t.usageWarning || turnHasError(t)) add(errorKind(session,t));
     }
     for (const q of rt?.pending?.() || []) add(pendingKind(q,session));
     return count;
+  }
+  function indexedMessageCounts(rt, snapshot, session) {
+    const counts = messageCounts(rt, rt.filterTail(snapshot), session);
+    for (const key of Object.keys(counts)) counts[key] += snapshot.counts[key] || 0;
+    const ignored = migrateIgnoredTurns(session, snapshot.errors);
+    const read = snapshot.errors.filter(keys => errorIgnored(ignored, keys)).length;
+    counts.errorRead += read - snapshot.counts.errorRead;
+    counts.errorUnread -= read - snapshot.counts.errorRead;
+    return counts;
   }
   function messageFilterMenu(pane, anchor) {
     const keys = FILTER_KINDS, en = enLang(), program = pane.program;
@@ -3661,11 +7518,27 @@
     const read = rt?.filterReady || rt?.questionsReady;
     let snapshot = rt?.filterSnapshot?.(), counts;
     let pending = !!read && snapshot === undefined, changed = false, closed = false;
+    const session = program.agentId;
+    // While the exact index is loading, prefer the last complete result.
+    // If only a prefix exists, include the current tail without storing
+    // those provisional numbers as a completed index.
+    let partial = false;
+    if (pending) {
+      counts = savedMessageCounts(session);
+      if (!counts) {
+        const index = rt.filterPreview?.();
+        partial = !index?.counts;
+        counts = partial ? messageCounts(rt, undefined, session) : indexedMessageCounts(rt, index, session);
+      }
+    }
     function count() {
-      counts = messageCounts(rt,rt?.filterTurns?.(snapshot),program.agentId);
-      const questions = questionBodies(program.agentId).size;
+      counts = snapshot?.counts ? indexedMessageCounts(rt, snapshot, session) :
+        messageCounts(rt,rt?.filterTurns?.(snapshot),session);
+      const questions = questionBodies(session).size;
       counts.all += questions - counts.question;
       counts.question = questions;
+      partial = false;
+      saveMessageCounts(session, counts);
     }
     function render() {
       if (pane.closed || pane.program !== program) return;
@@ -3684,21 +7557,28 @@
     }
     if (!pending) count();
     const icons = STUDIO.menuIcons();
-    const symbols = {msg:icons.bookmark,flag:icons.flag,unhandled:icons.bell,all:icons.filter, user:icons.msg, reply:icons.answer, question:icons.question, thinking:icons.think, tool:icons.tool, error:icons.stop, unconfirmed:icons.clock, system:icons.info};
+    const symbols = {msg:icons.bookmark,flag:icons.flag,unhandled:icons.bell,all:icons.filter, user:icons.msg, reply:icons.answer, question:icons.question, thinking:icons.think, tool:icons.tool, warning:icons.info,error:icons.stop, unconfirmed:icons.clock, system:icons.info};
     function updateErrorCount(event) {
-      if (!counts || event.detail.session !== program.agentId) return;
+      if (!counts || event.detail.session !== session || pending && !partial) return;
       counts.all += event.detail.count - counts.error + event.detail.unconfirmed - counts.unconfirmed;
       counts.unconfirmed = event.detail.unconfirmed;
       counts.error = event.detail.count;
       counts.errorUnread = event.detail.unread;
+      counts.errorRead = counts.error - counts.errorUnread;
+      if (!pending) saveMessageCounts(session, counts);
       menu?.refresh?.();
     }
     document.addEventListener("studio-session-errors", updateErrorCount);
     const menu = STUDIO.menu(() => {
       const numbers = {...counts};
+      // A dismissed row remains searchable in the transcript. The number
+      // next to Errors, like the tab and Dock badge, is for outstanding errors.
+      numbers.error = numbers.errorUnread;
       function item(key, label, checked, run) {
         const number = numbers[key];
-        const title = number == null ? label : en ? label + " (" + number + ")" : label + "（" + number + "）";
+        const incomplete = partial && !saved.some(([k]) => k === key);
+        const value = incomplete && number > 0 ? number + "+" : number;
+        const title = number == null ? label : en ? label + " (" + value + ")" : label + "（" + value + "）";
         return { selectAll: key === "all", subset: saved.some(([k]) => k === key), icon: symbols[key], label: title, checked, dim: number === 0, run };
       }
       const saved = [["msg",en ? "Favorited" : "已收藏"],["flag",en ? "Flagged" : "已标记"],["unhandled",en ? "Unread messages" : "未读消息"]];
@@ -3732,33 +7612,61 @@
     }, {el:anchor, side:"below-end", stayOpen:true, dynamicLabels:!!read, onClose:() => {
       closed = true;
       document.removeEventListener("studio-session-errors", updateErrorCount);
+      if (snapshot?.rows) snapshot = rt.filterSnapshot();
     }});
-    if (pending) Promise.resolve().then(() => read.call(rt)).then(history => {
+    if (pending) Promise.resolve().then(() => read.call(rt,{countsOnly:true})).then(history => {
       snapshot = history;
-      if (!closed) count();
+      if (program.agentId === session && (!rt.filterSnapshot || rt.filterSnapshot() !== undefined)) count();
     }).catch(error => {
       if (!closed || changed) STUDIO.toast(error.message);
     }).finally(() => {
       pending = false;
       if (!closed) menu?.refresh?.();
       if (changed && (pane.messageKinds?.length || pane.savedKinds.length)) render();
+      if (closed && snapshot?.rows) snapshot = rt.filterSnapshot();
     });
+  }
+  function denseButtonHtml(pane) {
+    if (!pane || !pane.program || !pane.program.agentId) return "";
+    var mode = pane.textFilter;
+    var label = mode === "body" ? (enLang() ? "Body" : "正文") : mode === "final" ? (enLang() ? "Final reply" : "最终回复") : (enLang() ? "Full view" : "完整视图");
+    var count = mode === "final" ? 1 : mode === "body" ? 2 : 3;
+    var title = (enLang() ? "Content density · " : "会话内容筛选 · ") + label;
+    return '<button type="button" data-t="text-filter" title="' + title + '" aria-label="' + title + '">' + filterLines(count) + '</button>';
   }
   function filterButton(pane) {
     if (!pane || !pane.program || !pane.program.agentId) return "";
-    var mode = pane.textFilter, label = mode === "body" ? "正文" : mode === "final" ? "最终回复" : "完整视图";
-    var count = mode === "final" ? 1 : mode === "body" ? 2 : 3;
-    var title = "会话内容筛选 · " + label;
     const name = enLang() ? "Filter messages" : "筛选消息";
-    return '<button data-t="message-filter" aria-label="' + name + '" aria-pressed="' + !!(pane.messageKinds || pane.savedKinds.length) + '" title="' + name + '"><svg viewBox="0 0 16 16" fill="' + (pane.messageKinds || pane.savedKinds.length ? "currentColor" : "none") + '" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"><path d="M2 3h12L9.2 8.6v3.6l-2.4 1.1V8.6z"/></svg></button>' + '<button data-t="text-filter" title="' + title + '" aria-label="' + title + '">' + filterLines(count) + '</button>';
+    return '<button data-t="message-filter" aria-label="' + name + '" aria-pressed="' + !!(pane.messageKinds || pane.savedKinds.length) + '" title="' + name + '"><svg viewBox="0 0 16 16" fill="' + (pane.messageKinds || pane.savedKinds.length ? "currentColor" : "none") + '" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"><path d="M2 3h12L9.2 8.6v3.6l-2.4 1.1V8.6z"/></svg></button>' + denseButtonHtml(pane);
+  }
+  function connectorOfAgent(id) {
+    var g = A.get && A.get(id);
+    if (g && g.connector) return String(g.connector);
+    var m = /^([a-z0-9_-]+):/i.exec(String(id || ""));
+    if (m) {
+      var p = m[1].toLowerCase();
+      return ({ cc: "claude", cx: "codex", ty: "teyvat", tm: "terminal" })[p] || p;
+    }
+    return "paimon";
   }
   function densityMemory(id) {
     const key = "vs-session-density:" + (window.TSU_UID || 0) + ":" + id;
     return window.TSU_LOCAL?.hostKey(key) || key;
   }
+  function previewDensityMemory(id) {
+    const key = "vs-preview-density:" + (window.TSU_UID || 0) + ":" + connectorOfAgent(id);
+    return window.TSU_LOCAL?.hostKey(key) || key;
+  }
   function cycleTextFilter(pane) {
     var next = {"": "body", body: "final", final: ""};
     pane.textFilter = next[pane.textFilter] || "";
+    if (pane.preview) {
+      localStorage.setItem(previewDensityMemory(pane.program.agentId), pane.textFilter);
+      if (pane.program?.render) pane.program.render({ alignBottom: true });
+      else pane.renderNow?.();
+      if (pane.onPreviewDensity) pane.onPreviewDensity();
+      return;
+    }
     localStorage.setItem(densityMemory(pane.program.agentId), pane.textFilter);
     pane.program.render({ alignBottom: true });
     pane.win.syncTitles();
@@ -4025,23 +7933,28 @@
     }, 500);
   }
   function makeView(P, id) {
-    if (!P.side && P.densityAgent !== id) {
-      const saved = localStorage.getItem(densityMemory(id));
+    if ((!P.side || P.preview) && P.densityAgent !== id) {
+      const memKey = P.preview ? previewDensityMemory(id) : densityMemory(id);
+      const saved = localStorage.getItem(memKey);
       P.textFilter = ["", "body", "final"].includes(saved) ? saved : ({1:"final", 2:"body"})[A.defaultDensity()] || "";
       P.densityAgent = id;
       if (saved === null && A.defaultDensityPending()) {
         document.addEventListener("st-default-density-ready", () => {
-          if (P.closed || P.program?.agentId !== id || localStorage.getItem(densityMemory(id)) !== null) return;
+          if (P.closed || P.program?.agentId !== id || localStorage.getItem(memKey) !== null) return;
           const mode = ({1:"final", 2:"body"})[A.defaultDensity()] || "";
           if (P.textFilter === mode) return;
           P.textFilter = mode;
           P.renderNow();
-          P.win.syncTitles();
-          P.win.persist();
+          if (P.preview) {
+            if (P.onPreviewDensity) P.onPreviewDensity();
+          } else {
+            P.win.syncTitles();
+            P.win.persist();
+          }
         }, {once:true});
       }
     }
-    if (!P.side && !P.view && !P.follow && presetFor(id)) P.view = viewOfPreset(presetFor(id)); // 没选过预设的标签页：Claude Code 的会话默认「Claude Code 原样」（选了「跟随设置」的记着 P.follow）
+    if ((!P.side || P.preview) && !P.view && !P.follow && presetFor(id)) P.view = viewOfPreset(presetFor(id)); // 没选过预设的标签页：Claude Code 的会话默认「Claude Code 原样」（选了「跟随设置」的记着 P.follow）
     var w = P.side && !P.mirror ? tuiNow() : wrapperNow(), v; // 标签页里拆出来的格（P.mirror）：同标签页用的那种外壳
     // Teyvat 的会话：终端界面一律用 Teyvat 自己的样子（Execute / Result、蓝色的 ➤ 消息、✻ 休眠、底部它自己的 Working… 状态栏）——不管 TUI 选的是哪种外壳
     if (/^ty:/.test(String(id)) && w.id !== "claude-app" && w.kind !== "gui") v = new AgentView(P, id, { style: "teyvat" });
@@ -4065,6 +7978,7 @@
   }
   function AgentView(P, agentId, opt) {
     var V = this, rt = A.runtime(agentId), agent = rt.agent;
+    V.rt = rt;
     V.tabLightReady = () => rt.tabLightReady !== false;
     V.style = opt && opt.style || "claude-code"; // 外壳的样子：claude-code / teyvat（见上面登记的两种）
     var TY = agent.connector === "teyvat"; // Teyvat 的会话：它自己的一套（execute / wait / hibernate、底部的状态栏、右侧栏的意图）
@@ -4106,24 +8020,23 @@
           allPanes().forEach(p => { if (p.program?.agentId && A.runtime(p.program.agentId)?.agent?.connector === agent.connector) p.renderNow?.(); });
         }};
       }
-      var items = [
-        option("workLine","运行状态行",vmode("workLine") !== "hidden",MI.workline || MI.status),
-        option("info","状态信息",footerEnabled("info",cfg.footInfo !== false),MI.info || MI.eye), {sep:true}];
       var connector = agent.connector;
       var fields = [["context","上下文"]];
-      if (rt.todo && (rt.weeklyLabel || rt.footerFields || rt.models)) fields.unshift(["tasks","任务清单"]);
+      if (rt.todo && (rt.weeklyLabel || rt.footerFields || rt.models)) fields.unshift(["tasks","步骤清单"]);
       if (agent.goal?.text || !agent.claude || connector === "codex" || rt.label === "Claude Code") fields.unshift(["goal","Goal"]);
       if (rt.quotaLabel || rt.weeklyLabel || rt.limits) fields.push(["quota","额度"]);
       if (connector === "dsh" || !agent.claude) fields.push(["balance","余额"]);
-      if (connector === "agy") fields.push(["mode","运行模式"],["cron","定时任务"]);
+      if (connector === "agy") fields.push(["mode","运行模式 (agy)"],["cron","定时任务"]);
       var icons = {goal: MI.target, tasks: MI.checklist, context: MI.contextWindow, quota: MI.quotaGauge, balance: MI.wallet, mode: MI.sliders, cron: MI.clock};
       var symbols = {goal: "target", tasks: "checklist", context: "rectangle.split.3x1", quota: "gauge.medium", balance: "creditcard", mode: "slider.horizontal.3", cron: "clock"};
-      return items.concat(fields.map(([key,label]) => option(key,label,footerEnabled(key),icons[key],symbols[key])));
+      const items = fields.map(([key,label]) => option(key,label,footerEnabled(key),icons[key],symbols[key]));
+      if (connector === "codex") items.push(serviceTierItem());
+      return items;
     }
     V.claude = !!agent.claude;
     // 这一块显示哪些内容：编辑区里按设置（cfg——编辑区标签栏的 ··· 改的就是它）；右侧栏里的按它自己的筛选（P.view，studio.js 给）
     function vmode(k) {
-      if (k === "workLine" && cfg.connectorFooter?.[footerKeyFor(k)]) return footerEnabled(k) ? "full" : "hidden";
+      if (k === "workLine") return "full";
       var full = isFull(P.view), c = full ? vcv(P.view, k) : cv(k), on = full ? shownV(c) : P.view ? sideOn(P.view, k) : kindOn(k); // 拆分的一格、选了预设的：按它自己的一整套
       if (!(k in VMODES)) return on;
       return !on ? "hidden" : c && c !== "hidden" ? c : VMODES[k];
@@ -4144,6 +8057,7 @@
     };
     var imgsToShared = function () { if (window.TSU_DRAFTIMG) TSU_DRAFTIMG.set(agentId, attach.filter(function (a) { return P.ta.value.indexOf(a.tag) >= 0; })); };
     function saveComposer() {
+      pastes = pastes.filter(function (p) { return p && p.tag && P.ta.value.indexOf(p.tag) >= 0; });
       imgsToShared();
       draftSet(agentId, P.ta.value, pastes);
     }
@@ -4153,6 +8067,7 @@
       renderInput();
     }
     V.syncDraft = function () {
+      if (P.ime) return;
       if (panel?.kind === "ask") return;
       var d = draftFor(agentId), text = d?.text || "", blocks = d?.pastes || [], images = TSU_DRAFTIMG.get(agentId);
       if (P.ta.value === text && pastes.length === blocks.length && pastes.every((p,i) => p === blocks[i]) &&
@@ -4198,21 +8113,39 @@
       return (rt.schedules || []).filter(task => task.status === "running").map(task => {
         var due = Date.parse(task.createdAt) + Number(task.duration) * 1000;
         var time = task.once && Number.isFinite(due) ? new Date(due).toLocaleTimeString("en-GB", {hour:"2-digit", minute:"2-digit"}) : task.cron || task.clock;
-        return [time, task.desc || task.cmd].filter(Boolean).join(" · ");
+        return [time, task.desc || task.cmd].filter(Boolean).join(" · ") || (enLang() ? "Scheduled task" : "定时任务");
       }).join("\n");
     };
     function agyTerminalWait() { return rt.backgroundWaitSince?.() || 0; }
     var terminalWaitLabel = "Waiting for background terminal";
+    V.studioErrorLabel = function () {
+      const turn = rt.session().turns.at(-1);
+      return turn?.studioError ? String(turn.studioError) : "";
+    };
     V.errorLabel = function () {
       const interrupted = rt.interruptedLabel?.();
       if (interrupted) return interrupted;
+      if (V.working()) return "";
       const turn = rt.session().turns.at(-1);
-      return turn?.error && !/^Interrupted(?: by user| · )/.test(turn.error) ? (String(turn.error).match(/^([A-Z][A-Z_0-9]*\s*\(code \d+\))/i)?.[1] || "Error") : "";
+      return turn?.error && !isInterruptedTurn(turn) && errorKind(agentId,turn) === "errorUnread" ? (String(turn.error).match(/^([A-Z][A-Z_0-9]*\s*\(code \d+\))/i)?.[1] || "Error") : "";
     };
     V.reconnectLabel = () => rt.reconnectLabel?.() || "";
-    function reconnectLine() {
+    function reconnectLine(cols = P.cols) {
       const label = V.reconnectLabel(), since = rt.reconnectSince?.();
-      return RED + DOT + " " + label + (since ? "… " + P.DIM + "(" + F.dur(Math.max(0, Date.now() - since)) + ")" : "") + RESET;
+      const elapsed = since ? " (" + F.dur(Math.max(0, Date.now() - since)) + ")" : "";
+      const room = Math.max(12, cols - 3);
+      if (rt.daemonDraining?.()) {
+        const action = rt.canRestartDaemon() ? "  " + link(location.origin + location.pathname + "#cx-restart-daemon", uiT("重启服务…")) : "";
+        const available = Math.max(1, room - W(action));
+        const message = W(label + elapsed) > available ? rt.reconnectLabel(true) : label;
+        return ORANGE + DOT + " " + clip(message, available) +
+          (W(message + elapsed) <= available ? P.DIM + elapsed : "") + RESET + action;
+      }
+      const activity = rt.commandActivity?.();
+      const command = activity && fsash && W(label + elapsed + " · " + activity) <= room
+        ? " · " + link(location.origin + location.pathname + "#agent-running-cmd", activity) : "";
+      return ORANGE + DOT + " " + (W(label) > room ? clip(label, room) : label) +
+        (W(label + elapsed) <= room ? P.DIM + elapsed : "") + command + RESET;
     }
     function errorStatusText(label) {
       return label === "Error" || label === "Interrupted" ? label : "Error · " + label;
@@ -4239,14 +8172,7 @@
     };
     V.working = function () { return !!rt.stream || (rt.state && rt.state() === "working"); };
     // 在等你：问答（AskUserQuestion 还没答）、或者它自己登记成 waiting（权限确认、要你输入）——同 Claude Code 的「needs you / awaiting input」
-    V.needsYou = function () {
-      if (rt.inputWait?.()) return {kind:"waiting", text:rt.inputWait()};
-      if (!agent.claude) return null;
-      var q = rt.question ? rt.question() : null;
-      if (q) return { kind: "question", text: String((q.questions && q.questions[0] && (q.questions[0].question || q.questions[0].header)) || "") };
-      var lv = rt.info && rt.info.live;
-      return lv && lv.status === "waiting" ? { kind: "waiting", text: "" } : null;
-    };
+    V.needsYou = () => sessionNeedsInput(rt);
     V.busy = function () { return false; }; // agent 在后台照样跑：关窗口不用问
     V.spec = function () { return Object.assign({ sh: P.shell.spec().sh, agent: agentId }, agent.connector === "dsh" ? {title: agent.name} : {}); };
     V.tabActions = function () { return agentTabActions(agentId); }; // macOS 风格的窗口标题栏：··· 显示方式与内容
@@ -4256,8 +8182,83 @@
     // ---- 订阅：运行时的事件 → 重画对应的部分 ----
     var wasWorking = !!rt.stream, lastTabStatus;
     var hiddenAppends = new Set(), hiddenTurns = new Set(), earlierPaused = false, laterPaused = false;
+    // Hidden panes defer all layout. Queue completed content directly from
+    // runtime updates, without walking the transcript or drawing a hidden pane.
+    const translationTurnsDue = new Set(), translatedParts = new WeakMap();
+    let translationTimer = 0, lastStreamTurn = rt.stream?.turn;
+    let translationTail = rt.session()?.turns?.at(-1);
+    function queueHiddenTranslation(type, data) {
+      const tr = window.TSU_TRANSLATE;
+      if (!tr || (!tr.replyTarget() && !tr.target())) return;
+      if (type === "turn" || type === "append") {
+        if (data) translationTurnsDue.add(data);
+      } else if (type === "reset") {
+        translationTurnsDue.clear();
+        const tail = rt.session().turns.at(-1);
+        // A connector can replace a running turn whose start predates the tab.
+        const previous = translationTail;
+        const changed = tail && previous && tail.at === previous.at &&
+          (tail.answer !== previous.answer || tail.parts?.length !== previous.parts?.length);
+        if (tail && (changed || tail.at > previous?.at || tail.at >= P.agentOpenedAt))
+          translationTurnsDue.add(tail);
+      } else if (type !== "status" && type !== "state") return;
+      const current = rt.stream?.turn;
+      if (lastStreamTurn && current !== lastStreamTurn) translationTurnsDue.add(lastStreamTurn);
+      lastStreamTurn = current;
+      if (!translationTimer) translationTimer = setTimeout(translateHiddenUpdates, 100);
+    }
+    function translateHiddenUpdates() {
+      translationTimer = 0;
+      const due = Array.from(translationTurnsDue);
+      translationTurnsDue.clear();
+      if (P.closed || P.program !== V) return;
+      const tr = window.TSU_TRANSLATE;
+      const tasks = tr.target(), replies = tr.replyTarget();
+      if (tasks) {
+        const add = text => { if (text) tr.text(text, agentId); };
+        add(rt.progressTitle?.());
+        for (const item of rt.todo?.() || []) {
+          add(item.subject);
+          if (item.status === "in_progress") add(item.activeForm);
+        }
+        for (const task of rt.tasks || []) if (task.status === "running") add(bgTrSrc(task));
+        for (const cmd of rt.runningCommands || []) if (cmd.summary !== cmd.cmd) add(cmd.summary);
+      }
+      if (!tasks && !replies) return;
+      for (const turn of due) {
+        const live = rt.stream?.turn === turn;
+        const parts = turn.parts || [];
+        const frame = rt.plannerFrame;
+        if (replies && frame?.done && frame.answer && turn === rt.plannerTurn() && allowsMessage(P, "reply")) {
+          const displayed = turnDisplayParts(turn, live, rt).parts;
+          if (displayed.length > parts.length && displayed.at(-1)?.text === frame.answer)
+            tr.reply(frame.answer, agentId);
+        }
+        const prev = translatedParts.get(turn);
+        const start = prev && prev.lang === replies && prev.tasks === tasks &&
+          prev.parts === parts && prev.last === parts[prev.next - 1] ? prev.next : 0;
+        let next = parts.length;
+        for (let i = start; i < parts.length; i++) {
+          const part = parts[i];
+          if (part.streaming || part.acpLive || (live && !part.whole && i === parts.length - 1)) {
+            next = Math.min(next, i);
+            continue;
+          }
+          if (tasks && part.commandSummary && agent.connector === "agy" && part.input?.command)
+            tr.text(agyCommandSummary(part), agentId);
+          if (!replies || !part.text || !allowsPart(P, part)) continue;
+          if (part.kind === "text") tr.reply(part.text, agentId);
+          if ((part.kind === "thinking" || part.kind === "agyThinking") && vmode("thinking") === "expanded")
+            tr.thought(part.text.trim(), agentId, false, false);
+        }
+        translatedParts.set(turn, {parts, next, last:parts[next - 1], lang:replies, tasks});
+        if (replies && !turn.parts && !live && turn.answer) tr.reply(turn.answer, agentId);
+        if (replies && turn.recap) tr.reply(turn.recap, agentId);
+      }
+    }
     function resumeHistory() {
       if (P.closed || P.program !== V || P.off || window.STUDIO?.settingsModalOpen?.()) return;
+      if (P.revealNear) P.revealNear(undefined, true);
       var gen = renderGen;
       if (earlierPaused) { earlierPaused = false; requestAnimationFrame(function () { restTurns(gen); }); }
       if (laterPaused) { laterPaused = false; requestAnimationFrame(function () { restTail(gen); }); }
@@ -4300,8 +8301,12 @@
     var off1 = rt.on(function (type, data) {
       if (P.closed) return;
       if (type === "historyProgress") return;
+      if (P.off) queueHiddenTranslation(type, data);
+      else lastStreamTurn = rt.stream?.turn;
+      if (type === "append" || type === "reset" || type === "turn")
+        translationTail = rt.session()?.turns?.at(-1);
       if (type === "reset" && P.interactedAgent !== agentId) P.observeAppend(agentId, rt.session().turns.findLast(t => !t.system && t.at >= P.agentOpenedAt));
-      if (!P.off && (type === "reset" || type === "prepend") && transcriptRange()) {
+      if (!P.off && type === "reset" && transcriptRange()) {
         heldHistory = true;
         return;
       }
@@ -4325,7 +8330,13 @@
         fillN = 0; fill();
       }
       else if (type === "prepend") { // 前面接上了更早的：只把新的那几问补在最上面（prependInPlace）；补不了（后面那截还在分段画）才整段重画，看着的那段不动
-        if (P.savedKinds.includes("unhandled") || !prependInPlace()) { var sc = P.screen, h0 = sc.scrollHeight, t0 = sc.scrollTop; P.renderNow(); if (!anchored) P.positionTranscript(sc,"anchor",t0 + sc.scrollHeight - h0); }
+        const selected = transcriptRange();
+        if ((selected && heldHistory) || P.savedKinds.includes("unhandled") || !prependInPlace(selected)) {
+          if (selected) { heldHistory = true; return; }
+          var sc = P.screen, h0 = sc.scrollHeight, t0 = sc.scrollTop;
+          P.renderNow();
+          if (!anchored) P.positionTranscript(sc,"anchor",t0 + sc.scrollHeight - h0);
+        }
         renderStatus(); P.onScroll(); fill();
       }
       else if (type === "tick" && !P.off) tick();
@@ -4338,7 +8349,7 @@
           var tsw = rt.session().turns, rcT = ldt ? tsw[tsw.indexOf(ldt) + 1] : null; if (rcT && rcT.recap !== undefined && blocks.has(rcT)) drawTurn(rcT); // 跟在它后面的回顾（做完那一行在回顾上面 ↔ 输入框下面）
         }
         renderStatus(); if (!fsash) renderInput();
-        var tabStatus = [V.title(), V.working(), V.compacting(), V.waitingLabel(), !!V.needsYou(), P.bell, P.finishedAgent, P._tabWorking].join("|");
+        var tabStatus = [V.title(), V.working(), V.compacting(), V.waitingLabel(), V.studioErrorLabel(), V.errorLabel(), V.reconnectLabel(), !!V.needsYou(), P.bell, P.finishedAgent, P._tabWorking].join("|");
         if (lastTabStatus !== tabStatus) {
           lastTabStatus = tabStatus;
           if (P.win.syncTitlesSoon) P.win.syncTitlesSoon(); else P.win.syncTitles();
@@ -4353,6 +8364,7 @@
         if (bgs !== bgSig) { bgSig = bgs; var ldb = lastDone(); rt.session().turns.slice(-60).forEach(function (t) { if (t.stats && (t.stats.pendAgents || t.stats.pendWf || t === ldb) && blocks.has(t) && !footDone(t) && !(rt.stream && rt.stream.turn === t)) drawTurn(t); }); }
       }
       else if (type === "config") { renderInput(); if (bannerEl) bannerEl.innerHTML = P.rowsHtml(banner()) + archivedQuestionHtml(P,rt.session().turns,true); }
+      else if (type === "notice" && data) P.flash(String(data), 4500);
     });
     setTimeout(function () { if (!P.closed) ccWatch(); }, 1200); // 打开时它已经在等（面板开着）：也看一眼
     var onNeeds = function () { if (!P.closed) renderInput(); };
@@ -4368,6 +8380,15 @@
       V.key(e);
     };
     document.addEventListener("keydown", onDocKey, true);
+    var onDocEsc = function (e) {
+      if ((e.key !== "Escape" && e.code !== "Escape") || e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
+      if (panel || P.closed || P.program !== V || !frontNow()) return;
+      var t = e.target;
+      if (t?.closest?.(".cx-review") || t === P.ta || (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)))) return;
+      if (document.querySelector(".st-menu, .st-modal, .st-pal, .sd-bg, .agy-quota-popup, .st-footpop, .st-notif-pop, .st-cc-pop, .gv-pop, .st-setm")) return;
+      if (rt.interrupt && rt.interrupt()) e.preventDefault();
+    };
+    document.addEventListener("keydown", onDocEsc);
     // 设置、账号变了：以前一律整段重画——设置文件一被写（内容没变也算）、账号信息一刷新（Paimon 回一句、回顾）每个 agent 标签页都整段重画，
     //   上千问的大会话一次几秒，一直在耗电（2026-10-28 能耗采样：主线程两成时间在这里）。现在设置真的变了才整段重画；账号只重画开头那块和状态
     var cfgSig = JSON.stringify(cfg);
@@ -4400,7 +8421,7 @@
     // 离顶多近就开始往前读：至少 12 屏；往上滚得快时按速度再多留 1.5 秒的路（读一段、解析、画上要几百毫秒——滚到顶之前就该接上了）
     var earlyPx = function () { var H = P.screen.clientHeight || 600; return Math.max(H, Math.min((P.screen.scrollHeight - H) / 2, Math.max(6 * H, Math.min(16 * H, -eaV * 1000)))); };
     function wantEarlier() {
-      if (earlierPending) return;
+      if (earlierPending || P.off || heldHistory) return;
       clearTimeout(earlierT);
       // 跟着最新的（在最底下、刚打开还在分段画）：不提前读——不然打开一个上百 MB 的会话就一路读到头
       if (questionsOnly(P) || P.program !== V || P.closed || !rt.earlier || !rt.more || !rt.more() || P.screen.scrollTop >= earlyPx() || (P.following() && P.screen.scrollTop >= P.rowH * 30)) { earlierN = 0; return; }
@@ -4421,6 +8442,7 @@
       }
     }
     var onSc = function () {
+      if (P.off) return;
       reflowNearby();
       resumeNearbyHistory();
       if (P.program !== V || !rt.earlier) return;
@@ -4430,7 +8452,8 @@
       else if (rt.historical && rt.historical() && sc.scrollHeight - sc.scrollTop - sc.clientHeight < P.rowH * 30) rt.later();
     };
     P.screen.addEventListener("scroll", onSc, { passive: true });
-    var onTopPull = function (e) { if (P.program === V && P.screen.scrollTop < P.rowH * 2 && (e.type !== "wheel" || e.deltaY < 0)) { earlierN = 0; resumeNearbyHistory(); wantEarlier(); } };
+    V.pullEarlier = function () { earlierN = 0; resumeNearbyHistory(); wantEarlier(); };
+    var onTopPull = function (e) { if (P.program === V && P.screen.scrollTop < P.rowH * 2 && (e.type !== "wheel" || e.deltaY < 0)) V.pullEarlier(); };
     P.screen.addEventListener("wheel", onTopPull, { passive: true });
     P.screen.addEventListener("touchmove", onTopPull, { passive: true });
     // ---- 往上翻的时候，最上面一行是现在看的这段属于哪一问（同 Claude Code 全屏时的 sticky prompt）：「❯ 那一问」，只占一行，点了跳到那一问；
@@ -4529,7 +8552,7 @@
     P.el.addEventListener("pointermove", footerHover);
     P.el.addEventListener("pointerleave", footerHover);
     V.detach = function () {
-      P.screen.classList.remove("transcript-at-end");
+      P.screen.classList.remove("transcript-at-end", "partial-history");
       P.el.removeEventListener("pointermove", footerHover);
       document.removeEventListener("st-settings-closed", resumeHistory);
       document.removeEventListener("selectionchange", releaseSelection);
@@ -4546,7 +8569,7 @@
       cancelAnimationFrame(agyFrame); agyTurns.clear();
       cancelAnimationFrame(translationFrame); translationTurns = null;
       stw.remove();
-      clearInterval(spinnerTimer); spinnerTimer = 0; spinnerNode = null; ccTuiDrop(""); clearTimeout(ccWaitT); stickyHide(); P.foot.removeEventListener("wheel", onCcWheel); document.removeEventListener("keydown", onDocKey, true); if (sashRO) { sashRO.disconnect(); sashRO = null; } if (fsash) { fsash.remove(); fsash = null; P.foot.style.height = ""; P.foot.style.paddingLeft = ""; P.el.classList.remove("fh-set", "agentfoot"); P.foot.querySelectorAll(":scope > .st-fmore").forEach(function (x) { x.remove(); }); if (P.foot._footItems === footItems) P.foot._footItems = null; } off1(); off2(); document.removeEventListener("vs-needs", onNeeds); document.removeEventListener("vs-clips", onClipsEv); P.screen.removeEventListener("scroll", onSc); P.screen.removeEventListener("wheel", onTopPull); P.screen.removeEventListener("touchmove", onTopPull); clearTimeout(earlierT); document.removeEventListener("visibilitychange", onBack); window.removeEventListener("focus", onBack); if (window.STUDIO) STUDIO.clear(P, "paimon"); if (P.el.classList.contains("ts-show") || P.el.classList.contains("ts-hover")) { P.el.classList.remove("ts-show", "ts-hover"); if (P.measure) P.measure(); } };
+      clearInterval(spinnerTimer); spinnerTimer = 0; spinnerNode = null; ccTuiDrop(""); clearTimeout(ccWaitT); stickyHide(); P.foot.removeEventListener("wheel", onCcWheel); document.removeEventListener("keydown", onDocKey, true); document.removeEventListener("keydown", onDocEsc); if (sashRO) { sashRO.disconnect(); sashRO = null; } if (fsash) { fsash.remove(); fsash = null; P.foot.style.height = ""; P.foot.style.paddingLeft = ""; P.el.classList.remove("fh-set", "agentfoot"); P.foot.querySelectorAll(":scope > .st-fmore").forEach(function (x) { x.remove(); }); if (P.foot._footItems === footItems) P.foot._footItems = null; } clearTimeout(translationTimer); translationTurnsDue.clear(); off1(); off2(); document.removeEventListener("vs-needs", onNeeds); document.removeEventListener("vs-clips", onClipsEv); P.screen.removeEventListener("scroll", onSc); P.screen.removeEventListener("wheel", onTopPull); P.screen.removeEventListener("touchmove", onTopPull); clearTimeout(earlierT); clearTimeout(stepsDoneTimer); stepsDoneTimer = 0; document.removeEventListener("visibilitychange", onBack); window.removeEventListener("focus", onBack); if (window.STUDIO) STUDIO.clear(P, "paimon"); if (P.el.classList.contains("ts-show") || P.el.classList.contains("ts-hover")) { P.el.classList.remove("ts-show", "ts-hover"); if (P.measure) P.measure(); } };
     // 跳到某一问（搜索结果）：滚过去，闪一下
     // 跳到一问（搜索里点的那一处）：给了找到的字就在这一问里找到第 nth 处、滚到它在屏幕上三分之一的地方、亮一下（不是只跳到这一问开头——一问很长时差好几屏）；
     //   折行、行首的缩进不算（照字连起来找），不分大小写；这一问里没画出来（收着的工具输出里）就退回到这一问开头
@@ -4621,9 +8644,19 @@
     var tickN = 0, lastCtx = -1, footerSecond = -1;
     var groupClocks = new WeakMap();
     var liveNext = 0; // 在跑的那一问下一次按秒刷新用时的时间（见 tick）
+    function workingClockKey(now) {
+      var s0 = rt.stream;
+      var t0 = s0 ? (s0.phaseAt || s0.t0) : (rt.workingStartedAt ? rt.workingStartedAt() : rt.session().progress?.startedAt);
+      var main = t0 ? Math.floor(Math.max(0, now - t0) / 1000) : Math.floor(now / 1000);
+      var cmdSince = rt.runningCommands?.find?.(function (c) { return c && c.status === "running" && c.t0; })?.t0 || rt.activitySince || 0;
+      var cmd = cmdSince ? Math.floor(Math.max(0, now - cmdSince) / 1000) : -1;
+      return main + ":" + cmd;
+    }
     function tick() {
       tickN++;
-      var second = Math.floor(Date.now() / 1000);
+      if (agent.connector === "codex" && spinnerNode && !document.hidden)
+        spinnerNode.textContent = SPIN[Math.floor(performance.now() / 120) % SPIN.length];
+      var second = workingClockKey(Date.now());
       var context = rt.session().ctx, contextChanged = context !== lastCtx && !panel;
       if (!fsash || second !== footerSecond || contextChanged) {
         renderStatus();
@@ -4641,13 +8674,14 @@
             const part = turn.parts[+el.dataset.part];
             if (part?.status !== "running") continue;
             const target = el.querySelector(":scope > .hot") || el;
-            setBlockHtml(target, P.toHtml(toolRows(part, el.classList.contains("open") ? "full" : "call")));
+            const html = P.toHtml(toolRows(part, el.classList.contains("open") ? "full" : "call"));
+            setBlockHtml(target, turnFileLinks(html, agentId, rt.session(), turn));
           }
           for (const [key, render] of groupClocks.get(turn) || []) {
             const groupEl = block.querySelector('[data-key="' + CSS.escape(key) + '"]');
             if (groupEl) {
               const wrapper = document.createElement("div");
-              wrapper.innerHTML = render();
+              wrapper.innerHTML = turnFileLinks(render(), agentId, rt.session(), turn);
               const next = wrapper.firstElementChild;
               if (next) {
                 if (groupEl.className !== next.className) groupEl.className = next.className;
@@ -4695,13 +8729,16 @@
     var rowCache = new WeakMap(), renderedTranslations = new WeakMap(), rcSig = "", htmlN = 0, rowsVersion = 0, idxOf = null;
     function rcGlobal() { var tk = rt.tasks || []; return [ignoredErrors(agentId).size,P.savedKinds.join(","),P.savedKinds.includes("unhandled") && questionRevision.get(agentId),P.savedKinds.length && TSU_CLIPS.savedView(agentId,P.savedKinds).revision,JSON.stringify(P.messageKinds), P.textFilter, mdNums() ? 1 : 0, P.cols, P.chPx, P.light ? 1 : 0, verbose ? 1 : 0, enLang() ? 1 : 0, JSON.stringify(P.view || null), JSON.stringify(cfg), tk.length + ":" + tk.filter(function (x) { return x.status === "running"; }).length].join("|"); }
     var visibleThoughtSources = new WeakMap(), summarySources = new WeakMap();
-    function thoughtBody(turn, source, streaming) {
+    function thoughtTranslation(turn, source, streaming) {
       var translator = window.TSU_TRANSLATE;
-      if (!source || !translator?.replyTarget() || streaming) return source;
+      if (!source || !translator?.replyTarget() || streaming) return { body: source, ready: 0 };
       var sources = visibleThoughtSources.get(turn);
       if (!sources) visibleThoughtSources.set(turn, sources = new Set());
       sources.add(source);
-      return translator.thought(source, agentId, false, cfg.translateShow === "only").body;
+      return translator.thought(source, agentId, false, cfg.translateShow === "only");
+    }
+    function thoughtBody(turn, source, streaming) {
+      return thoughtTranslation(turn, source, streaming).body;
     }
     function trN(t) { // 这一问的话里已经有译文的有几段（回复翻译开着时；译文到了，这一问要重画）
       var translatedTitles = 0;
@@ -4710,7 +8747,7 @@
         if (title && trTask(title) !== title) translatedTitles++;
       }
       if (!window.TSU_TRANSLATE?.replyTarget()) return translatedTitles;
-      var n = translatedTitles; (t.parts || []).forEach(function (x) { if (x.kind === "text" && x.text && TSU_TRANSLATE.reply(x.text, agentId)) n++; });
+      var n = translatedTitles; (t.parts || []).forEach(function (x) { if (x.kind === "text" && x.text && !x.streaming && !x.acpLive && TSU_TRANSLATE.reply(x.text, agentId)) n++; });
       if (!t.parts && t.answer && TSU_TRANSLATE.reply(t.answer, agentId)) n++;
       for (var source of visibleThoughtSources.get(t) || []) {
         n += TSU_TRANSLATE.thought(source, agentId, false, false).ready;
@@ -4730,6 +8767,7 @@
       if (html.includes("\uFE0F")) {
         html = html.replace(/(<span )(style="display:inline-block;width:[^"]+">)([^<>]*\uFE0F[^<>]*<\/span>)/gu, '$1class="emoji-cell" $2$3');
       }
+      html = html.replace(/(<span )(style="display:inline-block;width:[^"]+">)(\p{Emoji_Presentation}[^<>]*<\/span>)/gu, '$1class="emoji-offset" $2$3');
       return html.replace(han, run => {
         const chars = run.replace(/<[^>]+>/g, "");
         return '<span class="han-run" style="width:calc(var(--ttu-cell,1ch)*' + 2 * chars.length + ')">' + chars + '</span>';
@@ -4746,16 +8784,19 @@
       return build.next().value;
     }
     function* buildTurnHtml(t, live, fresh, incremental) {
-      var run = !live && (t.parts || []).some(function (x) { return x.status === "running"; });
       var ts0 = rt.session().turns, ix = idxOf && idxOf.has(t) ? idxOf.get(t) : ts0.indexOf(t), nx = ts0[ix + 1];
+      var hasFrame = rt.plannerFrame && rt.plannerTurn() === t;
+      var run = !live && (hasFrame || (t.parts || []).some(function (x) { return x.status === "running"; }));
       // 这一问在第几个（点开 / 收起按它找到是哪一问；前面接上更早的记录时都往后挪）、后面紧跟的是不是回顾（做完那一行挪不挪）也算
       var translated = trN(t);
       renderedTranslations.set(t, translated);
+      if (P.textFilter === "body" && t === toolPreviewTurn(rt)) translated += "|preview";
       var k = rcSig + (P.textFilter && isCurrentToolTurn(t, rt) ? "|current" : "") + "|" + (t.__rv || 0) + "|" + translated + "|" + ix + (nx && nx.recap !== undefined ? "r" : "") + (footDone(t) ? "f" : "") + (t.recap !== undefined && footDone(ts0[ix - 1]) ? "p" : "") + (rt.writtenAt && t.ask && rt.writtenAt(t.ask) ? "w" : "") + (t.stats && (t.stats.pendAgents || t.stats.pendWf || t === lastDone()) ? "|" + liveBg().sig : ""), c = rowCache.get(t);
       if (!fresh && !live && !run && c && c.k === k) { htmlN = c.n; return c.h; }
       visibleThoughtSources.delete(t);
       var rows = yield* turnRows(t, live, incremental);
       var h = compactTranscriptCells(P.join(rows));
+      if (h.includes("#vs-file:")) h = turnFileLinks(h, agentId, rt.session(), t);
       htmlN = rows.length;
       if (!live && !run) rowCache.set(t, { k: k, h: h, n: rows.length, version: ++rowsVersion }); else rowCache.delete(t);
       return h;
@@ -4763,6 +8804,7 @@
     // 译文到了：只重画译文有变化的那几问（不再整段重画——几千行的会话每来一批译文就卡一下）
     V.retranslate = function () {
       if (P.closed || P.footOnly) return;
+      P.el.querySelector(".connector-footer-pop")?.refreshDetails?.();
       translationPending = true;
       if (!translationFrame) translationFrame = requestAnimationFrame(refreshTranslatedTurns);
     };
@@ -4853,19 +8895,27 @@
         break;
       }
       var dh = sc.scrollHeight - h0;
-      if (fol) P.stick(); else if (dh) { P.positionTranscript(sc,"anchor",top0 + dh); if (P.onScroll) P.onScroll(); }
+      if (fol) P.stick("prepend"); else if (dh) { P.positionTranscript(sc,"prepend",top0 + dh); P.onScroll(); }
       if (pendTurns.length) requestAnimationFrame(function () { restTurns(gen); }); else pendTurns = null;
     }
     // 往前接上了更早的一段：已经画好的一块都不动，新的那几问插在第一块前面——眼前离顶不远时先同步补够几屏（这一帧就有字），剩下的照旧一段段补（restTurns）。
     //   以前整段重画：几百问拆掉重建，眼前那一问以上的要一段段补回来——快速往上滚时正好滚进还没补回来的空白里，等它画完（用户 2026-10-28：「往上滑快了变黑、要加载」）
-    function prependInPlace() {
+    function prependInPlace(selected) {
       if (P.footOnly || !blocks.size || pendTail) return false;
       var ts = rt.session().turns, k = -1;
       for (var i = 0; i < ts.length; i++) if (blocks.has(ts[i])) { k = i; break; }
       if (k < 0) return false;
       var sc = P.screen, h0 = sc.scrollHeight, top0 = sc.scrollTop, fol = P.following(), H = sc.clientHeight || 600;
+      const indices = new Map(); ts.forEach(function (t, j) { indices.set(t, j); });
+      // Let a drag enter older pages without invalidating a selected partial turn.
+      if (selected) {
+        if (earlierBuild?.block && selected.intersectsNode(earlierBuild.block)) return false;
+        for (const [turn, block] of blocks) {
+          if (!indices.has(turn) && selected.intersectsNode(block)) return false;
+        }
+      }
       discardEarlierBuild();
-      idxOf = new Map(); ts.forEach(function (t, j) { idxOf.set(t, j); });
+      idxOf = indices;
       // 会话记录在一问中间切开的：原来的第一问并进了更早那一问（内容一起画在那一块里）——它自己那块拿掉
       blocks.forEach(function (b, t) { if (!idxOf.has(t)) { if (b.parentNode) b.parentNode.removeChild(b); blocks.delete(t); } });
       firstBlk = blocks.get(ts[k]);
@@ -4876,7 +8926,7 @@
       // 同步只补眼前要用的（已经快到画出来的最顶上了）：平时提前十几屏就读进来了，交给后面一段段补，不在这一帧里卡一下
       while (pendTurns.length && top0 < 3 * H && performance.now() - t0 < 4) { var t = pendTurns.pop(); if (!blocks.has(t)) firstBlk = placeTurn(t, firstBlk); }
       var dh = sc.scrollHeight - h0;
-      if (fol) P.stick(); else if (dh) P.positionTranscript(sc,"anchor",top0 + dh);
+      if (fol) P.stick("prepend"); else if (dh) P.positionTranscript(sc,"prepend",top0 + dh);
       if (!pendTurns.length) pendTurns = null;
       else if (!running) { var g0 = renderGen; requestAnimationFrame(function () { restTurns(g0); }); }
       return true;
@@ -4919,13 +8969,23 @@
           offset:block.getBoundingClientRect().top - top};
       }
     };
-    let requestedBefore, readingEarlier = false;
-    V.placeReading = function (pos) {
-      if (questionsOnly(P)) return false;
+    V.readingAnchor = function (pos) {
+      if (pos?.turnAt == null) return null;
       const turns = rt.session().turns;
       const atIndex = turns[pos.turnIndex];
       const turn = atIndex?.at === pos.turnAt ? atIndex : turns.find(t => t.at === pos.turnAt);
-      if (!turn) {
+      return turn ? {turn, off:pos.offset} : null;
+    };
+    V.readingTop = function (reading) {
+      const block = blocks.get(reading.turn);
+      if (block) return P.screen.scrollTop + block.getBoundingClientRect().top - P.screen.getBoundingClientRect().top - reading.off;
+    };
+    let requestedBefore, readingEarlier = false;
+    V.placeReading = function (pos) {
+      if (questionsOnly(P)) return false;
+      const reading = V.readingAnchor(pos);
+      if (!reading) {
+        const turns = rt.session().turns;
         if (rt.tabLightReady === false || readingEarlier) return "loading";
         if (turns[0]?.at > pos.turnAt && rt.more?.() && requestedBefore !== turns[0]) {
           requestedBefore = turns[0];
@@ -4935,11 +8995,9 @@
         }
         return false;
       }
-      if (!blocks.has(turn)) V.render({reading:[{turn, off:pos.offset}]});
-      const block = blocks.get(turn);
-      if (!block) return false;
-      P.positionTranscript(P.screen,"restore",P.screen.scrollTop + block.getBoundingClientRect().top - P.screen.getBoundingClientRect().top - pos.offset);
-      return true;
+      if (!blocks.has(reading.turn)) V.render({reading:[reading]});
+      const top = V.readingTop(reading);
+      return top != null && P.positionTranscript(P.screen,"restore",top);
     };
     function restTail(gen) {
       if (gen !== renderGen || P.closed || P.program !== V || !pendTail) return;
@@ -4968,11 +9026,11 @@
       markOpened(block);
       flagMark(block, block._t);
     }
-    function reflowNearby() {
-      if (!pendingReflow.size) return;
+    function reflowNearby(visibleOnly = false) {
+      if (!pendingReflow.size) return false;
       var viewport = P.screen.getBoundingClientRect(), children = P.out.children;
       var lo = 0, hi = children.length, visible = [];
-      const margin = viewport.height;
+      const margin = visibleOnly ? 0 : viewport.height;
       while (lo < hi) {
         var mid = (lo + hi) >>> 1;
         if (children[mid].getBoundingClientRect().bottom < viewport.top - margin) lo = mid + 1;
@@ -4985,15 +9043,38 @@
         if (!anchor && rect.bottom > viewport.top && block._t) { anchor = block; top = rect.top; }
         if (pendingReflow.has(block)) visible.push(block);
       }
+      if (!visible.length) return false;
       visible.forEach(reflowBlock);
-      if (anchor && visible.length && !P.following()) P.positionTranscript(P.screen,"anchor",P.screen.scrollTop + anchor.getBoundingClientRect().top - top);
+      if (anchor && !P.following()) P.positionTranscript(P.screen,"anchor",P.screen.scrollTop + anchor.getBoundingClientRect().top - top);
+      return true;
     }
+    V.updateIgnored = function (buttons, filtered) {
+      rcSig = rcGlobal();
+      if (earlierBuild) discardEarlierBuild();
+      if (!filtered && agent.connector !== "codex") { renderStatus(); return; }
+      const affected = new Set(buttons.map(b => b.closest(".blk")?._t).filter(Boolean));
+      for (const turn of affected) {
+        const block = blocks.get(turn);
+        if (!block) continue;
+        if (sparseKinds(P) && !sparseTurn(P,turn)) {
+          blocks.delete(turn);
+          pendingReflow.delete(block);
+          block.remove();
+        } else {
+          setBlockHtml(block,htmlOf(turn,liveOf(turn),true));
+          finishTurnBlock(turn,block,htmlN);
+        }
+      }
+      renderStatus();
+    };
     V.resizeVisible = function () {
       discardEarlierBuild();
       rcSig = rcGlobal();
       pendingReflow.clear();
       blocks.forEach(block => pendingReflow.add(block));
-      reflowNearby();
+      // A wider column can pull another turn onto the screen. Rewrap until
+      // the visible area is covered; offscreen turns stay in the scroll queue.
+      while (reflowNearby(true)) { /* each pass consumes mounted blocks */ }
       renderStatus(true);
       if (!fsash || P.compAway()) renderInput(false, true);
     };
@@ -5011,7 +9092,8 @@
           lower = { turn: turn, top: rect.top, bottom: rect.bottom };
       });
       P.screen.classList.toggle("transcript-at-end", !!P.textFilter || (!P.footOnly && rt.session().turns.length > 0));
-      var anch = options?.reading || (!P.footOnly && !P.following() && P.screen.clientHeight && blocks.size ? anchorNow() : null); // 清掉之前量好眼前是哪一问
+      var anch = options?.reading || (options?.parkedReading ? [options.parkedReading] : null);
+      if (!anch && !P.footOnly && !P.following() && P.screen.clientHeight && blocks.size) anch = anchorNow();
       if (lower) anch = [{ turn: lower.turn, off: lower.top - P.screen.getBoundingClientRect().top }];
       var previousIndices = idxOf;
       P.clearBlockObservations();
@@ -5058,6 +9140,9 @@
       }
       renderStatus();
       renderInput();
+      // The input area can shrink when replacing a panel or a pending turn.
+      // Recheck the actual space now, including resets delivered after show().
+      if (!anchored && (!switching || pinned)) coverViewport();
       if (pinned) P.toBottom("anchor");
       else if (lower && blocks.has(lower.turn)) {
         P.positionTranscript(P.screen,"anchor",P.screen.scrollTop + blocks.get(lower.turn).getBoundingClientRect().bottom - lower.bottom);
@@ -5101,6 +9186,9 @@
       for (var k = 0; k < bn.length; k++) {
         var x = an[k], y = bn[k];
         if (!x) { el.appendChild(y); continue; }
+        // Footer actions start as ANSI links. Keep a bound button when its
+        // original link is unchanged, including across clock and draft updates.
+        if (x.footerSource?.isEqualNode(y) && x.footerLight === P.light) continue;
         if (x.nodeType === 3 && y.nodeType === 3) { if (x.data !== y.data) {
           if (y.data.startsWith(x.data)) x.appendData(y.data.slice(x.length));
           else if (!held(x)) x.data = y.data;
@@ -5113,7 +9201,7 @@
     function setBlockHtml(b, h) {
       if (!b.firstChild) { b.innerHTML = h; return; }
       var tmp = b.cloneNode(false); tmp.innerHTML = h;
-      patchNodes(b, tmp, transcriptRange());
+      patchNodes(b, tmp, b === P.input ? null : transcriptRange());
     }
     function drawTurn(t) {
       if (P.off) { rowCache.delete(t); hiddenTurns.add(t); return; }
@@ -5141,6 +9229,7 @@
       setBlockHtml(b, htmlOf(t, liveOf(t), true));
       b._rowsVersion = rowCache.get(t)?.version;
       markOpened(b);
+      flagMark(b, t);
       P.refreshSelection();
       if (was1 && was1 !== t && blocks.has(was1) && !(rt.stream && rt.stream.turn === was1)) { if (liveT === was1) liveT = null; drawTurn(was1); }
     }
@@ -5160,37 +9249,68 @@
       return ["", "  " + D + uiT("已登录为 " + me.login + "，但此账号尚未获得邀请 · ") + RESET + link(location.origin + "/auth/logout", D + uiT("退出登录") + RESET)];
     }
     function replyBlock(index, html) { return '<span class="message-reply" data-message="reply-' + index + '">' + html + "</span>"; }
-    function answer(md) {
+    function answer(md, turn, streaming) {
       var dot = P.light ? rgb("85;85;85") + DOT + RESET : DOT;
-      const imageBase = md.includes("![") ? rt.info?.cwd || rt.session()?.cwd || rt.cwd?.() || "/" : "";
-      return trim(mdLines(md, { width: P.cols - 2, theme: P.theme, codexReply: agent.connector === "codex", imageBase, imageMode:replyImageMode(vcv(P.view,"images")) })).map(function (l, i) { return (i ? "  " : dot + " ") + l; });
+      const imageBase = md.includes("[") ? rt.info?.cwd || rt.session()?.cwd || rt.cwd?.() || "/" : "";
+      const replyImages = md.includes("![") ? TSU_IMG.turnImages(turn, rt.session?.().turns, imageBase) : null;
+      return trim(mdLines(md, { scriptLayout:true, width: P.cols - 2, theme: P.theme, codexReply: agent.connector === "codex", streaming: !!streaming, imageBase, replyImages, imageMode:replyImageMode(vcv(P.view,"images")) })).map(function (l, i) { return (i ? "  " : dot + " ") + l; });
     }
-    // 流式中只排写完了的行；开头的围栏、表格分隔行不单独出（免得冒出空代码块、空表格）
-    function settled(text) {
-      var lines = text.slice(0, text.lastIndexOf("\n") + 1).split("\n");
-      lines.pop();
-      var fences = lines.filter(function (l) { return /^\s*```/.test(l); }).length;
-      if (fences % 2 === 1 && lines.length && /^\s*```/.test(lines[lines.length - 1])) lines.pop();
-      if (lines.length && /^\s*\|?\s*:?-{2,}/.test(lines[lines.length - 1])) lines.pop();
-      return lines.join("\n");
+    function wrapPromptMark(html) {
+      return html.replace(/^((?:<span\b[^>]*>)*)([❯›>])/, '$1<span class="vs-mark-dot">$2</span>');
+    }
+    function promptHtml(lines, text) {
+      if (!TSU_CLIPS.peerMessage(text)) return P.toHtml(lines);
+      // The source is one logical line, even when the delivery clock forces a wrap.
+      const blank = lines.findIndex(line => !line.trim());
+      const end = blank < 0 ? lines.length : blank;
+      return '<span class="vs-peer-source">' + P.toHtml(lines.slice(0, end)) + "</span>" +
+        (end < lines.length ? "\n" + P.toHtml(lines.slice(end)) : "");
     }
     function askBlock(r, text, mark, images, numbers, queued, at, message, attrs = "") {
       const stamp = queued && at ? timeOf(at) : "";
-      var width = Math.max(8, P.cols - (queued ? 3 : 0) - (stamp ? W(stamp) + 2 : 0));
+      var width = Math.max(8, P.cols - (queued ? 3 : 0));
+      var collapsed = TSU_CITE.collapse(text);
+      text = collapsed.text;
       var ask = [];
       var prefix = "", occupied = 0;
       if (images) {
         prefix = mark + (cfg.imageShow === "inline" ? thumbs(images) : images.map(function (im, i) {
-          if (im.load && !im.bytes && !im.missing) im.load();
           return attachmentRef(TSU_IMG.key(im),numbers[i],true);
         }).join(" ")) + (text ? (cfg.imageShow === "inline" ? "\n" : " ") : "");
         if (cfg.imageShow !== "inline") occupied = W(numbers.map(function (n) { return "[Image #" + n + "]"; }).join(" ")) + (text ? 1 : 0);
         mark = occupied ? "" : "  ";
       }
-      if (occupied && text) ask = wrapKeep(text, width - 2, occupied).map(function (line) { return line.text; });
+      // Reserve the clock only on the first line. Subsequent lines get the full width.
+      const clockCells = stamp ? Math.min(width - 2, W(stamp) + 2) : 0;
+      if (images && occupied && occupied + clockCells > width - 2 && stamp) {
+        prefix = prefix.slice(0, 2) + "\n  " + prefix.slice(2);
+      }
+      const first = occupied + (prefix.includes("\n") ? 0 : clockCells);
+      if (first && text) ask = wrapKeep(text, width - 2, first).map(function (line) { return line.text; });
       else if (text || !images) text.split("\n").forEach(function (para) { ask.push.apply(ask, wrap(para, width - 2)); });
-      r.block('<span' + attrs + (message ? ' data-message="' + message + '"' : "") + ' class="ask' + (typeof queued === "string" ? " cx-pending" : agent.connector === "codex" ? " cx-prompt" : "") + '">' + (queued ? queueIcon(typeof queued === "string" ? queued : null) : "") + prefix + P.toHtml(ask.map(function (l, i) { var row = pad((i ? "  " : mark) + l, width - (!i && occupied ? occupied + 2 : 0));
-        return agent.connector === "codex" ? row.replace(/\[Image #\d+\]/g, codexShellPalette[P.light ? "light" : "dark"].reference + "$&" + RESET) : row; })) + (stamp ? '<time class="cx-delivery-time">' + escHtml(stamp) + "</time>" : "") + "</span>");
+      let fold = "", group = "";
+      if (TSU_CLIPS.peerMessage(text)) {
+        const blank = ask.findIndex(line => !line.trim());
+        const limit = blank + 3;
+        if (blank > 0 && ask.length > limit) {
+          const key = "peer-" + TSU_CLIPS.queueKey({at, text}, []);
+          const expanded = open[key] ?? verbose, hidden = ask.length - limit;
+          group = " grp" + (expanded ? " open" + (open[key] ? " uopen" : "") : "");
+          attrs += ' data-key="' + key + '" data-def="' + (verbose ? "full" : "preview") + '"';
+          if (!expanded) {
+            ask.length = limit;
+            fold = '\n  <button type="button" class="hot vs-peer-fold" aria-expanded="false">+ ' + hidden + (hidden === 1 ? " line" : " lines") + '</button>';
+          }
+        }
+      }
+      var bodyHtml = promptHtml(ask.map(function (l, i) { var row = pad((i ? "  " : mark) + l, width - (!i && occupied ? occupied + 2 : 0));
+        return agent.connector === "codex" ? row.replace(/\[Image #\d+\]/g, codexShellPalette[P.light ? "light" : "dark"].reference + "$&" + RESET) : row; }), text);
+      if (collapsed.cites.length) bodyHtml = TSU_CITE.linkHtml(bodyHtml, collapsed.cites);
+      if (prefix) prefix = wrapPromptMark(prefix);
+      else bodyHtml = wrapPromptMark(bodyHtml);
+      if (group) bodyHtml = bodyHtml.replace('class="vs-peer-source"', 'class="vs-peer-source hot"');
+      bodyHtml += fold;
+      r.block('<span' + attrs + (message ? ' data-message="' + message + '"' : "") + ' class="ask' + group + (typeof queued === "string" ? " cx-pending" : agent.connector === "codex" ? " cx-prompt" : "") + '">' + (queued ? queueIcon(typeof queued === "string" ? queued : null) : "") + prefix + bodyHtml + (stamp ? '<time class="cx-delivery-time">' + escHtml(stamp) + "</time>" : "") + "</span>");
     }
     // 图片不直接摊在对话里（同 Claude Code）：一行「⎿  [Image #1] [Image #2]」，虚线下划线，点一下在右侧栏里看
     // 附的图：同 Claude Code 2.x，一张一行「⎿  [Image #N]」（虚线下划线的链接：悬停浮出小图、点了放大）。srcs：记录里的图对象 {media_type, data}，或 data: 地址
@@ -5205,7 +9325,7 @@
     function thumbs(images) {
       var h = Math.round(P.rowH * 5);
       return '<span class="fig thumbs" style="padding-left:' + 2 * P.chPx + "px;padding-top:" + P.rowH / 3 + "px;height:" + P.rowH * 6 + 'px">' +
-        images.map(function (im) { return '<img src="' + TSU_IMG.of(im) + '" style="height:' + h + 'px" alt="">'; }).join("") + "</span>";
+        images.map(function (im) { return '<img ' + TSU_IMG.inlineAttrs(im) + ' style="height:' + h + 'px" alt="">'; }).join("") + "</span>";
     }
     // 一问做完那一行：「✻ Cooked for 13m 47s · done …」（没有就空）
     // foot：画在输入框下面那一行（闲着时顶替转圈那一行，同 Claude Code 结尾那行：✻ Baked for 18m 16s · done 12:07 PM · 1 shell still running）
@@ -5224,7 +9344,10 @@
       var waitT = wA || wW ? "Waiting for" + (wA ? " " + num(wA) + " background " + (wA === 1 ? "agent" : "agents") : "") + (wA && wW ? " and" : "") + (wW ? " " + num(wW) + " " + (wW === 1 ? "dynamic workflow" : "dynamic workflows") : "") + " to finish" : "";
       var waiting = !!waitT && ft.indexOf("duration") >= 0;
       ft.forEach(function (f) {
-        if (f === "duration") bits.push(waitT || (st.verb || "Worked") + " for " + F.ccDur(st.ms != null ? st.ms : st.secs * 1000));
+        if (f === "duration") {
+          var durText = F.ccDur(st.ms != null ? st.ms : st.secs * 1000);
+          bits.push(waitT || (st.verb || "Worked") + (durText && durText !== "0s" ? " for " + durText : ""));
+        }
         if (f === "tokens" && (st.in || st.out)) bits.push("↑ " + F.k(st.in) + " ↓ " + F.k(st.out) + " tokens");
         if (f === "cost" && st.cost) bits.push("≈" + F.money(st.cost));
       });
@@ -5238,9 +9361,9 @@
       // 现在还在跑的后台活（最后一问那行、闲着时输入框下面那行；写着「Waiting for …」时不写）：「· 1 shell still running」
       if (!waiting && live && bg && bg.summary) {
         var summary = bg.summary + " still running";
-        bits.push(foot && agent.connector === "agy" ? link(location.origin + location.pathname + "#agy-background", summary) : summary);
+        bits.push(AMBER + (foot ? link(location.origin + location.pathname + "#agy-background", summary) : summary) + RESET + D);
       }
-      return bits.length ? D + "✻ " + bits.join(agent.connector === "agy" ? " • " : " · ") + RESET : "";
+      return bits.length ? D + "✻ " + bits.join(" · ") + RESET : "";
     }
     // 现在还在跑的后台活（同 Claude Code 的 Rhe / Sye）：后台 Agent 的个数（「Waiting for」那边用）；还在跑的一句话——
     //   全是命令「1 shell」「2 shells」，全是后台 Agent「1 local agent」，几种混着「3 background tasks」
@@ -5304,7 +9427,7 @@
           if (rec.question) { r.block(questionHtml(rec.question,rec.index,agentId,true,P)); continue; }
           const key = rec.src.message || "ask", isReply = rec.src.role === "assistant";
           if (!allowsMessage(P,isReply && key.startsWith("reply-") && turn.parts?.[Number(key.slice(6))]?.questions ? "question" : isReply ? "reply" : "user")) continue;
-          if (isReply) r.block(replyBlock(Number(key.split("-")[1]) || 0,P.toHtml(answer(rec.text))));
+          if (isReply) r.block(replyBlock(Number(key.split("-")[1]) || 0,P.toHtml(answer(rec.text, turn))));
           else {
             const prompt = key === "ask" ? turn : turn.leadingPrompts?.[Number(key.split("-")[1])];
             const images = prompt?.images;
@@ -5321,16 +9444,32 @@
         for (var pj = tI - 1; pj >= 0 && !prevT; pj--) prevT = turnTime(rt.session().turns[pj]);
         if (tt0 && (!prevT || dayKey(prevT) !== dayKey(tt0))) { var lab = " " + dayLabel(tt0) + " ", side0 = Math.max(2, Math.floor((P.cols - W(lab)) / 2)); r.text([D + "─".repeat(side0) + lab + "─".repeat(Math.max(2, P.cols - side0 - W(lab))) + RESET, ""]); dayHeading = r.flush().rows.length; }
       }
-      if (turn.compact) { // 连接器那边压缩了上下文（Claude Code、Codex）：同 Claude Code 2.1.281 那一行（淡的「∷ Compacted · 968.1k tokens summarized」），
-        //   加上压缩后剩多少（记录里的 postTokens）；点它（或 ctrl+o）看它写的摘要——不是用户说的话
+      if (turn.compact) { // 连接器那边压缩了上下文（Claude Code、Codex、AGY）：点它（或 ctrl+o）看它写的摘要——不是用户说的话
         var cti = rt.session().turns.indexOf(turn), ck = cti + ":c", co = verbose || open[ck], en0 = enLang(), cp0 = turn.compact, ksz = function (n) { return F.k(n) + " tokens"; };
-        var cdet = en0 ? (cp0.pre && cp0.post ? ksz(cp0.pre) + " summarized to " + F.k(cp0.post) : cp0.pre ? ksz(cp0.pre) + " summarized" : cp0.msgs ? F.plural(cp0.msgs, "message") + " summarized" : "") + (cp0.summary ? " (ctrl+o to see summary)" : "")
-          : (cp0.pre && cp0.post ? ksz(cp0.pre) + " 压缩到 " + F.k(cp0.post) : cp0.pre ? "压缩了 " + ksz(cp0.pre) : cp0.msgs ? "压缩了 " + cp0.msgs + " 条消息" : "") + (cp0.summary ? "（ctrl+o 查看摘要）" : "");
         r.text([""]);
-        var heading = agent.connector === "codex"
-          ? D + HOT + "● Context compacted" + (cp0.duration != null ? " · " + F.dur(cp0.duration) : "") + HOT_END + RESET
-          : D + (en0 ? ITALIC : "") + "∷ " + HOT + (en0 ? "Compacted" : "已压缩") + (cdet ? " · " + cdet : "") + HOT_END + RESET;
-        r.block('<span class="grp' + (co ? " open" : "") + '" data-key="' + ck + '">' + hotHtml([heading]) + "</span>");
+        if (agent.connector === "agy") {
+          var agyText;
+          if (en0) {
+            agyText = cp0.pre > 0 && cp0.post > 0
+              ? "Compacted " + F.k(cp0.pre) + " context to " + F.k(cp0.post)
+              : cp0.pre > 0 ? "Compacted " + F.k(cp0.pre) + " context" : "Context compacted";
+            if (cp0.duration != null) agyText += ", took " + F.dur(cp0.duration);
+          } else {
+            agyText = cp0.pre > 0 && cp0.post > 0
+              ? "已压缩 " + F.k(cp0.pre) + " 上下文至 " + F.k(cp0.post)
+              : cp0.pre > 0 ? "已压缩 " + F.k(cp0.pre) + " 上下文" : "已压缩上下文";
+            if (cp0.duration != null) agyText += "，耗时 " + F.dur(cp0.duration);
+          }
+          var agyHead = D + HOT + "● " + agyText + HOT_END + RESET;
+          r.block('<span class="grp' + (co ? " open" : "") + '" data-key="' + ck + '">' + hotHtml([agyHead]) + "</span>");
+        } else {
+          var cdet = en0 ? (cp0.pre && cp0.post ? ksz(cp0.pre) + " summarized to " + F.k(cp0.post) : cp0.pre ? ksz(cp0.pre) + " summarized" : cp0.msgs ? F.plural(cp0.msgs, "message") + " summarized" : "") + (cp0.summary ? " (ctrl+o to see summary)" : "")
+            : (cp0.pre && cp0.post ? ksz(cp0.pre) + " 压缩到 " + F.k(cp0.post) : cp0.pre ? "压缩了 " + ksz(cp0.pre) : cp0.msgs ? "压缩了 " + cp0.msgs + " 条消息" : "") + (cp0.summary ? "（ctrl+o 查看摘要）" : "");
+          var heading = agent.connector === "codex"
+            ? D + HOT + "● Context compacted" + (cp0.duration != null ? " · " + F.dur(cp0.duration) : "") + HOT_END + RESET
+            : D + (en0 ? ITALIC : "") + "∷ " + HOT + (en0 ? "Compacted" : "已压缩") + (cdet ? " · " + cdet : "") + HOT_END + RESET;
+          r.block('<span class="grp' + (co ? " open" : "") + '" data-key="' + ck + '">' + hotHtml([heading]) + "</span>");
+        }
         if (co && agent.connector === "codex" && !cp0.summary) {
           var details = [new Date(turn.at).toLocaleString()];
           if (cp0.retainedMessages != null) details.push(en0 ? cp0.retainedMessages + " retained messages" : "保留了 " + cp0.retainedMessages + " 条消息");
@@ -5392,6 +9531,17 @@
         else if (!lim) return r.text(["  " + D + "⎿  " + F.plural(outl.length, "line") + " of output" + RESET]), done();
         outl.slice(0, lim).forEach(function (l, i) { r.text([(i ? "     " : "  " + D + "⎿" + RESET + "  ") + (turn.code ? RED : "") + l + (turn.code ? RESET : "")]); });
         if (outl.length > lim) r.text(["     " + D + HOT + "… +" + (outl.length - lim) + " lines (ctrl+o to expand)" + HOT_END + RESET]);
+        return done();
+      }
+      if (turn.studioError !== undefined) {
+        if (!vmode("prompts")) return [];
+        mark(turn.at);
+        var sl = wrap(String(turn.studioError), Math.max(12, P.cols - 15));
+        sl.forEach(function (l, i) {
+          var prefix = i ? "     " : "  " + D + "⎿" + RESET + "  ";
+          var tag = i ? "" : '<span class="vs-studio-err-tag">Studio</span>';
+          r.block(P.toHtml([prefix]) + tag + '<span class="vs-studio-err">' + escHtml(l) + "</span>");
+        });
         return done();
       }
       if (turn.note !== undefined) {
@@ -5471,16 +9621,8 @@
         r.text(["", D + head + RESET]);
         if (tm === "expanded" && turn.thinking) displayThought.trim().split("\n").forEach(function (p) { wrap(p, P.cols - 2).forEach(function (l) { r.text(["  " + D + ITALIC + l + RESET]); }); });
       }
-      var parts = turn.parts || [{ kind: "text", text: turn.answer || "" }], group = [], gi = 0, ti = rt.session().turns.indexOf(turn);
-      if (live && turn.codexLiveText) parts = parts.concat({kind:"text", whole:true, text:turn.codexLiveText.text});
-      const frame = rt.plannerFrame;
-      if (frame && turn.agyUserStep === frame.userStep && turn === rt.session().turns.at(-1)) {
-        parts = parts.slice();
-        if (frame.thought && !parts.some(p => p.kind === "agyThinking" && p.step === frame.step))
-          parts.push({kind:"agyThinking", text:frame.thought, streaming:!frame.done && !frame.answer});
-        if (frame.answer && !turn.agyTextSteps?.has(frame.step))
-          parts.push({kind:"text", text:frame.answer, whole:true, phase:"final"});
-      }
+      var group = [], gi = 0, ti = rt.session().turns.indexOf(turn);
+      const {parts, turnErrorInParts} = turnDisplayParts(turn, live, rt);
       // 一次工具调用 = 调用 + 结果：每类按设置的档位画（完整 / 预览 / 只看调用 / 隐藏）；点调用那一行在「完整」和「只看调用」之间切（open 里记着，没点过就跟设置）
       var merge = vflag("mergeReads") !== false, readM = vmode("toolRead"), lastTool = -1;
       parts.forEach(function (p, i) { if (p.kind === "tool") lastTool = i; });
@@ -5585,18 +9727,33 @@
         }
         if (p.thumb && /^data:image\//.test(p.thumb) && lvl !== "call") r.block(imageRefs([p.thumb], 5));
       };
-      var em = allowsMessage(P,"error") ? vmode("sysErrors") : "hidden";
-      var sysLine = function (text, tone, key) {
-        if (tone === RED && agent.connector === "agy") {
+      var em = (allowsMessage(P,"error") || allowsMessage(P,"warning")) ? vmode("sysErrors") : "hidden";
+      var wrapErrorLines = function (text, width) {
+        var w = Math.max(1, width);
+        return String(text).replace(/\r\n?/g, "\n").split("\n").flatMap(function (para) {
+          if (!para) return [""];
+          return wrap(para, w).map(function (line, i) { return i ? line.replace(/^ +/, "") : line; });
+        });
+      };
+      var sysLine = function (text, tone, key, dismissed) {
+        if (tone === RED && (agent.connector === "agy" || agent.connector === "codex")) {
           const [message, identifier] = String(text).split(/ · (?=Error ID: )/);
           const width = Math.max(1, P.cols - 2);
-          r.text(wrap(message, width).map((line, i) => RED + (i ? "  " : DOT + " ") + line + RESET));
-          if (identifier) r.text(wrap(identifier, width).map(line => "  " + D + line + RESET));
+          r.text(wrapErrorLines(message, width).map((line, i) => (dismissed ? D : RED) + (i ? "  " : DOT + " ") + line + RESET));
+          if (identifier) {
+            const idTone = dismissed ? D : P.light ? rgb("180;96;100") : rgb("206;124;130");
+            r.text(wrapErrorLines(identifier, width).map(line => "  " + idTone + line + RESET));
+          }
           return;
         }
-        var all = wrap(String(text), P.cols - 6), full = verbose || (key in open ? !!open[key] : P.textFilter || em === "full"), ls = full || all.length < 2 ? all : [clip(String(text).replace(/\s+/g, " "), P.cols - 8)];
+        var all = wrapErrorLines(String(text), P.cols - 6), full = verbose || (key in open ? !!open[key] : P.textFilter || em === "full"), ls = full || all.length < 2 ? all : [clip(String(text).replace(/\s+/g, " "), P.cols - 8)];
         var rows = ls.map(function (l, i) { return (i ? "     " : "  " + D + "⎿" + RESET + "  " + (all.length > 1 ? HOT : "")) + tone + l + RESET + (!i && all.length > 1 ? HOT_END : ""); });
         if (all.length < 2) r.text(rows); else r.block('<span class="grp' + (full ? " open" : "") + '" data-key="' + key + '">' + hotHtml(rows) + "</span>");
+      };
+      const finishError = entry => {
+        const action = ignoreAction(agentId,entry);
+        if (action) r.text([""]).block(action);
+        r.text([""]);
       };
       const renderTurnError = () => {
         if (!turn.error) return;
@@ -5605,22 +9762,23 @@
           if (P.messageKinds || !turnInterruption(turn) || !r.flush().rows.some(row => !blankRow(row))) return;
         } else if (em === "hidden" || !allowsMessage(P,errorKind(agentId,turn))) return;
         const error = String(turn.error);
-        if (P.textFilter && !interrupted) r.text([""]);
+        const dismissed = agent.connector === "codex" && errorKind(agentId,turn) === "errorRead";
+        if (!interrupted) r.text([""]);
         mark(turn.stats?.at || lastEnd);
         if (interrupted) {
           const label = error === "Interrupted by user" ? "Interrupted By User" : error === "Interrupted · Codex" ? "Interrupted" : error;
           sysLine(label, D, ti + ":err");
-        } else if (agent.connector === "codex" && !P.textFilter) {
+        } else if (agent.connector === "codex" && !P.textFilter && !turn.usageWarning) {
           const key = ti + ":err", expanded = open[key] === true;
-          const lines = [HOT + RED + "Error" + RESET + HOT_END];
-          if (expanded) lines.push(...wrap(error, P.cols - 6));
+          const lines = [HOT + (dismissed ? D : RED) + "Error" + RESET + HOT_END];
+          if (expanded) lines.push(...wrapErrorLines(error, P.cols - 6));
           r.block('<span class="grp' + (expanded ? " open" : "") + '" data-key="' + key + '" data-def="call">' + hotHtml(lines) + "</span>");
-        } else sysLine(error, RED, ti + ":err");
-        if (!interrupted) { const action = ignoreAction(agentId,turn); if (action) r.block(action); }
+        } else sysLine(error, RED, ti + ":err", dismissed);
+        if (!interrupted) finishError(turn);
       };
       if (P.textFilter && !(revealedSpawn && parts.includes(revealedSpawn))) {
         let replyIndex = -1;
-        filteredParts(turn, P.textFilter, rt, P).forEach(function (part) {
+        filteredParts(turn, P.textFilter, rt, P, parts).forEach(function (part) {
           if (part.questions) { r.text([""]); r.block(questionHtml(part,parts.indexOf(part),agentId,false,P)); return; }
           if (part.kind === "toolHistory") {
               const earlier = part.items, key = ti + ":" + part.start + ":tool-history";
@@ -5636,8 +9794,8 @@
             var latestKey = ti + ":latest-tool:" + parts.indexOf(part), full = !!open[latestKey];
             var latestRows = toolRows(part, full ? "full" : "preview");
             if (!full && part.status === "running") {
-              latestRows = latestRows.slice(0, 1).concat(runningPreview(part).map(function (line, i) {
-                return (i ? "     " : "  ⎿  ") + D + clip(line, Math.max(1, P.cols - 6)) + RESET;
+              latestRows = latestRows.slice(0, 1).concat(runningPreview(part, Math.max(1, P.cols - 6)).map(function (line, i) {
+                return (i ? "     " : "  ⎿  ") + D + line + RESET;
               }));
             }
             r.text([""]);
@@ -5649,17 +9807,18 @@
           }
           else {
             var translator = window.TSU_TRANSLATE;
-            var complete = !live || part.whole || part !== parts[parts.length - 1];
+            var partStm = !!(part.streaming || part.acpLive || (live && !part.whole && part === parts[parts.length - 1]));
+            var complete = !partStm && (!live || part.whole || part !== parts[parts.length - 1]);
             var translated = complete && translator && translator.reply(part.text, agentId);
             r.text([""]);
             if (!translated && complete && cfg.translateShow === "only" && translator?.replyPending(part.text)) r.text(["  " + D + "…" + RESET]);
             else {
               replyIndex = parts.indexOf(part, replyIndex + 1);
-              r.block(replyBlock(Math.max(0, replyIndex), P.toHtml(answer(translated || part.text))));
+              r.block(replyBlock(Math.max(0, replyIndex), P.toHtml(answer(translated || part.text, turn, !translated && partStm))));
             }
           }
         });
-        renderTurnError();
+        if (!turnErrorInParts) renderTurnError();
         return done();
       }
       // Claude Code 的提问（AskUserQuestion）答完了（同 2.1.281）：空一行，「⏺ User answered Claude's questions:」，下面每题「⎿  · 问题 → 回答」（inactive 灰）；
@@ -5673,7 +9832,8 @@
         } else {
           var ents = p.answers ? Object.keys(p.answers).map(function (k) { return [k, String(p.answers[k])]; }) : [], has = !!p.response || ents.length > 0;
           if (!p.followUp && !has) return;
-          head = p.followUp ? (has ? "User asked Claude for more questions (so far):" : "User asked Claude for more questions") : "User answered Claude's questions:";
+          var who = agent.connector === "agy" ? "Antigravity" : agent.connector === "codex" ? "Codex" : "Claude";
+          head = p.followUp ? (has ? "User asked " + who + " for more questions (so far):" : "User asked " + who + " for more questions") : "User answered " + who + "'s questions:";
           if (p.followUp || !p.response) ents.forEach(function (e) { lines.push("· " + e[0] + " → " + e[1]); });
           if (p.response) lines.push("· " + p.response);
         }
@@ -5681,8 +9841,8 @@
         mark(p.t0);
         var out = [DOT + " " + head], first = true;
         lines.forEach(function (l) {
-          l.split("\n").forEach(function (seg) {
-            wrap(seg, Math.max(10, P.cols - 7)).forEach(function (w) { out.push((first ? "  " + D + "⎿" + RESET + "  " : "     ") + INACT + w + RESET); first = false; });
+          String(l).replace(/\r\n?/g, "\n").split("\n").forEach(function (seg) {
+            wrap(seg, Math.max(10, P.cols - 7)).forEach(function (w, wi) { out.push((first ? "  " + D + "⎿" + RESET + "  " : "     ") + INACT + (wi ? w.replace(/^ +/, "") : w) + RESET); first = false; });
           });
         });
         r.text(out);
@@ -5880,7 +10040,11 @@
         if (p.questions) { flushGroup(); r.text([""]); r.block(questionHtml(p,i,agentId,false,P)); return; }
         if (p.kind === "agyError") {
           flushGroup();
-          if (em !== "hidden") { sysLine(p.text, RED, ti + ":err" + i); const action = ignoreAction(agentId,p); if (action) r.block(action); }
+          if (em !== "hidden") {
+            r.text([""]);
+            sysLine(p.text, RED, ti + ":err" + i);
+            finishError(p);
+          }
           return;
         }
         if ((agent.connector === "agy" && p.kind === "agyThinking") || p.kind === "thinking") {
@@ -5889,24 +10053,26 @@
             if (agent.connector !== "agy" && i === 0 && turn.ask !== undefined && vmode("prompts")) r.text(["\u00a0"]);
             var expandedThought = tm === "expanded";
             var thoughtKey = ti + ":p" + i + ":" + tm, showThought = expandedThought || open[thoughtKey];
-            var switchThought = expandedThought && window.TSU_TRANSLATE?.replyTarget() && p.text?.trim();
-            var originalThought = switchThought && open[thoughtKey + ":translation"];
-            showThought = !!showThought && !!p.text?.trim();
+            var source = p.text ? p.text.trim() : "";
+            showThought = !!showThought && !!source;
+            var trState = showThought ? thoughtTranslation(turn, source, p.streaming) : null;
+            var translatedBody = trState ? trState.body : source;
+            var hasTranslation = !!(trState && trState.ready > 0 && translatedBody && translatedBody.trim() !== source);
+            var switchThought = expandedThought && hasTranslation;
+            var originalThought = switchThought && !!open[thoughtKey + ":translation"];
+            var thoughtSecs = Number.isFinite(p.seconds) ? Number(p.seconds.toFixed(1)) : 0;
             var heading = (p.streaming ? "Thinking…" : "Thought") +
-              (Number.isFinite(p.seconds) ? " for " + Number(p.seconds.toFixed(1)) + "s" : "");
+              (thoughtSecs > 0 ? " for " + thoughtSecs + "s" : "");
             var thoughtRows = showThought ? [] : [HOT + D + heading + RESET + HOT_END];
             if (showThought) {
               if (i > 0) r.text(["\u00a0"]);
-              var source = p.text.trim();
-              var body = originalThought ? source : thoughtBody(turn, source, p.streaming);
-              const pending = body === "…" && source !== body && cfg.translateShow === "only";
-              if (pending) body = source;
+              var body = originalThought ? source : translatedBody;
               if (body) body.trim().replace(/\r\n?/g, "\n").replace(/\n(?:[ \t]*\n){2,}/g, "\n\n").split("\n").forEach(function (line) {
-                for (var row of wrap(line, Math.max(1, P.cols - 2))) thoughtRows.push("  " + D + (pending ? (thoughtRows.length ? " " : "…") : row) + RESET);
+                for (var row of wrap(line, Math.max(1, P.cols - 2))) thoughtRows.push("  " + D + row + RESET);
               });
             }
             var thoughtClass = expandedThought ? (switchThought ? " trsw" + (originalThought ? " open" : "") : "") : (showThought ? " open" : "");
-            r.block('<span class="grp thought-block' + (p.kind === "thinking" ? " dsh-thought" : "") + thoughtClass + '" data-key="' + thoughtKey + (switchThought ? ":translation" : "") + '" data-def="call">' + P.toHtml(thoughtRows) + "</span>");
+            r.block('<span class="grp thought-block' + (p.kind === "thinking" ? " dsh-thought" : "") + thoughtClass + '" data-key="' + thoughtKey + (expandedThought ? ":translation" : "") + '" data-def="call">' + P.toHtml(thoughtRows) + "</span>");
           }
           return;
         }
@@ -6002,24 +10168,25 @@
           return;
         }
         var stm = live && i === parts.length - 1 && !p.whole; // 还在流的那一段（p.whole：连接器记录里读到的都是说完了的整段——Codex 的一句话回复没有换行，按流式只画到换行就整句不见）
+        var textStm = !!(p.streaming || p.acpLive || stm); // 正在流式输出（含带 p.whole 的 AGY plannerFrame / ACP 与 Codex codexLiveText）
         var md = stm ? settled(p.text) : p.text;
         if (!md.trim()) return;
         // 回复翻译（translate.js 的 reply）：说完了的一段（还在流的那段不翻）每一块都有译文了就整段换上。没有「原文 / 译文」按钮：
         //   译文那一块指上去淡淡一层高亮，点一下换成原文（浅色底）；原文那块里任何地方点一下换回译文（划选文字、点链接不算）
         var agyFinal = agent.connector === "agy" && i > lastTool && (!live || p.whole);
         var canToggleTranslation = !agyFinal && agent.connector !== "dsh";
-        var trk = ti + ":tr" + i, trd = !stm && window.TSU_TRANSLATE && TSU_TRANSLATE.reply ? TSU_TRANSLATE.reply(md, agentId) : null, showO = !!(canToggleTranslation && trd && open[trk]);
+        var trk = ti + ":tr" + i, trd = !textStm && window.TSU_TRANSLATE && TSU_TRANSLATE.reply ? TSU_TRANSLATE.reply(md, agentId) : null, showO = !!(canToggleTranslation && trd && open[trk]);
         if (trd && !showO) md = trd;
-        else if (!trd && cfg.translateShow === "only" && !stm && window.TSU_TRANSLATE && TSU_TRANSLATE.replyPending && TSU_TRANSLATE.replyPending(md)) { r.text(["", "  " + P.DIM + "…" + RESET]); return; } // 只显示译文：还没翻好的段落先是一行淡的 …
+        else if (!trd && cfg.translateShow === "only" && !textStm && window.TSU_TRANSLATE && TSU_TRANSLATE.replyPending && TSU_TRANSLATE.replyPending(md)) { r.text(["", "  " + P.DIM + "…" + RESET]); return; } // 只显示译文：还没翻好的段落先是一行淡的 …
         var trWrap = function (rows) { return '<span class="grp trsw' + (showO ? " open" : "") + '" data-key="' + trk + '">' + hotHtml(rows) + "</span>"; };
         // 最后一次调用工具之后的话是最终回复（说给你的）；夹在工具调用之间的是过程说明（在跑的这一问：最后那段也先算过程说明）
         var tAt = p.at || (!live && i > lastTool && turn.stats && turn.stats.at) || lastEnd; // 这段话的时间：记了的用它；最终回复没记的：答完的时候
         const reply = html => r.block(replyBlock(i, html));
-        if ((!live || agyFinal) && i > lastTool) { if (vmode("answers")) { r.text([""]); mark(tAt); reply(trd && canToggleTranslation && agent.connector !== "agy" ? trWrap(answer(md)) : P.toHtml(answer(md))); } return; }
+        if ((!live || agyFinal) && i > lastTool) { if (vmode("answers")) { r.text([""]); mark(tAt); reply(trd && canToggleTranslation && agent.connector !== "agy" ? trWrap(answer(md, turn)) : P.toHtml(answer(md, turn, textStm))); } return; }
         var pm = vmode("progress"), xk = ti + ":x" + i;
         if (pm === "hidden") return;
         if (verbose || (xk in open ? open[xk] : pm === "full")) {
-          var ar = answer(md);
+          var ar = answer(md, turn, textStm);
           r.text([""]);
           mark(tAt);
           if (!(xk in open) || !/^\S+ /.test(ar[0]) || (trd && ar.length < 2)) return reply(trd && canToggleTranslation ? trWrap(ar) : P.toHtml(ar));
@@ -6042,7 +10209,7 @@
       // 系统错误（不是模型说的、也不是工具的）：API 出错（402、429、5xx）、网络、登录、沙盒、中断、模型什么都没回……
       // 同 Claude Code 紧跟一行「⎿  API Error: …」（红；中断、没内容是灰的），不是 ⏺ 开头的一段话（那样像 agent 自己说的）。按「系统错误」的档位：
       // 完整 / 一行（长的截成一行，点一下看全）/ 隐藏；工具自己的失败不在这里（归工具那几类）
-      renderTurnError();
+      if (!turnErrorInParts) renderTurnError();
       if (turn.note && turn.ask !== undefined && em !== "hidden") {
         mark(turn.stats?.at || lastEnd);
         sysLine(turn.note, D, ti + ":note");
@@ -6366,14 +10533,27 @@
           shown.forEach(function (p) {
             var ii = list.indexOf(p), op = !!idet[key + ":" + ii];
             var on = run.indexOf(p) >= 0, pel = on && p.t0 ? Date.now() - p.t0 : p.t0 && p.t1 ? p.t1 - p.t0 : 0, tm = on ? (pel >= 1000 ? " · " + dur(pel) : "") : pel >= 1000 ? " · " + dur(pel) : p.t0 && p.t1 ? " · <1s" : "";
-            var no = String(ii + 1), num = D + " ".repeat(Math.max(0, nw - no.length)) + no + "." + RESET + " ", t = clip(trTask(titleOf(p)), P.cols - 13 - nw - tm.length);
+            var rawTitle = titleOf(p);
+            var isRawCmd = p.name === "Bash" && !(p.input && p.input.description);
+            var displayTitle = isRawCmd ? "$ " + rawTitle : trTask(rawTitle);
+            var no = String(ii + 1), num = D + " ".repeat(Math.max(0, nw - no.length)) + no + "." + RESET + " ", t = clip(displayTitle, P.cols - 13 - nw - tm.length);
             curR.push(lead() + HOT_ITEM + num + (on || op ? t + (on ? (pel >= 2000 ? D + tm + RESET : "") : D + tm + RESET) : D + t + tm + RESET) + HOT_END);
             items.push(ii);
             if (op) return itemDet(p, ii);
-            if (p === hintP && hint) {
-              var hs = hint.split("\n"), hl = [], ind2 = "       " + " ".repeat(nw + 2); // 命令对齐到标题（序号后面）
-              hs.forEach(function (l) { wrap(l, P.cols - 10 - nw).forEach(function (x) { hl.push(x); }); });
-              hl.slice(0, 2).forEach(function (l, i) { curR.push(ind2 + D + (i === 1 && hl.length > 2 ? clip(l, P.cols - 12 - nw) + " …" : l) + RESET); });
+            if (p === hintP && hint && !isRawCmd) {
+              var cleanHint = String(hint).replace(/^\$\s+/, "").replace(/\s+/g, " ").trim();
+              if (cleanHint && cleanHint !== rawTitle && !cleanHint.startsWith(rawTitle)) {
+                var hs = hint.split("\n"), hl = [], ind2 = "     " + " ".repeat(nw + 2);
+                hs.forEach(function (l) {
+                  var isDollar = /^\$\s+/.test(l);
+                  var body = isDollar ? l.slice(2) : l;
+                  var wCols = Math.max(12, P.cols - (7 + nw + (isDollar ? 2 : 0)));
+                  wrap(body, wCols).forEach(function (x, xi) {
+                    hl.push((isDollar ? (xi === 0 ? "$ " : "  ") : "") + x);
+                  });
+                });
+                hl.slice(0, 2).forEach(function (l, i) { curR.push(ind2 + D + (i === 1 && hl.length > 2 ? clip(l, P.cols - 9 - nw) + " …" : l) + RESET); });
+              }
             }
           });
         } else if (hint) {
@@ -6404,6 +10584,7 @@
       return '<span class="grp ccg' + (isOpen ? " open" : "") + (run.length ? " live" : "") + (act ? "" : " done") + '" data-key="' + key + '"' + (items.length ? ' data-items="' + items.join(",") + '"' : "") + ">" + html + "</span>";
     }
     function callArgs(p, text) {
+      if (p.name === "Edit" && !text) return "";
       if (TOOL_NAMES[p.name] === "Computer") return text ? " " + codexShellPalette[P.light ? "light" : "dark"].command + text + RESET : "";
       if (p.name === "wait" || p.name === "sleep") return text ? " " + text : "";
       return "(" + text + ")";
@@ -6624,8 +10805,51 @@
       if (interactive && !expanded) rows.push("     " + hot(palette.muted + "+ Show details" + RESET));
       return rows;
     }
+    // A folded group may show a different subset of calls. Use the identity of
+    // the call, so expanding it or wrapping its path cannot transfer a visit.
+    function toolFileHref(p, path, ordinal = 0) {
+      const href = fileReferenceHref(path), id = p.id || p.t0 || p.at;
+      if (!id) return href;
+      return href.replace("#vs-file:", "?vs-ref=tool-" + linkKey(String(id)) + "-" + ordinal + "#vs-file:");
+    }
+    function fileChangeRows(p, lvl) {
+      const full = lvl === "full" || verbose, rows = [];
+      for (const [ordinal, edit] of p.codexEdits.entries()) {
+        if (rows.length) rows.push("");
+        const verb = TSU_CODEX_CHANGES.verb(edit);
+        const path = ccPath(edit.destination, full || p.fullPath, p.cwd);
+        const label = verb === "Moved" ? ccPath(edit.path, full, p.cwd) + " → " + path : path;
+        const counts = edit.add || edit.del ? " (+" + edit.add + " -" + edit.del + ")" : "";
+        const room = Math.max(6, P.cols - W(verb + counts) - 5);
+        let name = label;
+        if (!full && W(name) > room) {
+          const chars = Array.from(name);
+          let i = chars.length, left = room - 1;
+          while (i && (left -= W(chars[i - 1])) >= 0) i--;
+          name = "…" + chars.slice(i).join("");
+        }
+        const href = toolFileHref(p, edit.destination, ordinal);
+        const shown = full ? wrapKeep(name, room).map(l => l.text) : [name];
+        const pathText = shown.map(line => link(href, line)).join("\n" + " ".repeat(W(verb) + 3));
+        const stats = counts ? " (" + GREEN + "+" + edit.add + RESET + " " + RED + "-" + edit.del + RESET + ")" : "";
+        rows.push(...(GREEN + DOT + RESET + " " + BOLD + verb + RESET + callArgs(p, pathText) + stats).split("\n"));
+        if (!full && lvl === "call") continue;
+        if (full) {
+          rows.push(...diffRows(edit.diff, 4000, edit.destination));
+          if (edit.truncated) rows.push("     " + P.DIM + "…" + RESET);
+        } else {
+          const limit = 12;
+          const changed = edit.diff.filter(d => d.t === "+" || d.t === "-");
+          const preview = diffRows(changed.slice(0, limit), limit, edit.destination);
+          rows.push(...preview.slice(0, limit));
+          if (edit.diff.length > limit) rows.push("     " + P.DIM + HOT + "+ Show details" + HOT_END + RESET);
+        }
+      }
+      return rows;
+    }
     function toolRows(p, lvl, separateChildLink) {
       if (lvl === true) lvl = "full"; else if (!lvl) lvl = "call";
+      if (p.codexEdits?.length && p.status === "done") return fileChangeRows(p, lvl);
       const interrupted = p.status === "interrupted";
       const js = p.name === "Code" && p.input?.language === "javascript";
       if (js || interrupted) {
@@ -6658,8 +10882,8 @@
       if (agent.connector === "agy" && p.name === "web_search") {
         var color = p.status === "error" ? RED : p.status === "running" ? P.DIM : GREEN;
         var heading = color + (p.status === "running" ? DOT_RUN : DOT) + RESET + " " + BOLD + "Web Search" + RESET;
-        var searchRows = wrap('Web Search("' + (p.input.query || "") + '")', Math.max(12, P.cols - 2));
-        searchRows[0] = heading + searchRows[0].slice("Web Search".length);
+        var searchRows = wrap('Web Search("' + (p.input.query || "") + '")', Math.max(12, P.cols - 2))
+          .map(function (line, i) { return i ? "  " + line : heading + line.slice("Web Search".length); });
         var result = p.agyError || p.out;
         if (result && (lvl === "full" || verbose)) {
           trim(mdLines(result, { width: Math.max(8, P.cols - 5), theme: P.theme })).forEach((line, i) => searchRows.push((i ? "     " : "  ⎿  ") + line));
@@ -6715,7 +10939,7 @@
       if (cc && p.name === "Skill") head = "Skill";
       if (cc && p.name === "Agent") { var sty = String((p.input && p.input.subagent_type) || ""); head = sty && sty !== "general-purpose" && sty !== "worker" ? sty : "Agent"; } // 同 Claude Code：子 agent 的种类（通用的、worker 叫 Agent）
       if (cc && p.name === "TaskStop") { head = "Stop Task"; argRaw = ""; }
-      var href = fp && fileReferenceHref(fp);
+      var href = fp && toolFileHref(p, fp);
       function pathLabel(label) { return href && label ? link(href, label) : label; }
       var prefix = dot + " " + BOLD + head + RESET;
       if (full) {
@@ -6962,13 +11186,15 @@
       }
       var hidden = all ? 0 : Math.max(0, output.length - 3);
       var previousBlank = false;
-      output.slice(hidden).forEach(function (line, index) {
+      const dense = !all && P.textFilter === "body";
+      const shown = dense ? previewLines(output.slice(hidden).map(line => currentTerminalLine(String(line))), Math.max(1, P.cols - 6)) : output.slice(hidden);
+      shown.forEach(function (line, index) {
         var width = Math.max(1, P.cols - 6);
-        line = currentTerminalLine(String(line));
+        if (!dense) line = currentTerminalLine(String(line));
         var blank = !line.trim();
         if (all && blank && previousBlank) return;
         previousBlank = blank;
-        var segments = all ? termLines(line.trimEnd(), width) : [clip(line, width)];
+        var segments = all ? termLines(line.trimEnd(), width) : dense ? [line] : [clip(line, width)];
         segments.forEach(function (segment, part) {
           rows.push((index || part ? pad5 : sub) + D + segment + RESET);
         });
@@ -7015,6 +11241,13 @@
         rows = (verb + " " + title).split("\n").flatMap(function (line) { return wrap(line, P.cols - 2); });
         var commandState = {head: true};
         rows = rows.map(function (line, index) { return index ? "  " + colorCommand(line, commandState, palette) : dot + " " + palette.foreground + BOLD + verb + RESET + colorCommand(line.slice(verb.length), commandState, palette); });
+      }
+      const inputs = (p.recordedInputs?.length || 0) >= (p.terminalInputs?.length || 0) ? p.recordedInputs : p.terminalInputs;
+      if (inputs?.length && all) {
+        for (const entry of inputs) {
+          const body = entry.replace(/\r\n?/g, "\n").replace(/\n$/, "⏎").replace(/[\x00-\x09\x0b-\x1f\x7f]/g, c => "^" + String.fromCharCode((c.charCodeAt(0) + 64) & 127));
+          ("› " + body).split("\n").forEach(line => wrap(line, P.cols - 5).forEach(span => rows.push(pad5 + D + span + RESET)));
+        }
       }
       if (p.status === "running") {
         var ms = Date.now() - (p.t0 || Date.now()), et = ms >= 1000 ? D + "(" + F.dur(ms) + ")" + RESET : "", out = (p.detail || []).map(line => currentTerminalLine(String(line))).filter(function (l) { return l.trim(); });
@@ -7137,11 +11370,13 @@
       var history = g.classList.contains("tool-history"), gk = g.dataset.key;
       var owner = g.closest(".blk")?._t;
       var t = owner || rt.session().turns[parseInt(gk, 10)];
-      if (owner && g.classList.contains("ccg")) {
+      if (owner && /^\d+:/.test(gk || "")) {
         // Loading older history shifts turn indices while mounted groups retain their keys.
-        gk = gk.replace(/^\d+(?=:)/, String(rt.session().turns.indexOf(owner)));
+        var ownerIdx = rt.session().turns.indexOf(owner);
+        if (ownerIdx >= 0) gk = gk.replace(/^\d+(?=:)/, String(ownerIdx));
       }
-      if (!t) return;
+      const pendingPeer = g.classList.contains("ask") && statusEl?.contains(g);
+      if (!t && !pendingPeer) return;
       var y0 = g.getBoundingClientRect().top, hit0 = e.target.closest(".hitem");
       if (history) {
         const first = t.parts[Number(gk.split(":")[1])];
@@ -7149,17 +11384,27 @@
         else historyTop.set(first, y0);
       }
       else if (hit0) { var its0 = String(g.dataset.items || "").split(",").map(Number), k0 = Array.prototype.indexOf.call(g.querySelectorAll(".hitem"), hit0); if (k0 >= 0 && its0[k0] >= 0) { var ik = gk + ":" + its0[k0]; idet[ik] = !idet[ik]; } } // 标题这一层：只开 / 收这一条的细节
-      else if (e.target.closest(".hmore")) moreOpen[g.dataset.key] = !moreOpen[g.dataset.key]; // 「… +n more」：只列出 / 收起前面几条的标题
+      else if (e.target.closest(".hmore")) moreOpen[gk] = !moreOpen[gk]; // 「… +n more」：只列出 / 收起前面几条的标题
       else if (g.classList.contains("ccg") && g.classList.contains("done")) { // 跑完的一组：收着 ↔ 标题；全部细节开着（完整结果、ctrl+o 以外点开过的）就收起
         if (g.classList.contains("open")) { open[gk] = false; tlv[gk] = false; } else tlv[gk] = !tlv[gk];
       }
-      else if (g.classList.contains("open")) { if (g.dataset.def && g.dataset.def !== "full") delete open[g.dataset.key]; else open[g.dataset.key] = false; } // 收起：回到设置的样子（预览就回到预览的那几行，不是收成只剩一行）；设置本来就是完整结果的才收成只看调用
-      else open[g.dataset.key] = true; // 展开：完整
-      // Anchor the clicked heading after redraw. Prepending history can change its turn index.
-      drawTurn(t);
-      var block = blocks.get(t);
-      var g2 = block && block.querySelector('.grp[data-key="' + CSS.escape(gk) + '"]');
-      if (g2) { var dy = g2.getBoundingClientRect().top - y0; if (Math.abs(dy) >= 1) P.positionTranscript(P.screen,"user",P.screen.scrollTop + dy); P.onScroll(true); }
+      else if (g.classList.contains("open")) { if (g.dataset.def && g.dataset.def !== "full") delete open[gk]; else open[gk] = false; } // 收起：回到设置的样子（预览就回到预览的那几行，不是收成只剩一行）；设置本来就是完整结果的才收成只看调用
+      else open[gk] = true; // 展开：完整
+      // Anchor the clicked heading in place so expanding grows downward instead of pushing the heading upward.
+      var sc = P.screen;
+      if (pendingPeer) renderStatus();
+      else drawTurn(t);
+      var pinHeading = function () {
+        var block = pendingPeer ? statusEl : blocks.get(t);
+        var g2 = block && block.querySelector('.grp[data-key="' + CSS.escape(gk) + '"]');
+        if (!g2) return;
+        var dy = g2.getBoundingClientRect().top - y0;
+        if (Math.abs(dy) >= 1) P.positionTranscript(sc, "user", sc.scrollTop + dy);
+        else P.positionTranscript(sc, "user", sc.scrollTop);
+        P.onScroll(true);
+      };
+      pinHeading();
+      requestAnimationFrame(pinHeading);
     }
     P.term.addEventListener("click", onTranscriptClick);
 
@@ -7176,6 +11421,29 @@
     }
     // 任务清单（agent 用 TaskCreate / TaskUpdate 列的，同 Claude Code）：7 tasks (6 done, 1 in progress, 0 open)，◼ 在做、◻ 没开始、✔ 做完（灰、划掉）；ctrl+t 收起 / 展开
     var showTodo = cfg.taskList !== false;
+    function bgSummaryIsCmd(summary, cmd) {
+      var s = String(summary || "").replace(/^\$\s+/, "").replace(/\s+/g, " ").trim();
+      var c = String(cmd || "").replace(/\s+/g, " ").trim();
+      if (!s || !c || s === c) return true;
+      var stem = s.replace(/(?:\.{3}|…)+$/, "").trimEnd();
+      return !!(stem && stem.length < s.length && c.startsWith(stem));
+    }
+    function bgStripClock(text, clock) {
+      var s = String(text || "");
+      if (clock && s.startsWith("[" + clock + "] ")) return s.slice(clock.length + 3);
+      return clock ? s : s;
+    }
+    function bgTrSrc(item) {
+      if (!item) return "";
+      if (item.kind !== "shell") return String(item.desc || "");
+      var summary = String(item.summary || "").trim();
+      var cmd = String(item.cmd || "").trim();
+      if (summary && !bgSummaryIsCmd(summary, cmd)) return summary;
+      var rawDesc = String(item.desc || "").trim();
+      var bareDesc = item.clock && rawDesc.startsWith("[" + item.clock + "] ")
+        ? rawDesc.slice(item.clock.length + 3).trim() : rawDesc.replace(/^\[\d{2}:\d{2}:\d{2}\]\s+/, "").trim();
+      return bareDesc && !bgSummaryIsCmd(bareDesc, cmd) ? bareDesc : "";
+    }
     var trTask = function (x) { return x && window.TSU_TRANSLATE ? TSU_TRANSLATE.text(x, agentId) : x; }; // 任务翻译（translate.js）：任务的标题、在做时那一句
     function todoRows(r, D) {
       var list = rt.todo ? rt.todo() : [];
@@ -7246,6 +11514,7 @@
     //   ✻ Working... (12s · 1.2k tokens · reading for 3s · 1 background task, lasting 2m)   ❄ Waiting... (44s/5m) / Waiting for user...
     //   ❄ Hibernating... (2m 30s/40m · 12m 45s of diligent work · wake at 09:00)   ❄ Paused；没在跑的不画（输入框里写着发消息会先启动它）
     var waitingColor = function () { return P.light ? "146;108;0" : "255;235;120"; };
+    var needsColor = function () { return "110;170;255"; };
     function codexWaitStatus(stream) {
       if (agent.connector !== "codex" || stream.specialStatus) return "";
       const part = stream.turn?.parts?.at(-1);
@@ -7261,7 +11530,8 @@
     }
     function timedWait(label, since) {
       var timeout = label === terminalWaitLabel && rt.backgroundWaitTimeout?.();
-      return rgb(waitingColor()) + TY_SNOW + " " + label + " (" + tyFe(Date.now() - since) + (timeout ? "/" + tyFe(timeout * 1000) : "") + ")" + RESET;
+      var text = rgb(waitingColor()) + TY_SNOW + " " + label + " (" + tyFe(Date.now() - since) + (timeout ? "/" + tyFe(timeout * 1000) : "") + ")" + RESET;
+      return fsash && label === terminalWaitLabel ? link(location.origin + location.pathname + "#agent-bg-terminal", text) : text;
     }
     function tyStatus() {
       var st = rt.tyState ? rt.tyState() : null;
@@ -7289,28 +11559,98 @@
       if (st.state === "paused") return ACC + TY_SNOW + " Paused" + RESET;
       return "";
     }
-    function agyShowsLiveThought() {
-      if (agent.connector !== "agy" || P.textFilter || vmode("thinking") === "hidden" || rt.state() !== "working") return false;
-      var turn = rt.session().turns.at(-1);
-      return !!(turn && (rt.liveStatus || turn.parts.at(-1)?.kind === "agyThinking"));
+    function agyWorkingActivity() {
+      const native = (rt.liveStatus || "")
+        .replace(/^[⠀-⣿]+\s*/u, "")
+        .replace(/\s+[↓↑]\s*$/u, "")
+        .replace(/\s{2,}/g, " ")
+        .split(/\s*·\s*/)
+        .filter(part => part && !/^\d+\/\d+\s+steps?$/i.test(part.trim()))
+        .join(" · ")
+        .trim();
+      const liveCmds = (rt.runningCommands || []).filter(c => c && (c.cmd || c.summary));
+      const liveCmd = liveCmds.at(-1);
+      const latestActiveTurn = rt.stream?.turn || rt.session().turns.findLast(t => !t.pendingDelivery && t.parts?.length);
+      const command = latestActiveTurn?.parts?.findLast(part =>
+        part.kind === "tool" && (part.name === "Bash" || part.agyAction === "run_command") && part.status === "running");
+      const activeCmd = liveCmd || command;
+      const nativeIsGeneric = /^(?:thinking|working)\b/i.test(native);
+      if (nativeIsGeneric && !activeCmd) return "";
+      const nativeLabel = nativeIsGeneric
+        ? ""
+        : native.replace(/(?:…|\.{3})\s*(?=\d)/, " for ").replace(/(?:…|\.{3})$/, "").trim().toLowerCase();
+      const cmdLabel = liveCmds.length > 1 ? "running " + liveCmds.length + " commands" : activeCmd ? "running command" : "";
+      const label = nativeLabel || cmdLabel;
+      if (!label) return "";
+      if (/\d\s*(?:ms|s|m|h)\b/i.test(label)) return label.replace(/\s+for\s+0(?:(?:\.0+)?s|ms)\b/gi, "");
+      const since = (/^running (?:\d+ )?commands?\b/i.test(label) && activeCmd?.t0) || rt.activitySince || activeCmd?.t0;
+      const dur = since ? F.dur(Math.floor(Math.max(0, Date.now() - since) / 1000) * 1000) : "";
+      return dur && dur !== "0s" ? label + " for " + dur : label;
     }
-    var spinnerTimer = 0, spinnerNode;
+    function stuckFragment(isWorking, busyWithCmd, dimCode) {
+      var info = workingStuckInfo(rt, isWorking, busyWithCmd);
+      if (!info) return "";
+      var sd = dimCode || statusDim();
+      return info.warn ? rgb(waitingColor()) + info.label + RESET + sd : info.label;
+    }
+    function codexWorkingLine(s, took, dim, thought, cols) {
+      const status = s.specialStatus || "";
+      const tint = status === "Compacting context" ? LAV : /^waiting\b/i.test(status) ? rgb(waitingColor()) : ORANGE;
+      const heading = !status && rt.progressTitle?.();
+      let label = "Working";
+      if (heading) {
+        const text = window.TSU_TRANSLATE?.text(heading, agentId) || heading;
+        const short = clipLine(text, Math.max(7, Math.min(48, Math.floor((cols || P.cols) * 0.4))));
+        label = fsash ? link(location.origin + location.pathname + "#agent-progress", short) : short;
+      }
+      const title = status ? tint + DOT + " " + status : workingLabel(s.t0, label);
+      const details = [took];
+      if (!status) {
+        const delay = stuckFragment(true, false, dim);
+        if (delay) details.push(delay);
+        const activity = rt.commandActivity?.();
+        if (activity) details.push(fsash ? link(location.origin + location.pathname + "#agent-running-cmd", activity) : activity);
+        else if (thought) details.push(thinkTint(thinkT0(s), s.t0) + thought + RESET + dim);
+        if (!activity && !thought) details.push(interruptHint);
+      } else if (!/think/i.test(status)) details.push(interruptHint);
+      return title + dim + " (" + details.join(" · ") + ")" + RESET;
+    }
+    var spinnerTimer = 0, spinnerNode, spinnerClockKey = "";
     function updateWorkingSpinner() {
       spinnerNode = P.input.querySelector(".working-spinner");
       if (!spinnerNode) {
         clearInterval(spinnerTimer);
         spinnerTimer = 0;
+        spinnerClockKey = "";
         return;
       }
-      function frame() {
-        if (!document.hidden && !P.off && spinnerNode) spinnerNode.textContent = SPIN[Math.floor(performance.now() / 120) % SPIN.length];
+      spinnerClockKey = workingClockKey(Date.now());
+      function frame(allowClock) {
+        if (P.closed || P.program !== V) {
+          clearInterval(spinnerTimer);
+          spinnerTimer = 0;
+          spinnerNode = null;
+          return;
+        }
+        if (document.hidden || P.off || !spinnerNode) return;
+        spinnerNode.textContent = SPIN[Math.floor(performance.now() / 120) % SPIN.length];
+        if (allowClock) {
+          var ck = workingClockKey(Date.now());
+          if (ck !== spinnerClockKey) {
+            spinnerClockKey = ck;
+            renderInput(false, false);
+          }
+        }
       }
-      frame();
-      if (!spinnerTimer) spinnerTimer = setInterval(frame, 120);
+      frame(false);
+      // A Codex runtime already ticks at 120 ms. Let it own the spinner and
+      // the second boundary rather than rebuilding the input twice a second.
+      if (agent.connector === "codex") return;
+      if (!spinnerTimer) spinnerTimer = setInterval(function () { frame(true); }, 120);
     }
-    function workingLabel(started) {
-      if (fsash) return ORANGE + "\uE110 Working" + RESET;
-      return ORANGE + SPIN[tickN % SPIN.length] + " " + RESET + shimmer("Working", started || Date.now());
+    function workingLabel(started, label = "Working") {
+      if (fsash) return ORANGE + "\uE110 " + label + RESET;
+      return ORANGE + SPIN[tickN % SPIN.length] + " " + RESET + shimmer(label, started || Date.now());
     }
     function inputRequestButton() {
       if (P.el.querySelector(".cx-review")) return "";
@@ -7320,12 +11660,23 @@
       const button = host.querySelector(".cx-open-request");
       if (button) button.onclick = function (e) { e.stopPropagation(); rt.openInput(P); };
     }
+    function bindDaemonRestart(host) {
+      const anchor = host.querySelector('a[href$="#cx-restart-daemon"]');
+      if (!anchor) return;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "cx-open-request cx-restart-daemon";
+      button.textContent = anchor.textContent;
+      button.onclick = e => { e.stopPropagation(); rt.restartDaemon(); };
+      anchor.replaceWith(button);
+    }
     function workRows(fcols, indent) {
       var terminalWait = agyTerminalWait();
       var out = [], s = rt.stream, D = P.DIM, w = Math.max(20, fcols - indent.length - 4), spinHere = !window.STUDIO || STUDIO.inline(P, "status");
-      if (rt.inputWait?.()) return [indent + rgb(waitingColor()) + DOT + " " + rt.inputWait() + RESET + "  CXOPENREQUEST"];
+      if (rt.daemonDraining?.()) return [indent + reconnectLine(w)];
+      if (rt.inputWait?.()) return [indent + rgb(needsColor()) + DOT + " " + rt.inputWait() + RESET + "  CXOPENREQUEST"];
       if (["agy","codex"].includes(agent.connector) && rt.question?.()) {
-        return [indent + rgb(waitingColor()) + DOT + " Waiting for your answer" + RESET +
+        return [indent + rgb(needsColor()) + DOT + " Waiting for your answer" + RESET +
           (panel?.kind === "ask" ? "" : D + " · ↑ 回答" + RESET)];
       }
       if (V.errorLabel()) return spinHere && vmode("workLine") !== "hidden" ? [indent + RED + DOT + " " + errorStatusText(V.errorLabel()) + RESET] : [];
@@ -7334,23 +11685,37 @@
       if (!s && (agent.connector === "dsh" || agent.connector === "agy") && rt.state() === "working") {
         var started = rt.workingStartedAt ? rt.workingStartedAt() : rt.session().progress.startedAt;
         if (spinHere && vmode("workLine") !== "hidden") {
-          var elapsed = started ? F.dur(Math.max(0, Date.now() - started)) : "";
+          var elapsed = started ? F.dur(Math.floor(Math.max(0, Date.now() - started) / 1000) * 1000) : "";
           var thinkingAt = agent.connector === "agy" && vmode("thinking") !== "hidden" && rt.thinkSince();
           var thought = thinkingAt ? thinkTint(thinkingAt, started) + thinkPhrase(null) + statusDim() : "";
-          var liveThought = agyShowsLiveThought();
-          var hint = agent.connector === "agy" && !thinkingAt && !liveThought ? "esc to interrupt" : "";
-          var detail = [[elapsed, thought].filter(Boolean).join(", "), hint].filter(Boolean).join(" • ");
+          var activity = agent.connector === "agy" && agyWorkingActivity();
+          var activityText = fsash && activity && /^running (?:\d+ )?commands?\b/i.test(activity)
+            ? link(location.origin + location.pathname + "#agent-running-cmd", activity)
+            : activity;
+          var runningCmdBusy = !!(activity && /^running (?:\d+ )?commands?\b/i.test(activity));
+          var stuckText = terminalWait ? (workingStuckInfo(rt, false, false), "") : stuckFragment(true, runningCmdBusy);
+          var hint = agent.connector === "agy" ? (rt.interrupting ? (enLang() ? "interrupting…" : "正在中断…") : (!activity && !thought ? interruptHint : "")) : "";
+          var detail = [elapsed, stuckText, rt.interrupting && agent.connector === "agy" ? hint : (activityText || thought || hint)].filter(Boolean).join(" · ");
           if (terminalWait) {
             out.push(indent + timedWait(terminalWaitLabel, terminalWait));
             return out;
           }
+          if (agent.connector === "agy" && rt.compacting) {
+            var cpElapsed = F.dur(Math.floor(Math.max(0, Date.now() - (rt.compacting.since || started || Date.now())) / 1000) * 1000);
+            var cpSpin = fsash ? "\uE110 " : SPIN[tickN % SPIN.length] + " ";
+            out.push(indent + LAV + cpSpin + (enLang() ? "Compacting conversation…" : "正在压缩上下文…") + RESET + statusDim() + " (" + cpElapsed + ")" + RESET);
+            return out;
+          }
           var label = workingLabel(started) + statusDim() + (detail ? " (" + detail + ")" : "");
           out.push(indent + statusDim() + label + RESET);
+        } else {
+          workingStuckInfo(rt, !terminalWait, false);
         }
         return out;
       }
+      if (!s) workingStuckInfo(rt, false, false);
       if (TY) { if (spinHere && vmode("workLine") !== "hidden") { var tyl = tyStatus(); if (tyl) out.push(indent + tyl); } return out; } // Teyvat：它自己的状态栏（没有 Worked for、没有转圈的动词）
-      if (agent.claude && rt.question && rt.question() && panel && panel.kind === "ask") { out.push(indent + rgb(waitingColor()) + "✻ Waiting for your answer…" + RESET); return out; } // 在等你回答（问答面板开着）：状态行就写在等你
+      if (agent.claude && rt.question && rt.question() && panel && panel.kind === "ask") { out.push(indent + rgb(needsColor()) + "✻ Waiting for your answer…" + RESET); return out; } // 在等你回答（问答面板开着）：状态行就写在等你
       var bg = rt.tasks.filter(function (x) { return x.status === "running"; }).length, wl = vmode("workLine");
       // 排着的一句：「❯ 原话」（原样的颜色：这是你已经发出去的话，它下一步读到），太长的收成「… +n lines」；提示只在最后一句下面写一次（同 Claude Code）
       var quote = function (text) { var pl = []; String(text || "").split("\n").forEach(function (p0) { pl.push.apply(pl, wrap(p0, w)); }); pl.slice(0, 6).forEach(function (l, i) { out.push(indent + (i ? "  " : "❯ ") + l); }); if (pl.length > 6) out.push(indent + "  " + D + "… +" + (pl.length - 6) + " lines" + RESET); };
@@ -7368,8 +11733,13 @@
         if (s.wait) { var left = Math.max(0, Math.ceil((s.wait.until - Date.now()) / 1000)); out.push(indent + RED + SPIN[Math.floor(Date.now() / 120) % SPIN.length] + (wl === "brief" ? " retry in " + left + "s" + RESET : " Waiting for API response" + RESET + D + " · will retry in " + left + "s (attempt " + s.wait.attempt + "/" + s.wait.max + ")" + RESET)); }
         else if (s.specialStatus === terminalWaitLabel) out.push(indent + timedWait(terminalWaitLabel, s.phaseAt || Date.now()));
         else if (waitStatus) out.push(indent + waitStatus);
-        else if (agent.connector === "codex" && wl !== "brief") out.push(indent + (s.specialStatus ? (s.specialStatus === "Compacting context" ? LAV : /^waiting\b/i.test(s.specialStatus) ? rgb(waitingColor()) : ORANGE) + DOT + " " + s.specialStatus : workingLabel(s.t0)) + SD + " (" + took + (!s.specialStatus && tph ? " · " + thinkTint(thinkT0(s), s.t0) + tph + RESET + SD : "") + ((!s.specialStatus && tph) || /think/i.test(s.specialStatus || "") ? ")" : " • esc to interrupt)") + RESET);
-        else if (wl === "brief") out.push(indent + ORANGE + SPIN[tickN % SPIN.length] + " " + RESET + D + took + RESET);
+        else if (agent.connector === "codex" && wl !== "brief") {
+          out.push(indent + codexWorkingLine(s, took, SD, tph, fcols));
+        }
+        else if (wl === "brief") {
+          var brStuck = stuckFragment(true, false, D);
+          out.push(indent + ORANGE + SPIN[tickN % SPIN.length] + " " + RESET + D + took + (brStuck ? " · " + brStuck : "") + RESET);
+        }
         else {
           var pend = V.style !== "teyvat" && rt.pending ? rt.pending() : null;
           // 后台会话：它自己屏幕上那一行读得到（claude.js 的 rt.native）——词、用时、token、状态照它的；读不到才按记录估
@@ -7378,7 +11748,8 @@
           // 词：有在做的任务就用任务自己的说法（同 Claude Code 转圈那一行写的就是它），不从它屏幕上抠——它的亮光一格格重画，中文抠出来常缺几个字，看着一个一个往外蹦
           var actT = (rt.todo ? rt.todo() : []).some(function (x) { return x.status === "in_progress" && x.activeForm; });
           var nx = nv && nv.extra ? " · " + (nv.thinkAt ? thinkTint(nv.thinkAt, s.t0) + nv.extra + RESET + SD : nv.extra) : "", lab0 = (nv && nv.label && !actT ? nv.label : spinLabel(s)) + "…";
-          out.push(indent + ORANGE + SPIN[tickN % SPIN.length] + " " + RESET + shimmer(lab0, s.t0) + SD + " (" + (nv ? (nv.time || took) + (nv.tokens ? " · " + nv.tokens : "") + nx : took + (n > 0 ? " · ↓ " + F.k(n) + " tokens" : "") + phase) + escHint() + ")" + RESET + (!pend && rt.pendingMsgs && rt.pendingMsgs() ? " " + LAV + F.plural(rt.pendingMsgs(), "msg") + " pending" + RESET : ""));
+          var stStuck = stuckFragment(true, false, SD);
+          out.push(indent + ORANGE + SPIN[tickN % SPIN.length] + " " + RESET + shimmer(lab0, s.t0) + SD + " (" + (nv ? (nv.time || took) + (stStuck ? " · " + stStuck : "") + (nv.tokens ? " · " + nv.tokens : "") + nx : took + (stStuck ? " · " + stStuck : "") + (n > 0 ? " · ↓ " + F.k(n) + " tokens" : "") + phase) + escHint() + ")" + RESET + (!pend && rt.pendingMsgs && rt.pendingMsgs() ? " " + LAV + F.plural(rt.pendingMsgs(), "msg") + " pending" + RESET : ""));
           // （排着的那几句画在对话最后——发了就是到上面，见 renderStatus）
         }
       }
@@ -7425,7 +11796,8 @@
           return out;
         }
         if (agent.connector === "agy" && rt.tasks.some(task => task.kind === "agent" && task.status === "running")) {
-          out.push(indent + rgb(waitingColor()) + TY_SNOW + " Waiting for background agents" + RESET);
+          var bgAgents = rgb(waitingColor()) + TY_SNOW + " Waiting for background agents" + RESET;
+          out.push(indent + (fsash ? link(location.origin + location.pathname + "#agent-bg-agents", bgAgents) : bgAgents));
           return out;
         }
         var ld = lastDone(), dlf = ld ? doneLine(ld, true) : "";
@@ -7446,7 +11818,7 @@
       try { askWatch(); } catch (e) { /* 问答面板出错不挡状态行 */ }
       if (P.compAway()) { statusEl.innerHTML = ""; return; } // 转圈、任务清单这些跟着输入框（在右侧栏）
       if (fsash) { // 标签页自己的底部：在跑的那一行画在底部里（workRows）；发出去、它还没读到的那几句画在对话最后（发了就是到上面，不在底部）
-        var rq = new P.Rows(), D0 = P.DIM, pq = V.style !== "teyvat" && rt.pending ? rt.pending().slice() : [];
+        var rq = new P.Rows(), D0 = P.DIM, pq = (agent.connector === "agy" || V.style !== "teyvat") && rt.pending ? rt.pending().slice() : [];
         if (rt.queued) pq.push(rt.queued);
         var sp = splitUnsent(pq); placeUnsent(sp.here, D0); // 没送到的：放回发出时的位置；下面一行提醒
         pendRows(rq, sp.rest, D0); unsentRows(rq, sp.here, D0);
@@ -7470,7 +11842,9 @@
         var activeRows = workRows(P.cols, "");
         if (activeRows.length) r.text([""].concat(activeRows));
       }
-      if (rt.inputWait?.()) {
+      if (rt.daemonDraining?.()) {
+        r.text(["", reconnectLine()]);
+      } else if (rt.inputWait?.()) {
         r.block(P.toHtml([rgb(waitingColor()) + DOT + " " + rt.inputWait() + RESET + "  "]) + inputRequestButton());
       } else if (V.errorLabel()) {
         if (spinHere && vmode("workLine") !== "hidden") r.text(["", RED + DOT + " " + errorStatusText(V.errorLabel()) + RESET]);
@@ -7487,32 +11861,55 @@
           r.text(["", RED + SPIN[Math.floor(Date.now() / 120) % SPIN.length] + (wl === "brief" ? " retry in " + left + "s" + RESET : " Waiting for API response" + RESET + D + " · will retry in " + left + "s (attempt " + s.wait.attempt + "/" + s.wait.max + ")" + RESET)]);
         } else if (s.specialStatus === terminalWaitLabel) r.text(["", timedWait(terminalWaitLabel, s.phaseAt || Date.now())]);
         else if (waitStatus) r.text(["", waitStatus]);
-        else if (agent.connector === "codex" && wl !== "brief") r.text(["", (s.specialStatus ? (s.specialStatus === "Compacting context" ? LAV : /^waiting\b/i.test(s.specialStatus) ? rgb(waitingColor()) : ORANGE) + DOT + " " + s.specialStatus : workingLabel(s.t0)) + SD + " (" + took + (!s.specialStatus && tph ? " · " + thinkTint(thinkT0(s), s.t0) + tph + RESET + SD : "") + ((!s.specialStatus && tph) || /think/i.test(s.specialStatus || "") ? ")" : " • esc to interrupt)") + RESET]);
-        else if (wl === "brief") r.text(["", ORANGE + SPIN[tickN % SPIN.length] + " " + RESET + D + took + RESET]);
+        else if (agent.connector === "codex" && wl !== "brief") {
+          r.text(["", codexWorkingLine(s, took, SD, tph)]);
+        }
+        else if (wl === "brief") {
+          var brStuck2 = stuckFragment(true, false, D);
+          r.text(["", ORANGE + SPIN[tickN % SPIN.length] + " " + RESET + D + took + (brStuck2 ? " · " + brStuck2 : "") + RESET]);
+        }
         else {
           // Claude Code 风格：排着还没被读到的几句（它自己记的队 + 这边送进去的）画在转圈上面——灰底的「❯ 原话」，下面一行淡的说明（同 Claude Code）
           var pend = V.style !== "teyvat" && rt.pending ? rt.pending() : null;
-          r.text(["", ORANGE + SPIN[tickN % SPIN.length] + " " + RESET + shimmer(spinLabel(s) + "…", s.t0) + SD + " (" + took + (n > 0 ? " · ↓ " + F.k(n) + " tokens" : "") + phase + escHint() + ")" + RESET +
+          var stStuck2 = stuckFragment(true, false, SD);
+          r.text(["", ORANGE + SPIN[tickN % SPIN.length] + " " + RESET + shimmer(spinLabel(s) + "…", s.t0) + SD + " (" + took + (stStuck2 ? " · " + stStuck2 : "") + (n > 0 ? " · ↓ " + F.k(n) + " tokens" : "") + phase + escHint() + ")" + RESET +
             (!pend && rt.pendingMsgs && rt.pendingMsgs() ? " " + LAV + F.plural(rt.pendingMsgs(), "msg") + " pending" + RESET : "")]);
           // 排着的几句（已经发出去、它下一步读到）：转圈下面「❯ 原话」，最后一行淡的「ctrl+x ctrl+s to send now」（同 Claude Code；ctrl+enter 也行）
-          if (agent.connector !== "codex" && pend && pend.length) { var sp2 = splitUnsent(pend); placeUnsent(sp2.here, D); pendRows(r, sp2.rest, D); unsentRows(r, sp2.here, D); }
+          if (agent.connector !== "codex" && agent.connector !== "agy" && pend && pend.length) { var sp2 = splitUnsent(pend); placeUnsent(sp2.here, D); pendRows(r, sp2.rest, D); unsentRows(r, sp2.here, D); }
         }
         if (rt.queued) {
           r.text([""]);
           var ql = [];
           rt.queued.text.split("\n").forEach(function (p) { ql.push.apply(ql, wrap(p, P.cols - 5)); });
-          r.block('<span' + TSU_CLIPS.pendingAttrs(rt.queued, [rt.queued],agentId) + ' class="ask">' + queueIcon() + P.toHtml(ql.map(function (l, i) { return pad((i ? "  " : D + "❯" + RESET + " ") + l, P.cols); })) + "</span>");
+          const queuedHtml = promptHtml(ql.map(function (l, i) { return pad((i ? "  " : D + "❯" + RESET + " ") + l, P.cols); }), rt.queued.text);
+          r.block('<span' + TSU_CLIPS.pendingAttrs(rt.queued, [rt.queued],agentId) + ' class="ask">' + queueIcon() + wrapPromptMark(queuedHtml) + "</span>");
           r.block(sendNowRow(D, " · esc to edit"));
         }
       }
-      if (agent.connector === "codex" && rt.pending) pendRows(r, rt.pending(), D);
+      if ((agent.connector === "agy" || agent.connector === "codex") && rt.pending) pendRows(r, rt.pending(), D);
       if (s && !spinHere && rt.queued) r.text([""]).block(sendNowRow(D, " · esc to edit"));
       if (!window.STUDIO || STUDIO.inline(P, "tasks")) todoRows(r, D);
-      var live = r.flush().rows.length > 0; // 有在跑的那一行、排着的、后台任务、目标：钉在输入框上面（往上翻看记录时也看得见，同 agent 底部；tdrawer.css）
-      r.text([""]);
-      statusEl.innerHTML = P.join(r.flush().rows);
-      if (rt.inputWait?.()) bindInputRequest(statusEl);
+      var flushed = r.flush().rows.slice();
+      var live = flushed.length > 0; // 有在跑的那一行、排着的、后台任务、目标：钉在输入框上面（往上翻看记录时也看得见，同 agent 底部；tdrawer.css）
+      var isQlPane = !!(P.preview && P.el.classList.contains("nofoot"));
+      if (isQlPane) {
+        while (flushed.length && blankRow(flushed[0])) flushed.shift();
+        while (flushed.length && blankRow(flushed[flushed.length - 1])) flushed.pop();
+        live = flushed.length > 0;
+        // 闲置时留 1 行空行给 .botgap 遮挡（同主标签页），避免最后一行正文被裁；运行时用 --ql-row-h 留空并把 .botgap 抬到状态行上方
+        statusEl.innerHTML = live ? P.join(flushed) : P.rowsHtml([""]);
+      } else {
+        r.text([""]);
+        statusEl.innerHTML = P.join(r.flush().rows);
+      }
+      if (rt.daemonDraining?.()) bindDaemonRestart(statusEl);
+      else if (rt.inputWait?.()) bindInputRequest(statusEl);
       statusEl.classList.toggle("live", live);
+      if (isQlPane) {
+        P.el.style.setProperty("--ql-row-h", (P.rowH || 0) + "px");
+        P.el.style.setProperty("--ql-stat-h", (live ? statusEl.offsetHeight : 0) + "px");
+      }
+      if (P.jump?.classList.contains("on") && P.placeJump) P.placeJump();
     }
 
     // ---- 输入栏：上下两条灰线（上面那条右边是 agent 的名字）；下面是状态线、权限档位（右边是上下文占用）----
@@ -7601,9 +11998,46 @@
     var hms = function (ms) { var s = Math.max(0, Math.floor(ms / 1000)), m = Math.floor(s / 60), h = Math.floor(m / 60); return h ? h + "h " + (m % 60) + "m " + (s % 60) + "s" : m ? m + "m " + (s % 60) + "s" : s + "s"; };
     var footVpad = -1; // 底部上下的内边距 + 边框（拖出来的高度按它算能放几行）
     var inputStale = false, statusStale = false;
-    // 藏在同一组后面的（content-visibility:hidden）：不画输入框、状态行——在那里量尺寸会把整块藏着的对话强行排版一遍（切走时失焦那一下就要二十多毫秒）；露出来时补画
+    let partialFilter = null;
+    // Only fill the newly exposed rows. Offscreen history still uses the
+    // incremental builders, which may be paused for 250 ms after a switch.
+    function coverViewport(reading) {
+      const sc = P.screen;
+      if (P.off || P.footOnly || !sc.clientHeight) return;
+      const height = sc.clientHeight + 2 * P.rowH;
+      // Filters can leave many turns with no visible rows. Never scan the
+      // whole history synchronously just to fill a gap.
+      let budget = Math.ceil(height / P.rowH);
+      if (reading && pendTail?.length) {
+        const top = V.readingTop(reading);
+        if (top == null) return;
+        const end = Math.min(sc.scrollHeight, top) + height;
+        while (pendTail.length && budget-- > 0 && sc.scrollHeight < end) {
+          const turn = pendTail.shift();
+          if (!blocks.has(turn)) placeTurn(turn, statusEl);
+        }
+        if (!pendTail.length) pendTail = null;
+      } else if (!reading && P.following()) {
+        if (pendTurns?.length && sc.scrollHeight < height) {
+          discardEarlierBuild();
+          while (pendTurns.length && budget-- > 0 && sc.scrollHeight < height) {
+            const turn = pendTurns.pop();
+            if (!blocks.has(turn)) firstBlk = placeTurn(turn, firstBlk);
+          }
+          if (!pendTurns.length) pendTurns = null;
+        }
+        // scrollTop cannot compensate for prepends until the page overflows.
+        // Keep a partial tail in place if even the final batch fits on screen.
+        // Do not carry this alignment over to a different, complete filter.
+        const filter = [P.textFilter, P.messageKinds, P.savedKinds].join("|");
+        partialFilter = !P.side && cfg.autoscroll !== false && blocks.size > 0 &&
+          (V.hasEarlier() || partialFilter === filter) && P.page.offsetHeight < sc.clientHeight ? filter : null;
+        sc.classList.toggle("partial-history", partialFilter !== null);
+      }
+    }
+    // 藏在同一组后面时不画输入框、状态行，露出来时补画。
     V.hasPendingPreview = () => hiddenTurns.size > 0 || inputStale || statusStale;
-    V.unpark = function () {
+    V.unpark = function (reading) {
       if (translationPending && !translationFrame) translationFrame = requestAnimationFrame(refreshTranslatedTurns);
       if (hiddenTurns.size) {
         var turns = rt.session().turns;
@@ -7612,20 +12046,47 @@
         }
         hiddenAppends.clear();
         hiddenTurns.clear();
-        P.stick();
       }
+      if (inputStale) { inputStale = false; renderInput(); }
+      if (statusStale) { statusStale = false; renderStatus(); }
+      coverViewport(reading);
       resumeHistory();
       fill();
-      if (inputStale) { inputStale = false; renderInput(); } if (statusStale) { statusStale = false; renderStatus(); } ccWatch(); };
-    var needsAid = ""; // 底部「● N awaiting input」点了去的那个会话
+      ccWatch();
+    };
     function draftImageLinks(html) {
-      if (!attach.length) return html;
-      return html.replace(/\[Image #(\d+)\]/g, function (tag, number) {
-        var im = attach.find(function (a) { return a.no === +number && a.data; });
-        return im ? '<span class="st-imgref draft-imgref" data-img="' + TSU_IMG.key(im) + '" data-name="Image #' + number + '">' + tag + '</span>' : tag;
-      });
+      var out = html;
+      if (attach.length) {
+        out = out.replace(/\[Image #(\d+)\]/g, function (tag, number) {
+          var im = attach.find(function (a) { return a.no === +number && a.data; });
+          return im ? '<span class="st-imgref draft-imgref" data-img="' + TSU_IMG.key(im) + '" data-name="Image #' + number + '">' + tag + '</span>' : tag;
+        });
+      }
+      var cites = pastes.filter(function (p) { return p && p.cite; });
+      if (cites.length) out = TSU_CITE.linkHtml(out, cites, "draft-citeref");
+      return out;
     }
     var draftBody, draftWidth, draftLines, draftRowStart = 0, draftRowEnd = 0;
+    var STEPS_DONE_MS = 60000;
+    var prevPendingSteps = 0, stepsDoneUntil = 0, stepsDoneCount = 0, stepsDoneTimer = 0, stepsDoneTasks = null;
+    function tasksPopoverOpen() {
+      var pop = P.el.querySelector(".agent-footer-tasks");
+      return !!(pop && pop.isConnected && pop.matches && pop.matches(":popover-open"));
+    }
+    function clearStepsDone() {
+      stepsDoneUntil = 0; stepsDoneCount = 0; stepsDoneTasks = null;
+      clearTimeout(stepsDoneTimer); stepsDoneTimer = 0;
+    }
+    function scheduleStepsDoneHide(delayMs) {
+      clearTimeout(stepsDoneTimer);
+      stepsDoneTimer = setTimeout(function () {
+        stepsDoneTimer = 0;
+        if (P.closed || P.program !== V) return;
+        if (tasksPopoverOpen()) return;
+        stepsDoneUntil = 0; stepsDoneCount = 0; stepsDoneTasks = null;
+        renderInput();
+      }, Math.max(50, delayMs));
+    }
     V.inDraftRow = function (event) {
       if (panel && !ABOVE[panel.kind]) return false;
       const top = P.foot.getBoundingClientRect().top + (parseFloat(getComputedStyle(P.foot).paddingTop) || 0);
@@ -7685,7 +12146,7 @@
       if (typing === true && plainDraft && draftBody?.parentNode === P.input &&
           draftWidth === fcols) {
         var bodyHtml = logoMarks(P.rowsHtml(rows.slice(1, -1), P.footCols()));
-        if (attach.length) setBlockHtml(draftBody, draftImageLinks(bodyHtml));
+        if (attach.length || pastes.some(function (p) { return p && p.cite; })) setBlockHtml(draftBody, draftImageLinks(bodyHtml));
         else draftBody.innerHTML = bodyHtml;
         if (draftLines !== lines.length) {
           lastFootRows += lines.length - draftLines;
@@ -7699,7 +12160,7 @@
       var inputLen = rows.length; // 输入框这一块（上下两条线和中间的字）有几行：在跑的那一行接在它下面
       // 状态信息（权限级别、余额、上下文、模型、在哪跑）在 agent 的底部、输入框下面（同 Claude Code；位置定死，有规律）——窗口底部的状态栏只放工作区的东西。
       // 显示不显示：设置 › 对话 › 显示 › 状态信息、对话 ··· › 显示（cfg.footInfo）
-      var toBar = false, footInfo = footerEnabled("info", cfg.footInfo !== false);
+      var toBar = false, footInfo = false;
       if (window.STUDIO && STUDIO.remove) { STUDIO.remove(P, "access"); STUDIO.remove(P, "statusline"); STUDIO.remove(P, "where"); }
       if (agent.claude && toBar) {
         // 连接器的会话（Claude Code、Codex）：在别处跑的，状态栏上一个短词（后台 / 另一个终端），不是一句话
@@ -7726,26 +12187,70 @@
         if (contextLabel && rt.contextLimit > 0) contextLabel = "Context " + Math.round(100 * rt.contextTokens / rt.contextLimit) + "% Used";
         values = [footerEnabled("cron") && cronLink, footerEnabled("context") && contextLabel && link(location.origin + location.pathname + "#agent-context", contextLabel), footerEnabled("quota") && weekly && link(location.origin + location.pathname + "#agent-quota", weekly), footerEnabled("mode") && mode && rgb("175;165;0") + mode + RESET + D, modelLabel && link(location.origin + location.pathname + "#cx-select-model", modelLabel), ...fields].filter(Boolean);
       } else if (rt.footerFields || rt.models) {
-        values = rt.footerFields ? rt.footerFields() : [rt.model().name, agent.effort].filter(Boolean);
+        values = rt.footerFields ? rt.footerFields(footerEnabled("serviceTier")) : [rt.model().name, agent.effort].filter(Boolean);
         values = values.filter(value => /^Context /i.test(value) ? footerEnabled("context") : /^remained /i.test(value) ? footerEnabled("balance") : rt.quotaLabel && value === rt.quotaLabel() ? footerEnabled("quota") : true);
         if (rt.models || rt.efforts) {
           values = values.map(function (value) {
             if (/^Context \d/.test(value)) return link(location.origin + location.pathname + "#agent-context", value);
             if (rt.quotaLabel && value === rt.quotaLabel()) return link(location.origin + location.pathname + "#agent-quota", value);
-            var kind = rt.models && value === rt.model().name ? "model" : rt.efforts && value === (rt.currentEffort ? rt.currentEffort() : agent.effort) ? "effort" : "";
+            if (/^remained /i.test(value) && rt.quotaDetails) return link(location.origin + location.pathname + "#agent-quota", value);
+            var kind = rt.models && value === (rt.footerModelName?.() || rt.model().name) ? "model" :
+              rt.efforts && value === (rt.footerEffort?.(footerEnabled("serviceTier")) ?? rt.currentEffort?.() ?? agent.effort) ? "effort" : "";
             return kind ? link(location.origin + location.pathname + "#cx-select-" + kind, value) : value;
           });
         }
       }
       if (rt.todo && (rt.weeklyLabel || rt.footerFields || rt.models) && footerEnabled("tasks") && window.STUDIO) {
-        const count = STUDIO.tasksOf(P).filter(task => task.status !== "completed").length;
+        const tasks = STUDIO.tasksOf(P);
+        const count = tasks.filter(task => task.status !== "completed").length;
         if (count) {
-          values.unshift(link(location.origin + location.pathname + "#agent-tasks", count + (count === 1 ? " Task" : " Tasks")));
+          prevPendingSteps = count;
+          if (stepsDoneUntil || stepsDoneCount) clearStepsDone();
+          if (window.TSU_TRANSLATE?.target()) {
+            for (const task of tasks) {
+              const text = task.subject || task.activeForm || "";
+              if (text) TSU_TRANSLATE.text(text, agentId);
+            }
+          }
+          const done = tasks.length - count;
+          const activeNums = [];
+          for (let ti0 = 0; ti0 < tasks.length; ti0++) {
+            if (tasks[ti0].status === "in_progress") activeNums.push(ti0 + 1);
+          }
+          const currentLabel = activeNums.length > 1
+            ? (activeNums.length <= 3 ? activeNums.join("&") : activeNums.slice(0, 2).join("&") + "+" + (activeNums.length - 2))
+            : String(activeNums.length === 1 ? activeNums[0] : Math.min(tasks.length, done));
+          values.unshift(link(location.origin + location.pathname + "#agent-tasks", currentLabel + "/" + tasks.length + (tasks.length === 1 ? " step" : " steps")));
+        } else if (tasks.length && prevPendingSteps > 0) {
+          prevPendingSteps = 0;
+          stepsDoneCount = tasks.length;
+          stepsDoneTasks = tasks.map(t => Object.assign({}, t));
+          stepsDoneUntil = Date.now() + STEPS_DONE_MS;
+          scheduleStepsDoneHide(STEPS_DONE_MS + 50);
+        } else if (!tasks.length) {
+          prevPendingSteps = 0;
+        }
+        const holdingDone = !count && stepsDoneCount > 0 && (stepsDoneUntil > Date.now() || (stepsDoneUntil > 0 && tasksPopoverOpen()));
+        if (holdingDone) {
+          values.unshift(GREEN + link(location.origin + location.pathname + "#agent-tasks", stepsDoneCount + (stepsDoneCount === 1 ? " Step Done!" : " Steps Done!")) + RESET + D);
+        } else if (!count && stepsDoneUntil && stepsDoneUntil <= Date.now() && !tasksPopoverOpen()) {
+          clearStepsDone();
+        }
+      }
+      if (window.TSU_TRANSLATE?.target() && rt.tasks?.length) {
+        for (const task of rt.tasks) {
+          if (task.status !== "running") continue;
+          const src = bgTrSrc(task);
+          if (src) TSU_TRANSLATE.text(src, agentId);
+        }
+      }
+      if (window.TSU_TRANSLATE?.target() && rt.runningCommands?.length) {
+        for (const cmd of rt.runningCommands) {
+          if (cmd?.summary && cmd.summary !== cmd.cmd) TSU_TRANSLATE.text(cmd.summary, agentId);
         }
       }
       const goalLink = agent.goal?.text && footerEnabled("goal") && link(location.origin + location.pathname + "#agent-goal", "Goal");
       if (goalLink) values.unshift(goalLink);
-      if (values.length) footerRight = D + values.join(" · ") + RESET;
       if (!agent.claude && toBar) {
         var sl0 = statusFields(), acc0 = ACCESS_LABEL[agent.access || "read"], run0 = rt.tasks.filter(function (x) { return x.status === "running"; }), sh0 = run0.filter(function (x) { return x.kind === "shell"; }).length;
         STUDIO.set(P, { id: "access", type: "text", site: "paimon", title: "权限级别", left: true, data: { text: "⏵⏵ " + acc0[1] + (sh0 ? " · " + F.plural(sh0, "shell") : "") + (run0.length - sh0 ? " · " + F.plural(run0.length - sh0, "agent") : "") }, click: function () { rt.setAccess({ none: "read", read: "rw", rw: "none" }[agent.access || "read"]); } });
@@ -7783,24 +12288,21 @@
         }
       }
       var work = fsash ? workRows(fcols, indent) : []; // 在跑的那一行、排着的：接在输入框下面（状态行上面）
-      // 全屏只看对话（手机）：输入框贴到最下面——在跑的那一行挪到输入框上面，状态信息那两行不要（下面不留一截）
-      var focusNow = root.classList.contains("st-focus");
-      if (focusNow) { above = above.concat(work); work = []; rows = rows.slice(0, inputLen); }
-      if (!focusNow && (W(footerRight) || (rt.statusText && rt.statusText()))) {
+      const nd = !root.classList.contains("st-focus") && window.STUDIO?.needsList
+        ? STUDIO.needsList().filter(x => x.aid !== agentId) : [];
+      let action, alignedLeft;
+      if (values.length || rt.statusText?.() || nd.length) {
         var statusCols = Math.max(1, fcols - (fsash && fpad ? Math.round(fpad / P.chPx) : 0));
-        var remaining = Math.max(0, statusCols - W(footerRight));
-        var statusRow = 0;
         var left = (V.errorLabel() && work[0]) || (rt.statusText && rt.statusText()) || (agent.connector !== "agy" && rt.liveStatus) || work[0] || "";
-        if (((left && W(left) + 1 > remaining) || (goalLink && W(footerRight) > statusCols)) && !rt.showDetailedStats) {
-          left = clipLine(left, Math.max(1, statusCols - (goalLink ? W(goalLink) + 1 : 0)));
-          var room = Math.max(0, statusCols - W(left) - 1);
-          var fields = values.slice();
-          while (fields.length > (goalLink ? 1 : 0) && W(fields.join(" · ")) > room) fields.splice(goalLink ? 1 : 0, 1);
-          footerRight = fields.length ? D + fields.join(" · ") + RESET : "";
-          remaining = statusCols - W(footerRight);
-        }
+        if (nd.length) action = waitingAction(nd, statusCols, left, values);
+        const available = Math.max(1, statusCols - (action?.width || 0));
+        const fitted = fitStatusLine(left, values, available, rt.daemonDraining?.() ? null : goalLink, rt.showDetailedStats);
+        footerRight = fitted.right ? D + fitted.right + RESET : "";
         var dshPills = agent.connector === "dsh" && rt.showDetailedStats && !panel && rt.statusText();
-        work[statusRow] = dshPills ? "DSHSTATSROW" : left + " ".repeat(Math.max(0, remaining - W(left))) + footerRight;
+        if (action || (fsash && footerRight && !dshPills)) {
+          alignedLeft = fitted.left.trimEnd();
+          work[0] = "STUDIOFOOTRIGHT";
+        } else work[0] = dshPills ? "DSHSTATSROW" : fitted.left + " ".repeat(fitted.gap) + footerRight;
       }
       // Connector metadata can occupy an extra row. Keep it above the composer
       // so its input and working line stay aligned across adjacent panes.
@@ -7823,23 +12325,6 @@
       if (spare > 0) rows.splice.apply(rows, [above.length + inputLen - 1, 0].concat(new Array(spare).fill(""))); // 空行加在输入框里（下面那条线上面）
       draftRowStart = above.length + 1; draftRowEnd = above.length + inputLen - 1 + Math.max(spare, 0);
       if (fsash) { P.foot.style.height = fh ? fh + "px" : ""; P.el.classList.toggle("fh-set", !!fh); }
-      // 别的会话在等你（问你问题、等你确认）：在跑的那一行最右边写「● 1 awaiting input · 名字」（蓝的，同 Claude Code 的说法），点一下过去；这个会话自己的问答就在眼前，不算。
-      //   放进那一行的字里、靠右对齐；那一行先截短留出位置——两段字不会叠在一起
-      var nd = window.STUDIO && STUDIO.needsList ? STUDIO.needsList().filter(function (x) { return x.aid !== agentId; }) : [];
-      needsAid = nd.length ? nd[0].aid : "";
-      if (nd.length && !focusNow) {
-        var fc0 = P.footCols(), ind = "● " + nd.length + " awaiting input" + (nd.length === 1 ? " · " + nd[0].name : "");
-        if (W(ind) > fc0 / 2) ind = clip(ind, Math.max(18, Math.floor(fc0 / 2)));
-        var wi = rows.length - 1, base = String(rows[wi] || "");
-        if (wi < above.length + inputLen) { rows.push(""); wi = rows.length - 1; base = ""; }
-        else base = clipLine(base, Math.max(1,fc0 - W(ind) - 2));
-        rows[wi] = base + RESET + " ".repeat(Math.max(1, fc0 - W(base) - W(ind) - 1)) + "\uE009" + ind + "\uE008";
-      }
-      var alignedRight = fsash && footerRight && !nd.length && !dshPills && rows.findIndex(function(row) { return row.endsWith(footerRight); });
-      if (typeof alignedRight === "number" && alignedRight >= 0) {
-        var alignedLeft = rows[alignedRight].slice(0,-footerRight.length).trimEnd();
-        rows[alignedRight] = "STUDIOFOOTRIGHT";
-      }
       var isolateDraft = plainDraft && !above.length;
       var width = P.footCols();
       var inputMarkup = isolateDraft
@@ -7847,11 +12332,17 @@
           '<span class="vs-draft-body">' + logoMarks(P.rowsHtml(rows.slice(1, inputLen - 1), width)) + '</span>\n' +
           logoMarks(P.rowsHtml(rows.slice(inputLen - 1), width))
         : logoMarks(P.rowsHtml(rows, width));
-      if (typeof alignedRight === "number" && alignedRight >= 0) inputMarkup = inputMarkup.replace("STUDIOFOOTRIGHT", function () {
-        return '<span style="display:inline-flex;justify-content:space-between;width:calc(100% - ' + fpad + 'px)"><span>' + P.toHtml([alignedLeft]).trimEnd() + '</span><span>' + P.toHtml([footerRight]).trimEnd() + '</span></span>';
-      });
+      if (alignedLeft !== undefined) {
+        const pos = inputMarkup.lastIndexOf("STUDIOFOOTRIGHT");
+        const status = dshPills ? "DSHSTATSROW" :
+          '<span>' + P.toHtml([alignedLeft], 0).trimEnd() + '</span><span>' + P.toHtml([footerRight], 0).trimEnd() + '</span>';
+        const button = action ? '<button type="button" class="vs-needs" data-footer-choice="waiting"></button>' : "";
+        if (pos >= 0) inputMarkup = inputMarkup.slice(0, pos) +
+          '<span class="composer-status" style="width:calc(100% - ' + (fpad || 0) + 'px)">' + status + button + '</span>' +
+          inputMarkup.slice(pos + "STUDIOFOOTRIGHT".length);
+      }
       if (rt.inputWait?.() && fsash) {
-        const pos = focusNow ? inputMarkup.indexOf("CXOPENREQUEST") : inputMarkup.lastIndexOf("CXOPENREQUEST");
+        const pos = inputMarkup.lastIndexOf("CXOPENREQUEST");
         if (pos >= 0) inputMarkup = inputMarkup.slice(0, pos) + inputRequestButton() + inputMarkup.slice(pos + "CXOPENREQUEST".length);
       }
       inputMarkup = draftImageLinks(inputMarkup);
@@ -7863,44 +12354,43 @@
           return '<span class="dsh-statbar">' + buttons + ' <span class="dsh-phase">' + escHtml(dshPills.split(" · ").pop()) + '</span><span class="dsh-model">' + P.toHtml([footerRight]) + '</span></span>';
         });
       }
-      if (work.some(line => line.includes("\uE110")) || above.some(line => line.includes("\uE110"))) {
+      // A split footer moves the status into alignedLeft and leaves only a marker in work[0].
+      if (alignedLeft?.includes("\uE110") || work.some(line => line.includes("\uE110")) || above.some(line => line.includes("\uE110"))) {
         inputMarkup = inputMarkup.replace(/(\uE110(?:<\/span>)?) Working/g, '$1 <span class="working-word">Working</span>');
         inputMarkup = inputMarkup.replace(/\uE110/g, '<span class="working-spinner" aria-hidden="true">·</span>');
       }
-      if (resizing || (isolateDraft && draftBody?.parentNode === P.input)) setBlockHtml(P.input, inputMarkup);
+      if (resizing || alignedLeft !== undefined || (isolateDraft && draftBody?.parentNode === P.input)) setBlockHtml(P.input, inputMarkup);
       else P.input.innerHTML = inputMarkup;
       draftBody = isolateDraft && P.input.querySelector(".vs-draft-body");
       draftWidth = fcols; draftLines = lines.length;
       updateWorkingSpinner();
-      P.input.querySelectorAll('a[href$="#agy-countdown"], a[href$="#agy-cron"]').forEach(function (anchor) {
-        var label = document.createElement("span");
-        label.className = "agy-countdown"; label.title = V.scheduleInfo();
-        label.textContent = anchor.textContent;
-        if (anchor.hash === "#agy-countdown") label.style.color = "rgb(" + waitingColor().replace(/;/g, ",") + ")";
-        anchor.replaceWith(label);
-      });
-      P.input.querySelectorAll('a[href$="#agy-background"]').forEach(function (a) {
-        a.onclick = function (e) {
-          e.preventDefault(); e.stopPropagation(); P.focus();
-          window.STUDIO?.revealFamily(agentId, a.hash === "#agy-cron" ? "cron" : "bg", P);
-        };
-      });
-      P.input.querySelectorAll('a[href*="#cx-select-"], a[href$="#agent-quota"], a[href$="#agent-context"], a[href$="#agent-tasks"], a[href$="#agent-goal"]').forEach(function (a) {
-        var model = a.hash === "#cx-select-model", button = document.createElement("button");
+      P.input.querySelectorAll('a[href$="#agy-cron"], a[href$="#agy-countdown"], a[href*="#cx-select-"], a[href$="#agent-quota"], a[href$="#agent-context"], a[href$="#agent-tasks"], a[href$="#agent-goal"], a[href$="#agent-progress"], a[href$="#agent-bg-terminal"], a[href$="#agent-bg-agents"], a[href$="#agy-background"], a[href$="#agent-running-cmd"]').forEach(function (a) {
+        var model = a.hash === "#cx-select-model", combined = a.hash === "#cx-select-effort" && !!rt.prepareEffort, button = document.createElement("button");
         button.type = "button"; button.className = "cx-footer-choice"; button.textContent = a.textContent;
-        const details = a.hash === "#agent-tasks" || a.hash === "#agent-goal";
-        const footerColor = details ? ORANGE : P.DIM;
-        button.style.color = "rgb(" + footerColor.match(/38;2;(\d+;\d+;\d+)/)[1].replace(/;/g, ",") + ")";
+        if (a.hash === "#agent-tasks" && /steps?\s+done!$/i.test(a.textContent)) button.classList.add("is-done");
+        const runningCmd = a.hash === "#agent-running-cmd";
+        const bgSummary = a.hash === "#agy-background";
+        const bgDetails = a.hash === "#agent-bg-terminal" || a.hash === "#agent-bg-agents" || bgSummary;
+        const schedule = a.hash === "#agy-cron" || a.hash === "#agy-countdown";
+        const details = schedule || a.hash === "#agent-tasks" || a.hash === "#agent-goal" || a.hash === "#agent-progress" || bgDetails || runningCmd;
+        const footerColor = details && !bgSummary && !schedule ? ORANGE : P.DIM;
+        button.style.color = runningCmd ? "rgb(" + statusDim().match(/38;2;(\d+;\d+;\d+)/)[1].replace(/;/g, ",") + ")" : bgDetails || a.hash === "#agy-countdown" ? "rgb(" + waitingColor().replace(/;/g, ",") + ")" : "rgb(" + footerColor.match(/38;2;(\d+;\d+;\d+)/)[1].replace(/;/g, ",") + ")";
         var quota = a.hash === "#agent-quota";
         if (quota) button.dataset.quota = "";
         button.dataset.footerChoice = a.hash;
-        const choiceLabel = a.hash === "#agent-goal" ? (enLang() ? "View goal" : "查看目标") : a.hash === "#agent-tasks" ? "任务清单" : a.hash === "#agent-context" ? "上下文用量" : quota ? "查看额度" : model ? "切换模型" : "切换思考强度";
-        button.setAttribute("aria-label", button.textContent + " · " + choiceLabel);
-        if (!/^Win/.test(navigator.platform)) button.title = choiceLabel;
+        const choiceLabel = a.hash === "#agent-progress" ? (enLang() ? "View progress" : "查看进度") : combined ? (enLang() ? "Effort and service tier" : "思考强度和服务档位") : runningCmd ? (enLang() ? "Running command" : "正在运行的命令") : bgSummary ? (enLang() ? "Background processes" : "后台进程") : a.hash === "#agent-bg-terminal" ? (enLang() ? "Background terminal" : "后台终端") : a.hash === "#agent-bg-agents" ? (enLang() ? "Background agents" : "后台 Agent") : a.hash === "#agent-goal" ? (enLang() ? "View goal" : "查看目标") : a.hash === "#agent-tasks" ? "步骤" : a.hash === "#agent-context" ? "上下文用量" : quota ? "查看额度" : model ? "切换模型" : "切换思考强度";
+        button.setAttribute("aria-label", button.textContent + " · " + (schedule ? (enLang() ? "Scheduled tasks" : "查看定时任务") : choiceLabel));
+        button.footerSource = a;
+        button.footerLight = P.light;
         async function choose(e) {
           e.preventDefault(); e.stopPropagation();
           if (details) { showFooterDetails(button); return; }
           if (a.hash === "#agent-context") { TSU_CTX.open(rt, button, {tui:true}); return; }
+          if (combined) {
+            loadingChoice = null;
+            if (panel?.footerChoice) closePanel();
+            return showEffortTier(P, rt, button, e.type === "pointerdown");
+          }
           var kind = quota ? "quota" : model ? "model" : "effort";
           if (loadingChoice?.kind === kind || panel?.footerChoice === kind) {
             loadingChoice = null; closePanel(); return;
@@ -7908,7 +12398,7 @@
           if (quota) { loadingChoice = null; toggleAgentQuota(button); return; }
           var request = loadingChoice = {kind};
           if (agent.connector === "agy" && !rt.models().length) P.flash("正在获取 AGY 模型列表…", 1200);
-          try { if (rt.prepareChoices) await rt.prepareChoices(); }
+          try { await rt.prepareChoices?.(); }
           catch (err) { if (loadingChoice === request) { loadingChoice = null; P.flash(err.message, 4000); } return; }
           if (loadingChoice !== request) return;
           loadingChoice = null;
@@ -7923,7 +12413,8 @@
         a.replaceWith(button);
       });
       P.el.querySelector(".connector-footer-pop")?.refreshDetails?.();
-      if (rt.inputWait?.() && fsash) bindInputRequest(P.input);
+      if (fsash && rt.daemonDraining?.()) bindDaemonRestart(P.input);
+      else if (rt.inputWait?.() && fsash) bindInputRequest(P.input);
       if (dshPills) P.input.querySelectorAll("[data-dsh-stat]").forEach(function (button) {
         button.onclick = function (e) { e.stopPropagation(); rt.showStat(button, Number(button.dataset.dshStat)); };
       });
@@ -7943,8 +12434,21 @@
           }
         }
       }
-      var ne0 = P.input.querySelector(".vs-needs");
-      if (ne0) ne0.title = nd.map(function (x) { return x.name + (x.text ? "：" + x.text : ""); }).join("\n");
+      const waiting = action && P.input.querySelector("button.vs-needs");
+      if (waiting) {
+        const aid = nd[0].aid;
+        waiting.textContent = action.label;
+        waiting.title = nd.map(x => x.name + (x.text ? " · " + x.text : "")).join("\n");
+        waiting.setAttribute("aria-label", uiT("前往待处理会话") + " · " + nd[0].name);
+        // Like the model picker, act before a composer repaint replaces the target.
+        const go = e => {
+          e.preventDefault();
+          e.stopPropagation();
+          window.TSU_TERM.openWaiting(aid);
+        };
+        waiting.onpointerdown = e => { if (e.button === 0) go(e); };
+        waiting.onclick = e => { if (!e.detail) go(e); };
+      }
       if (rows.length !== lastFootRows) { lastFootRows = rows.length; P.fit(); P.stick(); }
       var under = v ? (ta.selectionEnd > ta.selectionStart ? "" : Array.from(v.slice(ta.selectionStart))[0]) : attach.length ? "" : Array.from(placeholder)[0];
       var fg = !v && placeholder ? (P.light ? "#828282" : "#787878") : bang && ta.selectionStart === 0 ? "#fd5db1" : null;
@@ -7960,7 +12464,7 @@
       panel.sel = (x0.options || []).length; panel.typing = true;
       return true;
     }
-    V.inputChanged = function (t) { if (t === "focus" || t === "blur") { P.focusCaret(); return; } if (t === "input" && panel?.kind !== "ask" && P.ta.value.length > 10000) truncLong(); if (t === "input" && P.ta.value) askStartTyping(); if (t === "input") { menuIdx = 0; histIdx = -1; if (panel?.kind !== "ask") saveComposer(); } if (!panel || t !== "select" || askTyping()) renderInput(t === "input" || t === "select"); }; // 在写回答（问答面板开着）时光标挪了也重画：画出来的光标跟着键盘走；写的回答不当草稿记
+    V.inputChanged = function (t) { if (P.ime && t === "input") { renderInput(true); return; } if (t === "focus" || t === "blur") { P.focusCaret(); return; } if (t === "input" && !P.ime) sanitizeTextareaLineBreaks(P.ta); if (t === "input" && panel?.kind !== "ask" && P.ta.value.length > 10000) truncLong(); if (t === "input" && P.ta.value) askStartTyping(); if (t === "input") { menuIdx = 0; histIdx = -1; if (panel?.kind !== "ask") saveComposer(); } if (!panel || t !== "select" || askTyping()) renderInput(t === "input" || t === "select"); }; // 在写回答（问答面板开着）时光标挪了也重画：画出来的光标跟着键盘走；写的回答不当草稿记
 
     // ======== 面板（同 Claude Code）：占输入栏的位置，顶上一条淡紫线；Esc 关掉 ========
     function openPanel(p) {
@@ -8303,7 +12807,10 @@
       }
       if (!rt.footerFields && agent.connector !== "agy") {
         var usage = [];
-        if (agent.connector !== "pi" && footerEnabled("quota")) usage.push("5h: " + pcs(L && L.five), "7d: " + pcs(L && L.week));
+        if (agent.connector !== "pi" && footerEnabled("quota")) {
+          var qText = "5h: " + pcs(L && L.five) + " | 7d: " + pcs(L && L.week);
+          usage.push(L && (L.five != null || L.week != null) && rt.quotaBuckets ? link(location.origin + location.pathname + "#agent-quota", qText) : qText);
+        }
         if (footerEnabled("context")) usage.push("Ctx: " + (c && c.window ? Math.round(c.pct) + "%" : "n/a"));
         if (usage.length) out.push(indent + "  " + D + usage.join(" | ") + RESET);
       }
@@ -8750,9 +13257,28 @@
     function askDone(a) { return a.pick.length > 0 || !!a.text; }
     function askRows(fcols, indent) {
       var q = panel.q, qs = q.questions, D = P.DIM, map = panel.map, rows = [];
-      var tabs = qs.map(function (x, i) { var on = i === panel.qi && !panel.review; return (on ? LAV + BOLD : D) + (askDone(panel.ans[i]) ? "☒ " : "☐ ") + clip(String(x.header || "Q" + (i + 1)), 16) + RESET; });
+      var tabs = [], askTabs = [], col = W(indent);
+      askTabs.push([col, col + 2, "prev"]);
+      col += 2;
+      qs.forEach(function (x, i) {
+        if (i) col += 2;
+        var on = i === panel.qi && !panel.review;
+        var plain = (askDone(panel.ans[i]) ? "☒ " : "☐ ") + clip(String(x.header || "Q" + (i + 1)), 16);
+        var w = W(plain);
+        askTabs.push([col, col + w, i]);
+        col += w;
+        tabs.push((on ? LAV + BOLD : D) + plain + RESET);
+      });
       var one = qs.length === 1 && !qs[0].multiSelect; // 只有一问、单选：没有「Submit」那一格，选了就交（同 Claude Code 的 hideSubmitTab）
-      if (!one) tabs.push((panel.review ? LAV + BOLD : D) + "✔ Submit" + RESET);
+      if (!one) {
+        if (qs.length) col += 2;
+        var sPlain = "✔ Submit", sw = W(sPlain);
+        askTabs.push([col, col + sw, "submit"]);
+        col += sw;
+        tabs.push((panel.review ? LAV + BOLD : D) + sPlain + RESET);
+      }
+      askTabs.push([col, col + 2, "next"]);
+      map[rows.length] = { askTabs: askTabs };
       rows.push(indent + D + "← " + RESET + tabs.join("  ") + D + " →" + RESET, "");
       if (panel.review) {
         rows.push(indent + BOLD + "Review your answers" + RESET, "");
@@ -8851,25 +13377,102 @@
       if (panel || q.id === askSeen || q.id === askHidden) return;
       openAsk(q);
     }
-    V.openAsk = function () { var q = rt.question && rt.question(); if (q) { askHidden = null; openAsk(q); } };
+    V.openAsk = function () {
+      const q = rt.question?.();
+      if (!q || (panel?.kind === "ask" && panel.q.id === q.id)) return;
+      askHidden = null;
+      openAsk(q);
+    };
     function showFooterDetails(button) {
-      const key = button.dataset.footerChoice, isGoal = key === "#agent-goal";
-      const popup = footerPopover(P, button, isGoal ? "agent-footer-goal" : "agent-footer-tasks");
+      const key = button.dataset.footerChoice, isProgress = key === "#agent-progress", isGoal = key === "#agent-goal", isBgTerminal = key === "#agent-bg-terminal", isBgAgents = key === "#agent-bg-agents", isBgAll = key === "#agy-background", isBg = isBgTerminal || isBgAgents || isBgAll, isRunningCmd = key === "#agent-running-cmd";
+      const popup = footerPopover(P, button, isProgress ? "agent-footer-progress" : isGoal ? "agent-footer-goal" : isRunningCmd ? "agent-footer-cmd" : isBg ? "agent-footer-bg" : "agent-footer-tasks");
       if (!popup) return;
       const {box} = popup;
-      box.style.maxWidth = "min(40em, calc(100vw - 8px))";
+      box.style.maxWidth = isRunningCmd || isBg ? "min(44em, calc(100vw - 8px))" : "min(40em, calc(100vw - 8px))";
       box.style.overflow = "auto";
       const goalText = document.createElement("div"), goalStatus = document.createElement("div");
-      if (isGoal) {
+      let showOriginal = false, canToggleTranslation = false;
+      function runningCmdItems() {
+        let items = (rt.activeCommands?.() || rt.runningCommands || []).filter(c => c && (c.cmd || c.summary)).map(c => ({
+          id: c.id,
+          summary: String(c.summary || "").trim(),
+          cmd: String(c.cmd || "").trim(),
+          t0: Number(c.t0) || rt.activitySince || 0,
+        }));
+        if (!items.length) {
+          const allTurns = rt.session?.().turns || [];
+          const candTurn = rt.stream?.turn || allTurns.findLast(t => !t.pendingDelivery && (t.parts || []).some(p => p.kind === "tool" && (p.name === "Bash" || p.agyAction === "run_command") && p.status === "running")) || allTurns.findLast(t => !t.pendingDelivery && t.parts?.length);
+          const parts = candTurn?.parts || [];
+          items = parts.filter(p => p.kind === "tool" && (p.name === "Bash" || p.agyAction === "run_command") && p.status === "running").map(p => ({
+            id: p.id,
+            summary: String(p.commandSummary || "").trim(),
+            cmd: String(p.input?.command || p.input?.description || "").trim(),
+            t0: p.t0 || rt.activitySince || 0,
+          }));
+        }
+        if (!items.length) {
+          items = (rt.tasks || []).filter(t => t.kind === "shell" && t.status === "running").map(t => ({
+            id: t.id,
+            summary: t.desc && t.desc !== t.cmd ? String(t.desc).trim() : "",
+            cmd: String(t.cmd || t.desc || "").trim(),
+            t0: Number(t.t0) || (t.createdAt ? Date.parse(t.createdAt) : 0) || rt.activitySince || 0,
+          }));
+        }
+        return items;
+      }
+      function bgFooterItems() {
+        let items = isBgAll
+          ? (rt.tasks || []).filter(t => t.status === "running" && (t.kind !== "agent" || t.background))
+          : (rt.tasks || []).filter(t => (isBgTerminal ? t.kind === "shell" : t.kind !== "shell") && t.status === "running");
+        if (isBgTerminal && !items.length) {
+          const parts = rt.stream?.turn?.parts || rt.session?.().turns?.at(-1)?.parts || [];
+          items = parts.filter(p => p.kind === "tool" && (p.name === "Bash" || p.agyAction === "run_command") && p.status === "running").map(p => ({
+            kind: "shell", id: p.id, status: "running",
+            desc: String(p.input?.description || p.input?.command || "Bash").replace(/\s+/g, " ").trim(),
+            cmd: String(p.input?.command || "").replace(/\s+/g, " ").trim(),
+            t0: p.t0 || 0,
+          }));
+        }
+        if (!items.length) items = isBgAll ? (rt.tasks || []) : (rt.tasks || []).filter(t => isBgTerminal ? t.kind === "shell" : t.kind !== "shell");
+        return items;
+      }
+      if (isGoal || isProgress) {
         box.style.whiteSpace = "pre-wrap";
         box.style.overflowWrap = "anywhere";
         goalStatus.className = "st-dim";
         box.append(goalText, goalStatus);
       }
+      if (!isGoal) {
+        box.addEventListener("click", e => {
+          if (!canToggleTranslation || String(window.getSelection() || "").trim()) return;
+          e.preventDefault();
+          e.stopPropagation();
+          showOriginal = !showOriginal;
+          refresh();
+        });
+      }
       function refresh() {
         const anchor = P.input.querySelector('[data-footer-choice="' + key + '"]');
         if (!anchor || !anchor.getClientRects().length) { popup.close(); return; }
-        if (isGoal) {
+        if (key === "#agy-cron" || key === "#agy-countdown") {
+          const info = V.scheduleInfo();
+          if (!info) { popup.close(); return; }
+          box.style.whiteSpace = "pre-wrap";
+          box.style.overflowWrap = "anywhere";
+          if (box.textContent !== info) box.textContent = info;
+        } else if (isProgress) {
+          const title = rt.progressTitle?.();
+          if (!title) { popup.close(); return; }
+          const translated = window.TSU_TRANSLATE?.text(title, V.agentId) || title;
+          canToggleTranslation = translated !== title;
+          box.classList.toggle("can-toggle-tr", canToggleTranslation);
+          const shown = showOriginal ? title : translated;
+          if (goalText.textContent !== shown) goalText.textContent = shown;
+          const since = rt.progressSince();
+          const elapsed = since ? F.dur(Math.max(0, Date.now() - since)) : "";
+          if (goalStatus.textContent !== elapsed) goalStatus.textContent = elapsed;
+          box.title = canToggleTranslation ? (showOriginal ? translated : title) : "";
+        } else if (isGoal) {
           const goal = agent.goal;
           if (!goal?.text) { popup.close(); return; }
           if (goalText.textContent !== goal.text) goalText.textContent = goal.text;
@@ -8884,16 +13487,116 @@
             goalStatus.innerHTML = html;
             box._content = html;
           }
-        } else {
-          const tasks = STUDIO.tasksOf(P).filter(task => task.status !== "completed");
-          const html = STUDIO.todoRowsHtml(tasks, V.agentId);
+        } else if (isRunningCmd) {
+          const items = runningCmdItems();
+          canToggleTranslation = !!(window.TSU_TRANSLATE?.target() && items.some(item =>
+            item.summary && TSU_TRANSLATE.text(item.summary, V.agentId) !== item.summary));
+          if (!canToggleTranslation) showOriginal = false;
+          box.classList.toggle("can-toggle-tr", canToggleTranslation);
+          const fallbackElapsed = rt.activitySince ? F.dur(Math.max(0, Date.now() - rt.activitySince)) : "";
+          const fallbackTime = fallbackElapsed && fallbackElapsed !== "0s" ? fallbackElapsed : "";
+          const html = '<div class="st-todo">' + (items.length ? items.map(item => {
+            const elapsed = item.t0 ? F.dur(Math.max(0, Date.now() - item.t0)) : "";
+            const time = elapsed && elapsed !== "0s" ? elapsed : "";
+            if (item.summary && item.summary !== item.cmd) {
+              const shown = !showOriginal && window.TSU_TRANSLATE ? TSU_TRANSLATE.text(item.summary, V.agentId) : item.summary;
+              const title = !showOriginal && shown !== item.summary ? ' title="' + escHtml(item.summary) + '"' : "";
+              return '<div class="st-todoi open"><span class="st-cut"' + title + ">" + escHtml(shown) + "</span>" +
+                (time ? '<span class="st-dim st-bg-time">' + escHtml(time) + "</span>" : "") + "</div>" +
+                (item.cmd ? '<div class="st-bg-cmd">$ ' + escHtml(item.cmd) + "</div>" : "");
+            }
+            return '<div class="st-todoi open st-cmd-row"><span class="st-cmd-text">' + escHtml(item.cmd ? "$ " + item.cmd : "Running command…") + "</span>" +
+              (time ? '<span class="st-dim st-bg-time">' + escHtml(time) + "</span>" : "") + "</div>";
+          }).join("") : '<div class="st-todoi open"><span class="st-cut st-dim">Running command…</span>' +
+            (fallbackTime ? '<span class="st-dim st-bg-time">' + escHtml(fallbackTime) + "</span>" : "") + "</div>") + "</div>";
           if (box._content !== html) {
             box.innerHTML = html;
-            box.querySelectorAll("[data-st]").forEach(row => row.removeAttribute("data-st"));
+            box._content = html;
+          }
+        } else if (isBg) {
+          const items = bgFooterItems();
+          canToggleTranslation = !!(window.TSU_TRANSLATE?.target() && items.some(item => {
+            const src = bgTrSrc(item);
+            return src && TSU_TRANSLATE.text(src, V.agentId) !== src;
+          }));
+          if (!canToggleTranslation) showOriginal = false;
+          box.classList.toggle("can-toggle-tr", canToggleTranslation);
+          const html = '<div class="st-todo">' + (items.length ? items.map(item => {
+            const isShell = item.kind === "shell";
+            const run = item.status === "running", err = /fail|error/.test(item.status || ""), stop = /stop|kill|cancel/.test(item.status || "");
+            const ico = run ? (isShell ? "" : '<i class="st-tg st-sadot">○</i>') : err ? '<i class="st-tg st-red">✗</i>' : stop ? '<i class="st-tg st-tgstop"></i>' : '<i class="st-tg st-tgok">✔</i>';
+            const cmd = String(item.cmd || "").trim();
+            const raw = String(item.desc || cmd || item.type || item.id || "");
+            const src = bgTrSrc(item);
+            const hasDetails = isShell && src && cmd && !bgSummaryIsCmd(src, cmd);
+            const clock = String(item.clock || "").trim();
+            let since = Number(item.t0) || (item.createdAt ? Date.parse(item.createdAt) : 0);
+            if (run && !since && /^\d{2}:\d{2}:\d{2}$/.test(clock)) {
+              const now = Date.now(), clockDate = new Date(now);
+              clockDate.setHours(...clock.split(":").map(Number), 0);
+              if (clockDate.getTime() > now) clockDate.setDate(clockDate.getDate() - 1);
+              since = clockDate.getTime();
+            }
+            const elapsed = run && since ? F.dur(Math.max(0, Date.now() - since)) : "";
+            const doneMs = !run ? (item.ms || (item.t1 && item.t0 ? item.t1 - item.t0 : 0)) : 0;
+            const durText = run ? (elapsed && elapsed !== "0s" ? elapsed : "") : (doneMs ? F.dur(doneMs) : "");
+            const metaHtml = clock && durText
+              ? '<span class="st-bg-meta"><span class="st-dim st-bg-time">' + escHtml(clock) + '</span><span class="st-dim st-bg-time">' + escHtml(durText) + "</span></span>"
+              : (clock || durText ? '<span class="st-dim st-bg-time">' + escHtml(clock || durText) + "</span>" : "");
+            if (hasDetails) {
+              const shownSummary = !showOriginal && window.TSU_TRANSLATE ? TSU_TRANSLATE.text(src, V.agentId) : src;
+              const cleanSummary = bgStripClock(shownSummary, clock).replace(/^\[\d{2}:\d{2}:\d{2}\]\s+/, "").trim() || shownSummary;
+              const title = !showOriginal && shownSummary !== src ? ' title="' + escHtml(src) + '"' : "";
+              const row1Time = clock || durText;
+              const row2Time = clock ? durText : "";
+              return '<div class="st-bg-item"><div class="st-todoi ' + (run ? "open" : "done") + ' st-bg-row">' + ico +
+                (run ? '<span class="st-bg-text"' + title + ">" + escHtml(cleanSummary) + "</span>" : '<s class="st-bg-text"' + title + ">" + escHtml(cleanSummary) + "</s>") +
+                (row1Time ? '<span class="st-dim st-bg-time">' + escHtml(row1Time) + "</span>" : "") + "</div>" +
+                '<div class="st-bg-cmd-row' + (ico ? " has-ico" : "") + '"><div class="st-bg-cmd">$ ' + escHtml(cmd) + "</div>" +
+                (row2Time ? '<span class="st-dim st-bg-time">' + escHtml(row2Time) + "</span>" : "") + "</div></div>";
+            }
+            if (isShell && cmd) {
+              const cmdBody = '<span class="st-dim">$ </span>' + escHtml(cmd);
+              return '<div class="st-bg-item"><div class="st-todoi ' + (run ? "open" : "done") + ' st-bg-row">' + ico +
+                (run ? '<span class="st-bg-text st-bg-raw">' + cmdBody + "</span>" : '<s class="st-bg-text st-bg-raw">' + cmdBody + "</s>") +
+                metaHtml + "</div></div>";
+            }
+            const shownRaw = !showOriginal && src && window.TSU_TRANSLATE ? TSU_TRANSLATE.text(src, V.agentId) : raw;
+            const shown = bgStripClock(shownRaw, clock).trim() || shownRaw;
+            const title = !showOriginal && shownRaw !== raw ? ' title="' + escHtml(raw) + '"' : "";
+            return '<div class="st-bg-item"><div class="st-todoi ' + (run ? "open" : "done") + ' st-bg-row">' + ico +
+              (run ? '<span class="st-bg-text st-bg-raw"' + title + ">" + escHtml(shown) + "</span>" : '<s class="st-bg-text st-bg-raw"' + title + ">" + escHtml(shown) + "</s>") +
+              metaHtml + "</div></div>";
+          }).join("") : '<div class="st-todoi open">' + (isBgTerminal ? "" : '<i class="st-tg st-sadot">○</i>') + '<span class="st-cut st-dim">' + escHtml(isBgTerminal ? terminalWaitLabel : "Waiting for background agents") + "</span></div>") + "</div>";
+          if (box._content !== html) {
+            box.innerHTML = html;
+            box._content = html;
+          }
+        } else {
+          const liveTasks = STUDIO.tasksOf(P);
+          const tasks = liveTasks.length ? liveTasks : (stepsDoneUntil && stepsDoneTasks?.length ? stepsDoneTasks : []);
+          if (!tasks.length) { popup.close(); return; }
+          canToggleTranslation = !!(window.TSU_TRANSLATE?.target() && tasks.some(task => {
+            const raw = task.subject || task.activeForm || "";
+            return raw && TSU_TRANSLATE.text(raw, V.agentId) !== raw;
+          }));
+          if (!canToggleTranslation) showOriginal = false;
+          box.classList.toggle("can-toggle-tr", canToggleTranslation);
+          const html = STUDIO.todoRowsHtml(tasks, V.agentId, { flat: true, raw: showOriginal });
+          if (box._content !== html) {
+            box.innerHTML = html;
             box._content = html;
           }
         }
-        popup.place(anchor, null, true);
+        popup.place(anchor, null, !isBg && !isRunningCmd);
+      }
+      if (key === "#agent-tasks") {
+        box.addEventListener("toggle", e => {
+          if (e.newState === "closed" && stepsDoneUntil && stepsDoneUntil <= Date.now() && !P.closed && P.program === V) {
+            clearStepsDone();
+            setTimeout(() => { if (!P.closed && P.program === V) renderInput(); }, 0);
+          }
+        });
       }
       popup.show();
       box.refreshDetails = refresh;
@@ -8988,6 +13691,16 @@
       else if (m.search) panel.focus = "search";
       else if (m.item !== undefined) { var items = filtered(); if (panel.focus === "list" && panel.sel === m.item && items[m.item]) items[m.item].next(); panel.focus = "list"; panel.sel = m.item; }
       else if (m.opt !== undefined) { panel.sel = m.opt; pickKey({key: panel.multi ? " " : "Enter"}); P.focus(); return; }
+      else if (m.askTabs) {
+        var hitAsk = m.askTabs.find(function (t) { return col >= t[0] - 1 && col <= t[1] + 1; });
+        if (hitAsk) {
+          var target = hitAsk[2];
+          if (target === "prev") return askKey({ key: "ArrowLeft" });
+          if (target === "next") return askKey({ key: "ArrowRight" });
+          if (target === "submit") { panel.review = true; panel.sel = 0; P.focus(); return renderInput(); }
+          panel.review = false; panel.qi = target; panel.sel = 0; P.focus(); return renderInput();
+        }
+      }
       else if (m.askOpt !== undefined) { panel.sel = m.askOpt; return askKey({ key: "Enter" }); }
       else if (m.askNext) { panel.sel = ((panel.q.questions[panel.qi].options || []).length) + 1; return askKey({ key: "Enter" }); }
       else if (m.askSubmit) { panel.sel = 0; return askKey({ key: "Enter" }); }
@@ -9132,7 +13845,7 @@
     function truncLong() {
       var ta = P.ta, v = ta.value;
       if (v.length <= 10000) return;
-      var adj = function (pos, toStart) { var m, re = /\[(?:Image #\d+|Pasted text #\d+(?: \+\d+ lines?)?|\.\.\.Truncated text #\d+(?: \+\d+ lines?)?(?:\.\.\.)?)\]/g; while ((m = re.exec(v))) { var a = m.index, b = a + m[0].length; if (pos > a && pos < b) return toStart ? a : b; } return pos; };
+      var adj = function (pos, toStart) { var m, re = /\[(?:Image #\d+|Citing #\d+|Pasted text #\d+(?: \+\d+ lines?)?|\.\.\.Truncated text #\d+(?: \+\d+ lines?)?(?:\.\.\.)?)\]/g; while ((m = re.exec(v))) { var a = m.index, b = a + m[0].length; if (pos > a && pos < b) return toStart ? a : b; } return pos; };
       var head = adj(500, true), tail = adj(v.length - 500, false), mid = v.slice(head, tail);
       pastes = pastes.filter(function (p) { if (mid.indexOf(p.tag) < 0) return true; mid = mid.split(p.tag).join(p.text); return false; });
       var nl = (mid.match(/\n/g) || []).length, pn = takeNo(), tag = "[...Truncated text #" + pn + " +" + nl + " lines...]";
@@ -9146,9 +13859,9 @@
       var ta = P.ta;
       if (panel && panel.kind === "cc" && ccT) { if (text) ccT.tui.send(ccT.paste ? "\x1b[200~" + text + "\x1b[201~" : text); return true; }
       // 同 Claude Code 2.1.281：粘贴的超过 800 个字、或者超过 2 行（窗口很矮时更少）就收成「[Pasted text #N +M lines]」，原文另存；短的照原样放进去
-      var nlP = text ? (text.match(/\r\n|\r|\n/g) || []).length : 0;
+      var nlP = text ? (text.match(/\r\n|\r|\n|\u2028|\u2029/g) || []).length : 0;
       if (text && (text.length > 800 || nlP > Math.max(0, Math.min((P.rows || 40) - 10, 2)))) {
-        text = text.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "").replace(/\r\n|\r/g, "\n").replace(/\t/g, "    ");
+        text = text.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "").replace(/\r\n|\r|\u2028|\u2029/g, "\n").replace(/\t/g, "    ");
         var nl = (text.match(/\r\n|\r|\n/g) || []).length, pn = takeNo(), tag = "[Pasted text #" + pn + (nl ? " +" + nl + " lines]" : "]"); // 同 Claude Code：和图共用一个号
         pastes.push({ tag: tag, text: text, no: pn });
         ta.setRangeText(tag, ta.selectionStart, ta.selectionEnd, "end");
@@ -9157,6 +13870,24 @@
         return true;
       }
       return false;
+    };
+    V.addCite = function (rawText) {
+      var body = String(rawText || "").replace(/\r\n?/g, "\n").trimEnd();
+      if (!body) return false;
+      var ta = P.ta, mx = 0;
+      pastes.forEach(function (p) { if (p && p.cite && p.no > mx) mx = p.no; });
+      String(ta.value || "").replace(/\[Citing #(\d+)\]/g, function (_, n) { if (+n > mx) mx = +n; });
+      var no = mx + 1, tag = "[Citing #" + no + "]", key = TSU_CITE.register(body, no);
+      pastes.push({ tag: tag, text: TSU_CITE.formatWire(no, body), raw: body, no: no, cite: true, citeKey: key });
+      ta.focus();
+      var start = ta.selectionStart, end = ta.selectionEnd;
+      var before = ta.value.slice(0, start), after = ta.value.slice(end);
+      var lead = before && !/[\s\n]$/.test(before) ? " " : "";
+      var trail = after && /^[\s\n]/.test(after) ? "" : " ";
+      ta.setRangeText(lead + tag + trail, start, end, "end");
+      draftSet(agentId, ta.value, pastes);
+      renderInput();
+      return true;
     };
     V.copyDraft = function (event) {
       const ta = P.ta, start = ta.selectionStart, end = ta.selectionEnd;
@@ -9274,6 +14005,8 @@
       const sparse = sparseKinds(P);
       list.forEach(function (q) {
         if (!allowsMessage(P, pendingKind(q,agentId))) return;
+        // An undelivered report belongs to the live queue, even across compaction.
+        if (q.delivery && !q.err && TSU_CLIPS.peerMessage(q.text)) { rest.push(q); return; }
         var before = (q.local && q.err || agent.connector === "codex") && q.first ? ts.find(t => t.at > q.first && (!sparse || blocks.has(t))) : null;
         // When the first known turn is already newer, the preceding page owns this
         // entry until we can determine its original neighbours.
@@ -9288,7 +14021,7 @@
     function placeUnsent(here, D) {
       unsentAnchors = new Set(here.map(h => h.before));
       here = here.filter(h => blocks.has(h.before));
-      var sig = here.map(function (h) { var q = h.q; return [q.key, q.delivery, q.li, q.at, q.err, q.fails, q.manual, q.last, String(q.text).length, h.before.at || 0, ignoredErrors(agentId).size].join(","); }).join("|") + "|" + P.cols + "|" + enLang();
+      var sig = here.map(function (h) { var q = h.q; var sec = q.delivery && !q.err && (q.at || q.first) ? Math.floor((Date.now() - (q.at || q.first)) / 1000) : ""; return [q.key, q.delivery, q.li, q.at, sec, q.err, q.fails, q.manual, q.last, String(q.text).length, h.before.at || 0, ignoredErrors(agentId).size].join(","); }).join("|") + "|" + P.cols + "|" + enLang();
       if (sig === unsentSig && unsentEls.every(function (e) { return e.isConnected; })) return;
       unsentSig = sig;
       // 插在看着的地方上面：滚动位置跟着挪（看着的内容不跳）；贴着底的照旧贴着底
@@ -9302,6 +14035,8 @@
         pendRows(rr, [h.q], D, true);
         var el = document.createElement("div");
         el.className = "vs-unsent-here";
+        if (h.q.li != null) el.dataset.li = String(h.q.li);
+        if (h.q.at != null) el.dataset.at = String(h.q.at);
         el.innerHTML = P.join(rr.flush().rows);
         P.out.insertBefore(el, b);
         unsentEls.push(el);
@@ -9309,13 +14044,17 @@
       });
       if (fol) P.stick(); else if (dh) { P.positionTranscript(sc,"anchor",top0 + dh); if (P.onScroll) P.onScroll(); }
     }
+    var lastNotifFailSig = null;
+    function unsentFailSig(failures) {
+      return failures.map(function (h) { return (h.q.first || h.q.at || 0) + ":" + String(h.q.text || "").slice(0, 32); }).join("|");
+    }
     function unsentRows(r, here, D) {
       var en = enLang();
       var failures = here.filter(h => h.q.err);
-      if (failures.length && agent.connector !== "codex") {
-        r.text([""]);
-        r.block('<span class="blk vs-unsent-ind">' + P.toHtml(["  " + RED + (en ? failures.length + (failures.length === 1 ? " message" : " messages") + " not sent" : failures.length + " 条消息未送达") + RESET + D + " · " + RESET]).replace(/\n?$/, "") +
-          '<span class="vs-unsent-jump">' + (en ? "show" : "查看") + "</span></span>");
+      var fSig = failures.length ? unsentFailSig(failures) : "";
+      if (fSig !== lastNotifFailSig) {
+        lastNotifFailSig = fSig;
+        syncNotifButtons(agentId);
       }
       // 刚取消的那一句：「已取消「…」 · 撤销」留 10 秒（点了原样放回去）
       var cx = rt.cancelled ? rt.cancelled() : null;
@@ -9330,7 +14069,8 @@
     // 发出去、它还没读到的那几句（rt.pending）：「❯ 原话」——排在它队里的灰底淡字（同 Claude Code），在发的同平常的一问；
     //   附的图同已经发出去的：一张一行「⎿  [Image #N]」（悬停看、点开）；没送成的下面一行红的「未发送：原因 · 重试」（不再像是排进去了）；
     //   最后一行看 send now 的状态：能点（ctrl+x ctrl+s to send now）/ 点了在发（sending…，不能再点）/ 在压缩（压完自动发，不用点）
-    function pendRows(r, list, D, inPlace) { // inPlace：画在对话中间的那几句没送到的（placeUnsent）——不画最后那行 send now
+    function pendRows(r, list, D, inPlace) {
+      let showLimitHint = agent.connector === "codex"; // inPlace：画在对话中间的那几句没送到的（placeUnsent）——不画最后那行 send now
       list.forEach(function (q, index) {
         if (!allowsMessage(P, pendingKind(q,agentId))) return;
         const attrs = TSU_CLIPS.pendingAttrs(q, list, agentId);
@@ -9338,15 +14078,34 @@
         if (q.delivery && !q.err) {
           if (index === 0) r.text([""]);
           var numbers = (q.images || []).map((im, i) => im.no || i + 1);
-          askBlock(r, q.text, "❯ ", numbers.length ? q.images : null, numbers, q.delivery, q.at, null, attrs);
+          let text = q.text;
+          if (agent.connector === "agy" && numbers.length) {
+            q.images.forEach((image, i) => { text = text.replace(image.tag || "[Image #" + numbers[i] + "]", ""); });
+            text = text.trim();
+          }
+          askBlock(r, text, "❯ ", numbers.length ? q.images : null, numbers, q.delivery === "received" ? false : q.delivery, q.at, null, attrs);
+          if (q.delivery === "accepted") {
+            r.text(["  " + D + "⎿  " + acceptedSteerLabel(q) + RESET]);
+          }
+          if (agent.connector === "agy") {
+            var sentAt = q.at || q.first || 0;
+            var sentSec = sentAt > 0 ? Math.max(0, Math.floor((Date.now() - sentAt) / 1000)) : -1;
+            var sentDur = sentSec >= 0 ? " " + (sentSec < 60 ? sentSec + "s" : F.dur(sentSec * 1000)) : "";
+            var isQueued = !!(q.seenInTerminal || q.fromScreen);
+            var qLabel = isQueued ? (enLang() ? "Queued for agent…" : "已排队，等待 Agent…") :
+              q.delivery === "recovering" ? (enLang() ? "Checking session history…" : "正在核对会话记录…") :
+              (enLang() ? "Sending to agent…" : "正在发送给 Agent…");
+            r.text(["  " + D + "⎿  " + qLabel + sentDur + RESET]);
+          }
           return;
         }
         if (q.from) {
           const lines = String(q.text || "").split("\n").flatMap(line => wrap(line, P.cols - 4));
-          const preview = [D + "› Message from @" + q.from + RESET, ...lines.slice(0,6).map(line => "  " + D + line + RESET)];
+          const source = wrapPromptMark(P.toHtml(["› Message from @" + q.from]));
+          const preview = lines.slice(0,6).map(line => "  " + D + line + RESET);
           if (lines.length > 6) preview.push("  " + D + "… +" + (lines.length - 6) + " lines" + RESET);
           r.text([""]);
-          r.block('<span class="blk"' + attrs + '>' + P.toHtml(preview) + '</span>');
+          r.block('<span class="blk"' + attrs + '><span class="vs-peer-source">' + source + "</span>\n" + P.toHtml(preview) + '</span>');
           return;
         }
         if (q.sys) { // 它自己排的（/goal 的「Goal set: …」）：上面一行是你打的那条命令（排着的样子），下面「⎿ Goal set: …」——不再只有孤零零的一行挂在正在跑的工具下面；淡的、不能改、不出 send now
@@ -9367,7 +14126,10 @@
         if (promptImages) {
           var numbers = q.images.map((im,i) => im.no || i+1);
           askBlock(r, pl.slice(0,12).join("\n").replace(/\[Image #\d+\]/g,"").trim(), "❯ ", q.images, numbers, !q.err, null, null, attrs);
-        } else r.block('<span' + attrs + ' class="ask' + (q.sending ? "" : " q") + '">' + (q.err ? "" : queueIcon()) + P.toHtml(pl.slice(0, 12).map(function (l, i) { return pad((i ? "  " : "❯ ") + l, P.cols); })) + "</span>");
+        } else {
+          const pendingHtml = promptHtml(pl.slice(0, 12).map(function (l, i) { return pad((i ? "  " : "❯ ") + l, P.cols); }), q.text);
+          r.block('<span' + attrs + ' class="ask' + (q.sending ? "" : " q") + '">' + (q.err ? "" : queueIcon()) + wrapPromptMark(pendingHtml) + "</span>");
+        }
         if (pl.length > 12 || more > 0) r.text(["  " + D + "… +" + (Math.max(0, pl.length - 12) + Math.max(0, more)) + " lines" + RESET]);
         if (!promptImages && q.images && q.images.length && vmode("prompts")) r.block(cfg.imageShow === "inline" ? thumbs(q.images) : imageRefs(q.images, 2, q.images.map(function (im, i) { return im.no || i + 1; })));
         if (q.err) {
@@ -9401,7 +14163,7 @@
             (ft && oneLine ? "" : P.toHtml(["     "]).replace(/\n?$/, "")) + acts.join(sep) + "</span>");
         }
       });
-      if (inPlace || agent.connector === "codex") return;
+      if (inPlace || agent.connector === "codex" || agent.connector === "agy") return;
       var st = rt.sendNowState ? rt.sendNowState() : list.some(function (q) { return !q.err && !q.sending && !q.from && !q.sys; }) ? "ready" : null;
       var canEd = !!rt.editQueued && list.some(function (q) { return !q.from && !q.err && !q.sys; });
       if (rt.editingQueued && rt.editingQueued()) r.text(["  " + D + "editing…" + RESET]);
@@ -9438,7 +14200,7 @@
     // 没送成的那一句（「未发送 · 重试 · 编辑」）：从排着的里拿掉，放回输入框改
     function editUnsentNow(li, at) {
       var r = rt.editUnsent ? rt.editUnsent(li, at) : null;
-      if (r && agent.connector === "codex") {
+      if (r && (agent.connector === "codex" || agent.connector === "agy")) {
         prependDraft(agentId, r.text, r.images);
         V.syncDraft(); P.ta.focus();
       } else if (r) putBack(r);
@@ -9446,9 +14208,15 @@
       return !!r;
     }
     // Claude Code 的会话：rt.sendQueuedNow（claude.js）——同它的 chat:sendNow；点了马上画成在发（不能再点），压缩中说一句压完自动发
+    if (agent.connector === "codex") V.submitCodex = function (text, images, options, follow = P.atTranscriptBottom()) {
+      const sent = rt.send(text, images, options);
+      if (sent) P.readPinnedReply();
+      if (sent && follow) P.toBottom();
+      return sent;
+    };
     function sendQueuedNow() {
       var me = A.me();
-      if (rt.queued && me && me.allowed) { rt.sendNow("", []); P.toBottom(); return; }
+      if (rt.queued && me && me.allowed) { const follow = agent.connector !== "codex" || P.atTranscriptBottom(); rt.sendNow("", []); if (follow) P.toBottom(); return; }
       if (agent.claude && rt.sendQueuedNow) {
         var r0 = rt.sendQueuedNow();
         if (r0 === "compacting") P.flash("Compacting · queued messages are sent automatically when it finishes", 2600);
@@ -9456,20 +14224,18 @@
         else if (r0 === "nothing") P.flash("Nothing queued to send now", 1600);
         renderStatus();
       } else if (agent.claude && rt.pending && rt.pending().length && rt.interrupt && rt.interrupt() !== false) P.flash("Sending queued messages now", 1600);
-      P.toBottom();
+      if (agent.connector !== "codex") P.toBottom();
     }
     function onPaneAction(e) {
       if (P.program !== V || !e.target.closest) return;
       var bgb = e.target.closest(".vs-bgnow");
       if (bgb) { e.preventDefault(); e.stopPropagation(); if (rt.toBackground) rt.toBackground(); if (rt.stream) drawTurn(rt.stream.turn); return; }
-      var nb = e.target.closest(".vs-needs");
-      if (nb && window.TSU_TERM && TSU_TERM.agent && (nb.dataset.aid || needsAid)) { e.preventDefault(); e.stopPropagation(); TSU_TERM.agent(nb.dataset.aid || needsAid); return; }
       var b = e.target.closest(".vs-sendnow"), rb = e.target.closest(".vs-retry"), qe = e.target.closest(".vs-qedit"), ue = e.target.closest(".vs-unsent-edit"), uc = e.target.closest(".vs-unsent-cancel");
       if (ue) { e.preventDefault(); e.stopPropagation(); editUnsentNow(+ue.dataset.li, +ue.dataset.at); return; }
       if (uc) { e.preventDefault(); e.stopPropagation(); if (rt.cancelUnsent) rt.cancelUnsent(+uc.dataset.li, +uc.dataset.at); renderStatus(); setTimeout(renderStatus, 10100); return; } // 取消：只这一句不发了（「撤销」留 10 秒）
       var uj = e.target.closest(".vs-unsent-jump"), uu = e.target.closest(".vs-unsent-undo");
-      if (uj) { e.preventDefault(); e.stopPropagation(); var u0 = P.out.querySelector(".vs-unsent-here"); if (u0) { u0.scrollIntoView({ block: "center" }); u0.classList.remove("vs-flash"); void u0.offsetWidth; u0.classList.add("vs-flash"); } return; } // 跳到上面那条没送到的
-      if (uu) { e.preventDefault(); e.stopPropagation(); if (rt.undoCancel) rt.undoCancel(); renderStatus(); return; }
+      if (uj) { e.preventDefault(); e.stopPropagation(); jumpUnsentEl(); return; } // 跳到上面那条没送到的
+      if (uu) { e.preventDefault(); e.stopPropagation(); if (rt.undoCancel) rt.undoCancel(); renderStatus(); syncNotifButtons(agentId); return; }
       if (qe) { e.preventDefault(); e.stopPropagation(); editQueuedNow(); return; }
       if (rb && (rt.retryOne || rt.retryQueued)) { e.preventDefault(); e.stopPropagation(); if (rt.retryOne && rb.dataset.li != null && rb.dataset.li !== "undefined") rt.retryOne(+rb.dataset.li, +rb.dataset.at); else rt.retryQueued(); renderStatus(); return; } // 重试：只这一句
       if (!b) return;
@@ -9477,7 +14243,23 @@
     }
     P.el.addEventListener("click", onPaneAction);
     var cxAt = 0; // ctrl+x ctrl+s：马上发（同 Claude Code 的「ctrl+x ctrl+s to send now」；ctrl+enter 一样）
-    V.key = function (e) {
+    V.submitFromNative = function (text, target) {
+      // SwiftUI owns its draft. Don't let a pending sheet consume Return or
+      // replace an unsent draft from Classic or another view of this session.
+      if (P.closed || P.program !== V || target !== agentId || panel || P.ime || rt.readOnly ||
+          !P.ta || P.ta.value || attach.length || pastes.length || !String(text || "").trim()) return false;
+      const me = A.me();
+      if (!me?.loggedIn || (!agent.claude && !me.allowed)) return false;
+      P.ta.value = text;
+      try {
+        const result = V.key(new KeyboardEvent("keydown", {key:"Enter", code:"Enter"}), true);
+        if (result && typeof result.then === "function") return result.then(accepted => accepted !== false);
+        return result === undefined ? !P.ta.value : result === true;
+      } finally {
+        if (!P.closed && P.program === V && P.ta.value === text) { P.ta.value = ""; renderInput(); }
+      }
+    };
+    V.key = function (e, fromNative) {
       var ta = P.ta, k = e.key;
       if (panel && panel.kind === "ask" && !panel.review && !askTyping() && !e.metaKey && !e.ctrlKey && !e.altKey && (k.length === 1 && !((/^[1-9]$/.test(k) || k === " ") && !ta.value))) { askStartTyping(); renderInput(); return; } // 问答面板开着时直接打字：就是在写「Type something」的回答（同 Claude Code），不用先回车
       if (panel && askTyping() && !(e.key === "Enter" || e.key === "ArrowUp" || e.key === "ArrowDown" || e.key === "Tab" || e.key === "Escape") || (panel && askTyping() && e.isComposing)) return; // 「Type something」：字直接打进下面的输入框（同 Claude Code 在那一行里写），不弹框
@@ -9486,7 +14268,7 @@
       if (agent.connector !== "codex" && ta.selectionStart === ta.selectionEnd && e.ctrlKey && !e.altKey && !e.shiftKey && (k === "x" || k === "X")) { e.preventDefault(); cxAt = Date.now(); return; }
       if (e.ctrlKey && !e.altKey && !e.shiftKey && (k === "s" || k === "S") && Date.now() - cxAt < 2000) { cxAt = 0; k = "Enter"; e = { key: "Enter", ctrlKey: true, metaKey: false, shiftKey: false, altKey: false, isComposing: false, preventDefault: e.preventDefault.bind(e), stopPropagation: e.stopPropagation.bind(e) }; }
       else if (k !== "Control") cxAt = 0;
-      var items = menuItems();
+      var items = fromNative ? [] : menuItems();
       if (k === "Tab" && e.shiftKey && !items.length && agent.claude) { e.preventDefault(); if (rt.cycleMode && rt.cycleMode()) renderInput(); return; } // 连接器的会话：换权限模式（能换的时候）
       if (k === "Tab" && e.shiftKey && !items.length) { e.preventDefault(); rt.setAccess({ none: "read", read: "rw", rw: "none" }[agent.access || "read"]); return; }
       if (e.ctrlKey && (k === "b" || k === "B")) { if (rt.detachBash()) { e.preventDefault(); P.flash("Moved to background"); } return; }
@@ -9509,39 +14291,33 @@
         }
         if (rt.sendTerminal) {
           if (!ta.value.trim()) return;
-          if (P.terminalSendPending?.agentId === agentId && !(agent.connector === "agy" && rt.headless())) {
-            P.flash("上一条消息仍在处理中，当前输入已保留", 2500);
-            return;
-          }
           var sendImages = attach.filter(image => ta.value.includes(image.tag));
           if (sendImages.length && agent.connector !== "agy") { P.flash("此输入方式仅支持文字", 2000); return; }
           var original = ta.value, message = items.length ? items[menuIdx].name : original;
           if (agent.connector === "agy" && agyLocalCommand(message)) return;
-          pastes.forEach(function (paste) { message = message.split(paste.tag).join(paste.text); });
-          var sendTicket = P.terminalSendPending = {agentId: agentId};
-          var immediate = rt.headless?.(), sentPastes = pastes;
-          var onDelivery = immediate ? null : clearDraftOnDelivery(agentId, P);
-          if (immediate) { ta.value = ""; pastes = []; histIdx = -1; draftSet(agentId, ""); renderInput(); }
-          if (immediate) { attach = []; imgsToShared(); }
-          rt.sendTerminal(message, sendImages).then(function () {
-            if (onDelivery) onDelivery();
-          }).catch(function (error) {
-            if (immediate) {
-              prependDraft(agentId, original, sendImages, sentPastes);
-              if (!P.closed && P.program?.agentId === agentId) P.program.syncDraft?.();
+          message = TSU_CITE.expand(message, pastes);
+          var sentPastes = pastes;
+          ta.value = ""; pastes = []; attach = []; histIdx = -1;
+          draftSet(agentId, ""); imgsToShared(); renderInput();
+          P.readPinnedReply();
+          return rt.sendTerminal(message, sendImages).then(accepted => accepted !== false, function (error) {
+            if (fromNative) return false;
+            prependDraft(agentId, original, sendImages, sentPastes);
+            if (!P.closed && P.program?.agentId === agentId) {
+              P.program.syncDraft?.();
+              P.flash(error.message, 3500);
             }
-            if (!P.closed && P.program?.agentId === agentId) P.flash(error.message, 3500);
-          }).finally(function () { if (P.terminalSendPending === sendTicket) P.terminalSendPending = false; });
-          return;
+          });
         }
-        if (rt.readOnly) { P.flash("此会话只读", 1600); return; }
+        if (rt.readOnly) { P.flash((rt.hint && rt.hint()) || "此会话只读", 2200); return; }
         if (agent.connector === "dsh") {
-          var dshInput = ta.value, message = dshInput;
-          pastes.forEach(function (p) { message = message.split(p.tag).join(p.text); });
+          var dshInput = ta.value, message = TSU_CITE.expand(dshInput, pastes);
           if (!message.trim()) return;
-          rt.send(message, attach.filter(function (a) { return dshInput.includes(a.tag); })).then(clearDraftOnDelivery(agentId, P),
-            function (err) { if (!P.closed && P.program?.agentId === agentId) P.flash(err.message, 6000); });
-          return;
+          const delivered = clearDraftOnDelivery(agentId, P);
+          P.readPinnedReply();
+          return rt.send(message, attach.filter(function (a) { return dshInput.includes(a.tag); })).then(
+            function (accepted) { if (accepted === false) return false; if (!fromNative) delivered(); return true; },
+            function (err) { if (!P.closed && P.program?.agentId === agentId) P.flash(err.message, 6000); return false; });
         }
         var me = A.me(), now = e.ctrlKey || e.metaKey; // ctrl+enter：答着的时候不排队，打断这一问马上发（闲着就是普通地发）
         if (!me || !me.loggedIn) { location.href = "/auth/login"; return; }
@@ -9553,14 +14329,15 @@
           return;
         }
         var shownV = v, pastesV = pastes.slice(); // 输入框里的样子（粘贴的大段还收着）：排着、没送到、编辑时照它
-        pastes.forEach(function (p) { v = v.split(p.tag).join(p.text); });
+        v = TSU_CITE.expand(v, pastes);
         // 正在别的设备上跑（账号里的租约在那台）：这台不插进去，输入留着；ctrl+enter = 接管到这台
         var far = A.elsewhere && A.elsewhere(agentId);
         if (far && !now && (v.trim() || imgs.length) && !/^[\/!]/.test(v.trim())) { P.flash(agent.name + " is running on " + far.device + " · ctrl+enter to take over here", 3500); return; }
+        const followSend = agent.connector !== "codex" || P.atTranscriptBottom();
         ta.value = ""; attach = []; pastes = []; histIdx = -1; imgsToShared();
         draftSet(agentId, "");
         renderInput();
-        if (now && !v.trim() && !imgs.length && rt.queued && me.allowed) { rt.sendNow("", []); P.toBottom(); return; } // 空输入：把排着的那条马上发
+        if (now && !v.trim() && !imgs.length && rt.queued && me.allowed) { rt.sendNow("", []); if (followSend) P.toBottom(); return; } // 空输入：把排着的那条马上发
         // Claude Code 的会话：ctrl+enter（空输入）= 排着的那几句马上发——打断这一问，Claude Code 接着就读排着的（同它自己的 ctrl+enter to send now）
         if ((now || (rt.pending && rt.pending().some(function (q) { return q.local; }))) && !v.trim() && !imgs.length && agent.claude && agent.connector !== "codex") { /* 空着按回车也一样（同 Claude Code 的「Enter to send them now」） */ if (rt.sendQueuedNow) { sendQueuedNow(); return; } if (rt.pending && rt.pending().length && rt.interrupt && rt.interrupt() !== false) P.flash("Sending queued messages now", 1600); else P.flash("Nothing queued to send now", 1600); P.toBottom(); return; }
         if (!v.trim() && !imgs.length) return;
@@ -9571,26 +14348,30 @@
           if (mc && rt.models) { if (!mc[1]) return pickConnModel(); rt.setModel(mc[1]); rt.record(v.trim(), "Set model to " + mc[1]); return; }
           // Codex：它自己的 / 命令这边做（codex.js rt.command：问它的守护进程），不当话发给模型；路径（/Users/…）照常是话
           if (agent.connector === "codex" && v.trim() === "/effort" && !imgs.length) return pickEffort();
-          if (rt.command && /^\/[^\s\/]+(\s|$)/.test(v.trim()) && !imgs.length && rt.command(v.trim()) !== false) { P.toBottom(); return; }
+          if (rt.command && /^\/[^\s\/]+(\s|$)/.test(v.trim()) && !imgs.length && rt.command(v.trim()) !== false) { if (followSend) P.toBottom(); return; }
           if (agent.connector === "codex") {
             imgs.forEach(function (im) { v = v.replace(im.tag, ""); });
-            rt.send(v.trim(), imgs, {queue: !!codexQueue}); P.toBottom(); return;
+            return V.submitCodex(v.trim(), imgs, {queue: !!codexQueue}, followSend);
           }
           if (now && rt.sendNowAfter && rt.sendNowAfter()) now = false; // ctrl+enter：这句照常送进它的队，送到了马上按它的 ctrl+x ctrl+s（同在它那里按，不打断）
           else if (now && rt.interrupt) rt.interrupt(); // 自己起的 claude -p：打断这一问，这句马上当下一问（它排着，打断后接着读）
-          rt.send(v, imgs, pastesV.length ? { shown: shownV, pastes: pastesV } : null); P.toBottom();
+          const sent = rt.send(v, imgs, pastesV.length ? { shown: shownV, pastes: pastesV } : null);
+          if (sent === false) return false;
+          P.readPinnedReply();
+          P.toBottom();
           if (rt.tui && /^\/[\w:-]+(\s|$)/.test(v.trim()) && !imgs.length) setTimeout(function () { ccTuiOpen("cmd"); }, 120); // 斜杠命令：它可能弹面板（/config、/model…）——接上它的界面看一眼，没弹就断开
-          return;
+          return sent;
         }
         // 斜杠命令只认「/单词」开头；/home/user/… 这种路径开头的是普通消息（同 Claude Code；从访达拖进来的路径也是这样）
         // 「/tmp 里有什么」这种：第一个词是沙盒里存在的路径，也是普通消息
         var first = v.trim().split(/\s/)[0], known = COMMANDS.some(function (x) { return x.name === first; }) || /^\/(status|usage|cost|stats|thinking|bashes|settings|access|quit|logout|exit)$/.test(first) || !!A.byName(first.slice(1));
         if (/^\/[^\s\/]+(\s|$)/.test(v) && !imgs.length && (known || !(window.SANDBOX && SANDBOX.exists(first)))) return command(v.trim());
         if (v[0] === "!") return rt.bang(v.slice(1).trim());
-        if (!me.allowed) return;
-        if (now) rt.sendNow(v, imgs); else rt.send(v, imgs);
+        if (!me.allowed) return false;
+        const sent = now ? rt.sendNow(v, imgs) : rt.send(v, imgs);
+        if (sent !== false) P.readPinnedReply();
         P.toBottom();
-        return;
+        return sent;
       }
       // Ctrl+C：选着字就照常复制；没选：清空输入；空输入连按两次回到 shell
       if (e.ctrlKey && (k === "c" || k === "C") && !String(document.getSelection()) && ta.selectionStart === ta.selectionEnd) {
@@ -9599,7 +14380,7 @@
         return ctrlC();
       }
       // Esc 只做一件事，按优先级：关命令菜单 > 把排队的消息拿回输入框 > 打断
-      if (k === "Escape") {
+      if (k === "Escape" || (e.code === "Escape" && !e.isComposing)) {
         if (items.length) { e.preventDefault(); replaceComposer(""); return; }
         if (rt.queued) { e.preventDefault(); putBack(rt.takeQueued()); return; }
         if (rt.interrupt()) { e.preventDefault(); return; }
@@ -9655,6 +14436,24 @@
       sessions.forEach(function (s) { s.turns.forEach(function (t) { if (typeof t.ask === "string" && t.ask && !t.system) asks.push(t.ask); }); });
       return asks.filter(function (a, i) { return asks.indexOf(a, i + 1) < 0; });
     }
+    function jumpUnsentEl(at, li) {
+      var list0 = P.out.querySelectorAll(".vs-unsent-here");
+      var hit = null;
+      for (var i = 0; i < list0.length; i++) {
+        var el0 = list0[i];
+        if ((li != null && el0.dataset.li === String(li)) || (at != null && el0.dataset.at === String(at))) { hit = el0; break; }
+      }
+      var u0 = hit || list0[0];
+      if (!u0) return false;
+      u0.scrollIntoView({ block: "center" });
+      u0.classList.remove("vs-flash");
+      void u0.offsetWidth;
+      u0.classList.add("vs-flash");
+      return true;
+    }
+    V.jumpUnsent = jumpUnsentEl;
+    V.editUnsent = function (li, at) { editUnsentNow(li, at); };
+    V.refreshStatus = function () { renderStatus(); setTimeout(renderStatus, 10100); };
     V.command = command;
     V.interrupt = function () { rt.interrupt(); };
     V.clearScrollback = function () { rt.clear(); };
@@ -9687,11 +14486,37 @@
         w.ws.activate(l.pane);
         if (w.focus) w.focus();
         l.pane.focus();
+        if (w.ws.active === l.pane) l.pane.readPinnedReply();
         hit = l.pane;
         return true;
       });
     });
     return hit;
+  }
+  // A waiting request may already have been shown and dismissed in its tab.
+  // Bring it back on explicit navigation without resetting a partially filled answer.
+  async function openWaiting(aid) {
+    if (!aid) return;
+    const target = openSessionPanes().get(aid) || window.STUDIO?.needsList?.().find(x => x.aid === aid)?.pane;
+    const ws = target?.win?.ws;
+    if (root.classList.contains("st-focus") && ws?.groupOf?.(target) && ws.group !== ws.groupOf(target)) {
+      await switchFocusedGroup(ws, target);
+    }
+    const pane = window.TSU_TERM.agent(target?.program?.agentId || aid);
+    const view = pane?.program;
+    if (!view?.agentId) return;
+    const ids = TSU_NOTIF.allItems({aid,unreadOnly:true}).filter(it => it.kind === "waiting").map(it => it.id);
+    if (ids.length) {
+      TSU_NOTIF.markRead(ids);
+      ids.forEach(id => hideBannerById(id, false));
+    }
+    if (view.rt?.inputWait?.()) {
+      view.rt.openInput?.(pane);
+      pane.el.querySelector(".cx-review")?.focus({preventScroll:true});
+    } else if (view.rt?.question?.()) {
+      view.openAsk?.();
+      pane.el.querySelector(".gv-question :is(input,textarea,button)")?.focus({preventScroll:true});
+    }
   }
   function TermWindow(el, dw) {
     var tw = this;
@@ -9715,6 +14540,7 @@
       if (window.TSU_DESK) TSU_DESK.setBusy(tw.id, busy, busy ? "要终止此窗口中正在运行的进程吗？" : "");
     };
     if (window.TSU_DESK) TSU_DESK.onBeforeClose(tw.id, function () {
+      if (tabCloseLocked()) return false;
       // 先问改了没存的文件（保存 / 不保存 / 取消）；取消了窗口不关
       var saved = window.STUDIO && STUDIO.askUnsaved ? new Promise(function (res) { STUDIO.askUnsaved(tw.ws.all(), function () { res(true); }, function () { res(false); }); }) : Promise.resolve(true);
       return saved.then(function (ok0) { if (!ok0) return false; return closeRunning(); });
@@ -9752,8 +14578,271 @@
   // ======== 左边栏（lab）：这个窗口里所有 agent 一眼看完，点一下切过去 ========
   // 同 paimon ls（teyvat 的 genshin ls）：前台 / 后台 / 离线各自编号（绿 / 蓝 / 白），[W] / [NW] + [F] / [B] / [O]，第二行是它在做的 / 最后说的。
   // 字和颜色同终端：没有底色，指到的字变亮；当前面板的 agent 名字是淡紫。⌃⌘S 或标题栏左边的按钮开 / 关，右边缘拖动调宽、双击恢复；记在本机
-  var SIDE_KEY = "tsu-lab-side", SIDE_W0 = 250, SIDE_MIN = 170, SIDE_MAX = 520;
+  var SIDE_KEY = "tsu-lab-side", SIDE_W0 = 250, SIDE_MIN = 170, SIDE_MAX = 520, SIDE_WIDE_W0 = 676, SIDE_WIDE_MIN = 480, SIDE_WIDE_MAX = 1040;
+  var OPENED_KEY = "tsu-session-opened-v1";
+  var openedMap = (function () { try { var o = JSON.parse(localStorage.getItem(OPENED_KEY) || "{}"); return o && typeof o === "object" ? o : {}; } catch (_) { return {}; } })();
+  var openedPfx = Object.create(null), openedHistLen = -1, openedSaveT = 0;
+  function saveOpenedSoon() {
+    if (openedSaveT) return;
+    openedSaveT = setTimeout(function () {
+      openedSaveT = 0;
+      try {
+        var ks = Object.keys(openedMap);
+        if (ks.length > 2000) {
+          ks.sort(function (a, b) { return (openedMap[b] || 0) - (openedMap[a] || 0); });
+          var next = {};
+          for (var i = 0; i < 1600; i++) next[ks[i]] = openedMap[ks[i]];
+          openedMap = next;
+        }
+        localStorage.setItem(OPENED_KEY, JSON.stringify(openedMap));
+      } catch (_) {}
+    }, 600);
+  }
+  function syncOpenedFromHistory() {
+    if (!window.TSU_BROWSER || !TSU_BROWSER.history) return;
+    var list = TSU_BROWSER.history();
+    if (!Array.isArray(list) || list.length === openedHistLen) return;
+    openedHistLen = list.length;
+    for (var i = 0; i < list.length; i++) {
+      var h = list[i], u = h && h.url, t = Number(h && h.t) || 0;
+      if (!u || !t) continue;
+      var m;
+      if ((m = /^(?:local\.)?(agy|dsh):([a-z0-9_.-]+)\/?$/i.exec(u))) {
+        var k0 = m[1].toLowerCase() + ":" + m[2];
+        if (t > (openedMap[k0] || 0)) openedMap[k0] = t;
+      } else if ((m = /^(?:local\.)?codex:\/*([0-9a-f-]{6,})\/?$/i.exec(u))) {
+        var cxs = m[1].toLowerCase().slice(0, 8);
+        if (t > (openedPfx["cx:" + cxs] || 0)) openedPfx["cx:" + cxs] = t;
+      } else if ((m = /^(?:local\.)?claude:\/*(?:[^/\s]+\/)?([0-9a-f-]{6,})\/?$/i.exec(u)) || (m = /^claude\.code\/[^/\s]+\/([0-9a-f-]{6,})\/?$/i.exec(u))) {
+        var ccs = m[1].toLowerCase().slice(0, 8);
+        if (t > (openedPfx["cc:" + ccs] || 0)) openedPfx["cc:" + ccs] = t;
+      } else if ((m = /^(?:local\.)?pi:\/*([0-9A-Za-z_-]{6,})\/?$/i.exec(u))) {
+        var pis = m[1].slice(0, 8);
+        if (t > (openedPfx["pi:" + pis] || 0)) openedPfx["pi:" + pis] = t;
+      } else if ((m = /^(?:local\.)?teyvat:\/*([0-9A-Za-z_.-]+)\/?$/i.exec(u))) {
+        var tyk = "ty:" + m[1];
+        if (t > (openedMap[tyk] || 0)) openedMap[tyk] = t;
+      } else if ((m = /^(?:local\.)?paimon:\/*([^/\s]+)\/?$/i.exec(u)) || (m = /^paimon\.code\/[^/\s]+\/([^/\s]+)\/?$/i.exec(u))) {
+        if (t > (openedMap[m[1]] || 0)) openedMap[m[1]] = t;
+      }
+    }
+  }
+  function noteSessionOpened(id, ts) {
+    if (!id || typeof id !== "string" || id.startsWith("tm:")) return;
+    var t = Number(ts) || Date.now();
+    if (t - (openedMap[id] || 0) < 5000) return;
+    openedMap[id] = t;
+    saveOpenedSoon();
+  }
+  function getSessionOpened(id) {
+    if (!id || typeof id !== "string" || id.startsWith("tm:")) return 0;
+    syncOpenedFromHistory();
+    var best = Number(openedMap[id]) || 0;
+    if (/^(cx|cc):/.test(id)) {
+      var p8 = id.slice(0, 3) + id.slice(3, 11).toLowerCase();
+      if ((openedPfx[p8] || 0) > best) best = openedPfx[p8];
+    } else if (id.startsWith("pi:")) {
+      var pi8 = "pi:" + id.slice(3, 11);
+      if ((openedPfx[pi8] || 0) > best) best = openedPfx[pi8];
+    }
+    return best;
+  }
+  document.addEventListener("tsu-history", function () { openedHistLen = -1; syncOpenedFromHistory(); });
+  window.addEventListener("storage", function (e) {
+    if (e.key !== OPENED_KEY) return;
+    try { var o = JSON.parse(e.newValue || "{}"); if (o && typeof o === "object") Object.assign(openedMap, o); } catch (_) {}
+  });
   var sidePref = (function () { try { return JSON.parse(localStorage.getItem(SIDE_KEY) || "null") || {}; } catch (e) { return {}; } })();
+  (function () {
+    var ch = false;
+    if (!sidePref.flatDefV2) {
+      sidePref.flatDefV2 = 1;
+      if (sidePref.flat === undefined) sidePref.flat = true;
+      ch = true;
+    }
+    if (!sidePref.widthSplitV1) {
+      sidePref.widthSplitV1 = 1;
+      if (sidePref.w > 340 && !sidePref.agentsW) { sidePref.agentsW = sidePref.w; sidePref.w = SIDE_W0; }
+      ch = true;
+    }
+    if (ch) try { localStorage.setItem(SIDE_KEY, JSON.stringify(sidePref)); } catch (e) {}
+  })();
+  // Incremental SQLite token ledger (session_ledger.py) — active ONLY while wide sidebar view is enabled (0 CPU otherwise).
+  var LEDGER_RANKS = [
+    [0, "Newbie", 0], [100000, "Pupil", 1], [1000000, "Specialist", 2], [5000000, "Expert", 3],
+    [20000000, "Candidate Master", 4], [80000000, "Master", 5], [1000000000, "Grandmaster", 6],
+  ];
+  function ledgerRank(n) {
+    var r = LEDGER_RANKS[0];
+    for (var i = 0; i < LEDGER_RANKS.length; i++) if (n >= LEDGER_RANKS[i][0]) r = LEDGER_RANKS[i];
+    return r;
+  }
+  function fmtLedgerTok(n) {
+    if (!n || n <= 0) return "0";
+    return window.TSU_FMT_TOK ? TSU_FMT_TOK(n) : String(Math.round(n));
+  }
+  function rankColorEnabled() {
+    return !window.STUDIO || !STUDIO.get || STUDIO.get("sessionRankColor") !== false;
+  }
+  function ledgerSortVal(id, mode) {
+    if (mode === "opened") return getSessionOpened(id);
+    var rec = typeof id === "string" ? ledger.rows[id] : null;
+    if (!rec) return 0;
+    var inT = rec[0] || 0, outT = rec[1] || 0, caT = rec[2] || 0, novel = rec[4] || 0;
+    if (mode === "in") return inT || novel;
+    if (mode === "out") return outT || novel;
+    if (mode === "cache") return caT;
+    if (mode === "all") return (inT + outT + caT) || novel;
+    return (inT + outT) || novel;
+  }
+  function ledgerSessionRank(id) {
+    if (typeof id !== "string" || id.startsWith("tm:")) return 0;
+    var rec = ledger.rows[id];
+    if (!rec) return 0;
+    var val = (rec[4] || 0) > 0 && !(rec[0] || rec[1] || rec[2]) ? rec[4] : ((rec[4] || 0) || ((rec[0] || 0) + (rec[1] || 0)));
+    return val > 0 ? ledgerRank(val)[2] : 0;
+  }
+  var ledger = { rows: {}, pending: 0, seeded: false, busy: false, timer: 0, ctrl: null, lastErr: "" };
+  function ledgerPriorityKeys() {
+    var keys = new Set();
+    allPanes().forEach(function (p) { if (p.program && p.program.agentId) keys.add(p.program.agentId); });
+    var extPin = ccExt().pin || {};
+    Object.keys(extPin).forEach(function (k) { if (extPin[k]) keys.add(k); });
+    if (window.TSU_AGY && TSU_AGY.list) TSU_AGY.list().slice(0, 12).forEach(function (s) { keys.add("agy:" + s.sessionId); });
+    if (window.TSU_CODEX && TSU_CODEX.list) TSU_CODEX.list().slice(0, 10).forEach(function (s) { keys.add("cx:" + s.id); });
+    if (window.TSU_CC && TSU_CC.list) TSU_CC.list().slice(0, 8).forEach(function (s) { keys.add("cc:" + s.id); });
+    if (window.TSU_PI && TSU_PI.list) TSU_PI.list().slice(0, 8).forEach(function (s) { keys.add("pi:" + s.id); });
+    if (window.TSU_DSH && TSU_DSH.list) TSU_DSH.list().slice(0, 6).forEach(function (s) { keys.add("dsh:" + s.id); });
+    return Array.from(keys).slice(0, 48);
+  }
+  function ledgerStop() {
+    clearTimeout(ledger.timer); ledger.timer = 0;
+    if (ledger.ctrl) { try { ledger.ctrl.abort(); } catch (_) {} ledger.ctrl = null; }
+  }
+  function anyAgentsShown() {
+    return !!sidePref.wide && wins.some(function (w) { return w.side && w.side.shown && w.side.shown() && w.side.isAgents && w.side.isAgents(); });
+  }
+  function ledgerSchedule(delayMs) {
+    clearTimeout(ledger.timer); ledger.timer = 0;
+    if (!anyAgentsShown() || document.hidden || !window.TSU_LOCAL || !TSU_LOCAL.studioHelper) return;
+    ledger.timer = setTimeout(function () { ledger.timer = 0; ledgerSync(false); }, delayMs);
+  }
+  async function ledgerSync(cachedOnly, force) {
+    if ((!anyAgentsShown() && !cachedOnly && !force) || ledger.busy || !window.TSU_LOCAL?.studioHelper || !TSU_LOCAL.proc) return;
+    ledger.busy = true;
+    var failed = false;
+    var ctrl = ledger.ctrl = new AbortController();
+    var killT = setTimeout(function () { ctrl.abort(); }, 15000);
+    try {
+      var args = [];
+      if (cachedOnly) args.push("--cached-only");
+      else {
+        args.push("--budget-ms", "350");
+        var prio = ledgerPriorityKeys();
+        if (prio.length) args.push("--priority", prio.join(","));
+      }
+      var res = await runSessionLedger(args, ctrl.signal);
+      if (res && res.code === 0 && res.out) {
+        var data = JSON.parse(res.out);
+        if (data && data.rows && typeof data.rows === "object") {
+          var prevSig = JSON.stringify(ledger.rows) + "|" + ledger.pending;
+          ledger.rows = data.rows;
+          ledger.pending = Number(data.pending) || 0;
+          ledger.seeded = true;
+          ledger.lastErr = "";
+          if (JSON.stringify(ledger.rows) + "|" + ledger.pending !== prevSig) {
+            wins.forEach(function (w) { if (w.side && w.side.shown && w.side.shown()) w.side.render(true); });
+            window.dispatchEvent(new CustomEvent("tsu-ledger-updated"));
+          }
+        }
+      } else {
+        failed = true;
+        var msg = (res && (res.err || ("exit " + res.code))) || "empty output";
+        if (ledger.lastErr !== msg) { ledger.lastErr = msg; console.warn("[ledger]", msg); }
+      }
+    } catch (err) {
+      if (!ctrl.signal.aborted && err?.name !== "AbortError") {
+        failed = true;
+        var em = String((err && err.message) || err);
+        if (ledger.lastErr !== em) { ledger.lastErr = em; console.warn("[ledger]", em); }
+      }
+    } finally {
+      clearTimeout(killT);
+      if (ledger.ctrl === ctrl) ledger.ctrl = null;
+      ledger.busy = false;
+      if (anyAgentsShown() && !document.hidden) {
+        if (failed) ledgerSchedule(15000);
+        else if (cachedOnly) ledgerSchedule(30);
+        else ledgerSchedule(ledger.pending > 0 ? 250 : 6000);
+      }
+    }
+  }
+  function ledgerSeed() {
+    if (ledger.seeded || ledger.busy || document.hidden) return;
+    ledgerSync(true, false);
+  }
+  function ledgerEnsure(immediate) {
+    if (!anyAgentsShown()) { ledgerStop(); return; }
+    if (document.hidden) { clearTimeout(ledger.timer); ledger.timer = 0; return; }
+    if (!ledger.seeded) { ledgerSync(true, false); return; }
+    if (immediate) ledgerSync(false, false);
+    else if (!ledger.busy && !ledger.timer) ledgerSchedule(ledger.pending > 0 ? 250 : 1200);
+  }
+  document.addEventListener("visibilitychange", function () {
+    if (document.hidden) { clearTimeout(ledger.timer); ledger.timer = 0; }
+    else if (anyAgentsShown()) ledgerEnsure(false);
+  });
+  window.addEventListener("pagehide", ledgerStop);
+  function ledgerCellHtml(val, rank, cls) {
+    if (!val || val <= 0) return '<span class="ts-lg-c' + (cls ? " " + cls : "") + '"><span class="ts-lg-empty">–</span></span>';
+    return '<span class="ts-lg-c' + (cls ? " " + cls : "") + ' ts-lg-r' + rank + '"><span class="ts-lg-v">' + fmtLedgerTok(val) + "</span></span>";
+  }
+  function ledgerHtml(id, en) {
+    if (typeof id !== "string" || id.startsWith("tm:")) return "";
+    var rec = ledger.rows[id];
+    if (!rec) return '<span class="ts-ledger"><span class="ts-lg-c"><span class="ts-lg-empty">–</span></span><span class="ts-lg-c ts-lg-out"><span class="ts-lg-empty">–</span></span><span class="ts-lg-c ts-lg-cache"><span class="ts-lg-empty">–</span></span></span>';
+    var inT = rec[0] || 0, outT = rec[1] || 0, cacheT = rec[2] || 0, novel = rec[4] || 0;
+    if (!inT && !outT && !cacheT && novel > 0) {
+      var nr = ledgerRank(novel);
+      return '<span class="ts-ledger"><span class="ts-lg-exp ts-lg-r' + nr[2] + '"><span class="ts-lg-k">' + (en ? "exp" : "履历") + '</span><span class="ts-lg-v">' + fmtLedgerTok(novel) + "</span></span></span>";
+    }
+    var rIn = ledgerRank(inT), rOut = ledgerRank(outT), rCa = ledgerRank(Math.floor(cacheT / 20));
+    return '<span class="ts-ledger">' +
+      ledgerCellHtml(inT, rIn[2], "") +
+      ledgerCellHtml(outT, rOut[2], "ts-lg-out") +
+      ledgerCellHtml(cacheT, rCa[2], "ts-lg-cache") +
+      "</span>";
+  }
+  window.TSU_LEDGER = {
+    rows: function () { return ledger.rows; },
+    row: function (id) { return (typeof id === "string" && ledger.rows[id]) || null; },
+    rank: ledgerRank,
+    fmt: fmtLedgerTok,
+    seed: ledgerSeed,
+    pending: function () { return ledger.pending; },
+    sync: function (force) { return ledgerSync(false, force !== false); },
+    errorSummary: async function (opts) {
+      opts = opts || {};
+      if (!window.TSU_LOCAL?.studioHelper || !TSU_LOCAL.proc) return null;
+      try {
+        var args = ["--error-summary", "--days", String(opts.days || 30), "--limit", String(opts.limit || 40)];
+        if (opts.connector) args.push("--connector", String(opts.connector));
+        if (opts.cachedOnly) args.push("--cached-only");
+        else if (opts.budgetMs) args.push("--budget-ms", String(opts.budgetMs));
+        var res = await runSessionLedger(args);
+        if (res && res.code === 0 && res.out) return JSON.parse(res.out);
+      } catch (_) {}
+      return null;
+    },
+    recordError: async function (rec) {
+      if (!rec || !window.TSU_LOCAL?.studioHelper || !TSU_LOCAL.proc) return null;
+      try {
+        var res = await runSessionLedger(["--record-error", JSON.stringify(rec)]);
+        if (res && res.code === 0 && res.out) return JSON.parse(res.out);
+      } catch (_) {}
+      return null;
+    },
+  };
   // Claude Code / Codex 的会话在边栏里的改名、固定、归档（只记在这台设备上；Claude App 的边栏 claudeapp.js 用同一份 st-claude-ext）
   function ccExt() { try { var e = JSON.parse(localStorage.getItem("st-claude-ext") || "{}") || {}; e.pin = e.pin || {}; e.name = e.name || {}; e.arch = e.arch || {}; e.group = e.group || {}; return e; } catch (err) { return { pin: {}, name: {}, arch: {}, group: {} }; } }
   // 未读（会话菜单「标为未读」；Claude App 的边栏用同一份 st-claude-unread，键 cc:<id>）：打开它就是已读
@@ -9798,50 +14887,130 @@
     main.appendChild(tw.tabsEl);
     main.appendChild(tw.panesEl);
     side.innerHTML = '<pre class="terminal-style-ui ts-list"></pre>';
+    var activeView = "agents";
+    var isAgentsView = function () { return activeView === "agents"; };
+    var isTabsView = function () { return activeView === "tabs"; };
+    // Agent Sessions supports two header-switched modes: compact (narrow shared width) & full (wide Token ledger).
+    var isWideNow = function () { return isAgentsView() && !!sidePref.wide; };
+    S.isAgents = isAgentsView;
     if (root.classList.contains("termapp")) {
+      var sortMenuIco = TIC('<path d="M5.6 3.8v8.4M3.9 10.5l1.7 1.7 1.7-1.7M10.4 12.2V3.8M8.7 5.5l1.7-1.7 1.7 1.7"/>');
+      var segCompactIco = TIC('<path d="M5.5 4h8M5.5 8h8M5.5 12h8"/><path stroke-width="1.8" d="M2.5 4h.01M2.5 8h.01M2.5 12h.01"/>');
+      var segFullIco = TIC('<rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M2.5 6.5h11M9.5 7v5.5"/>');
+      var searchToggleIco = TIC('<circle cx="7.2" cy="7.2" r="3.8"/><path d="M10.1 10.1l2.7 2.7"/>');
       var vhead = document.createElement("div");
-      vhead.className = "st-shdr st-vhead terminal-style-ui";
-      // 标题行右边：全部折叠，再是 ···（新建 Agent、新建文件夹在「Paimon Code」那一组的标题旁边，新建会话在 Claude Code、Codex 各自的标题旁边）
+      vhead.className = "st-shdr st-vhead ts-ahead terminal-style-ui";
+      // Keep the list controls beside the title and the search controls on the right.
       var ico0 = window.STUDIO && STUDIO.icons ? STUDIO.icons : {};
-      vhead.innerHTML = '<span class="st-vtitle">Agents</span><span class="st-fill"></span>' +
-        '<button class="st-hbtn" data-h="running" aria-pressed="false" title="显示运行中或已打开"><span class="ts-ic filter"></span></button>' +
-        '<button class="st-hbtn" data-h="collapse" title="全部折叠">' + (ico0.collapse || "⊟") + "</button>" +
-        '<button class="st-hbtn st-vmore" title="更多操作">' + (ico0.more || "···") + "</button>";
-      side.insertBefore(vhead, side.firstChild);
-      // 标题下面的搜索框（同 VS Code「搜索」视图顶上那一栏）：按名字找 agent、会话——见下面的 setTreeQ
+      var enH = enLang();
+      vhead.innerHTML = '<span class="st-vtitle">Agent Sessions</span>' +
+        '<span class="ts-wseg" role="group" aria-label="' + (enH ? "Session list view" : "会话列表视图") + '">' +
+          '<button type="button" class="st-hbtn ts-wseg-b" data-h="mode-compact" aria-pressed="' + (!sidePref.wide) + '" title="' + (enH ? "Compact list" : "简洁列表") + '">' + segCompactIco + "</button>" +
+          '<button type="button" class="st-hbtn ts-wseg-b" data-h="mode-full" aria-pressed="' + (!!sidePref.wide) + '" title="' + (enH ? "Full list (Token history)" : "完整列表（Token 履历）") + '">' + segFullIco + "</button>" +
+        "</span>" +
+        '<button class="st-hbtn ts-find-btn" data-h="search-toggle" aria-label="搜索会话名称" title="搜索会话名称">' + searchToggleIco + "</button>";
       var vfind = document.createElement("div");
       vfind.className = "st-search st-sbox ts-find";
-      vfind.innerHTML = '<input class="ts-q" spellcheck="false" autocomplete="off" placeholder="搜索 Agent 和会话"><button class="ts-qx" tabindex="-1" title="清除">' + TIC('<path d="M4.6 4.6l6.8 6.8M11.4 4.6l-6.8 6.8"/>') + "</button>";
-      side.insertBefore(vfind, vhead.nextSibling);
-      if (window.TSU_I18N && TSU_I18N.add) TSU_I18N.add({ "搜索 Agent 和会话": "Search agents and sessions" });
+      vfind.innerHTML = '<input class="ts-q" spellcheck="false" autocomplete="off" placeholder="搜索会话名称"><button class="ts-qx" tabindex="-1" title="清除">' + TIC('<path d="M4.6 4.6l6.8 6.8M11.4 4.6l-6.8 6.8"/>') + "</button>";
+      vhead.appendChild(vfind);
+      var vhacts = document.createElement("span");
+      vhacts.className = "ts-hacts";
+      vhacts.innerHTML = '<button class="st-hbtn st-vmore" title="更多操作">' + (ico0.more || "···") + "</button>";
+      vhead.appendChild(vhacts);
+      side.insertBefore(vhead, side.firstChild);
+      var whead = document.createElement("div");
+      whead.className = "ts-whead";
+      whead.hidden = !isWideNow();
+      side.insertBefore(whead, vhead.nextSibling);
+      if (window.TSU_I18N && TSU_I18N.add) TSU_I18N.add({ "搜索会话名称": "Search session names" });
+      function setSortMode(mode) {
+        sidePref.sort = mode;
+        saveSidePref();
+        if (mode !== "time") { if (!ledger.seeded) ledgerSeed(); else ledgerSync(false, true); }
+        wins.forEach(function (w) { w.side?.render?.(true); });
+      }
+      whead.addEventListener("click", function (e) {
+        var col = e.target.closest("[data-sort]");
+        if (!col) return;
+        var m = col.dataset.sort;
+        setSortMode(m !== "time" && (sidePref.sort || "time") === m ? "time" : m);
+      });
       vhead.addEventListener("click", function (e) {
         var b = e.target.closest("[data-h]");
         if (!b) return;
         var f = b.dataset.h;
         if (f === "newAgent") { if (!caNew()) startEdit("agent"); }
         else if (f === "newFolder") startEdit("folder");
-        else if (f === "running") {
-          sidePref.runningOnly = !sidePref.runningOnly;
-          saveSidePref();
-          wins.forEach(w => w.side?.render());
-        } else if (f === "collapse") collapseAll();
+        else if (f === "mode-compact") setWide(false);
+        else if (f === "mode-full") setWide(true);
+        else if (f === "search-toggle") {
+          vhead.classList.add("is-searching");
+          var qIn = vfind && vfind.querySelector(".ts-q");
+          if (qIn) { qIn.focus(); qIn.select(); }
+        }
       });
       vhead.querySelector(".st-vmore").addEventListener("click", function (e) {
         if (!window.STUDIO || !STUDIO.menu) return;
         var MI = STUDIO.menuIcons ? STUDIO.menuIcons() : {};
         var mi = function (label, keys, run, ic) { return { label: label, keys: keys || "", run: run, icon: MI[ic] }; };
-        STUDIO.menu([
-          pmTree() ? mi("新建 Agent…", "", function () { if (!caNew()) startEdit("agent"); }, "agent") : null,
-          pmTree() ? Object.assign(mi("新建文件夹…", "", function () { startEdit("folder"); }), { icon: TREE_IC.newFolder }) : null,
-          window.TSU_LOCAL && ccOn() ? mi("新建 Claude Code 会话", "", function () { S.newCC(); }, "term") : null,
-          window.TSU_TERMS ? mi("新建独立终端…", "", function () { S.newTerm(); }, "term") : null, // 有名字、关掉标签页也照跑的终端（同 tmux）；有了才在下面列出来
-          mi("新建标签页", "", function () { STUDIO.apps.open("browser", tw, true); }, "web"),
-          { sep: true },
-          mi("刷新", "", function () { refreshAll(); }, "recap"),
-          mi("全部折叠", "", function () { collapseAll(); }, "collapse"),
-          { sep: true },
-          mi("隐藏主侧栏", "⌘B", function () { S.toggle(false); }, "hide"),
-        ].filter(Boolean), { el: e.currentTarget, side: "below-end" });
+        var en0 = enLang();
+        var topItems = [];
+        if (isAgentsView()) {
+          var curM = sidePref.sort || "time", actFirst = sidePref.sortActiveFirst !== false, byDir = !sidePref.flat;
+          var sLabels = {
+            time: en0 ? "Recent" : "最近活跃",
+            opened: en0 ? "Last opened" : "最近打开",
+            total: en0 ? "Tokens (in + out)" : "Token（in + out）",
+            in: en0 ? "Input" : "输入最多",
+            out: en0 ? "Output" : "输出最多",
+            cache: en0 ? "Cache read" : "缓存读最多",
+            all: en0 ? "All tokens" : "总 Token",
+          };
+          var sOpt = function (id, zh, en) { return { label: en0 ? en : zh, radio: true, checked: curM === id, run: function () { setSortMode(id); } }; };
+          topItems.push(
+            {
+              label: en0 ? "Sort" : "排序",
+              icon: sortMenuIco,
+              sym: "arrow.up.arrow.down",
+              value: sLabels[curM] || sLabels.time,
+              items: [
+                sOpt("time", "最近活跃（默认）", "Recent activity (default)"),
+                sOpt("opened", "最近打开", "Last opened"),
+                sOpt("total", "Token 最多（in + out）", "Most tokens (in + out)"),
+                sOpt("in", "输入最多（in）", "Most input (in)"),
+                sOpt("out", "输出最多（out）", "Most output (out)"),
+                sOpt("cache", "缓存读最多（cache）", "Most cache read"),
+                sOpt("all", "总 Token 最多（含缓存）", "Most tokens (incl. cache)"),
+                { sep: true },
+                { label: en0 ? "Keep active sessions first" : "活跃会话置前", checked: actFirst, run: function () {
+                  sidePref.sortActiveFirst = !actFirst;
+                  saveSidePref();
+                  wins.forEach(function (w) { w.side?.render?.(true); });
+                } },
+              ],
+            },
+            {
+              label: en0 ? "Group by directory" : "按工作目录显示",
+              icon: TREE_IC.folder,
+              sym: "folder",
+              checked: byDir,
+              run: function () {
+                sidePref.flat = byDir;
+                saveSidePref();
+                wins.forEach(function (w) { w.side?.render?.(true); });
+              },
+            },
+            { sep: true }
+          );
+        }
+        var createItems = [
+          pmTree() ? mi(en0 ? "New Agent…" : "新建 Agent…", "", function () { if (!caNew()) startEdit("agent"); }, "agent") : null,
+          pmTree() && isAgentsView() ? Object.assign(mi(en0 ? "New Folder…" : "新建文件夹…", "", function () { startEdit("folder"); }), { icon: TREE_IC.newFolder, sym: "folder.badge.plus" }) : null,
+          window.TSU_LOCAL && ccOn() ? mi(en0 ? "New Claude Code Session" : "新建 Claude Code 会话", "", function () { S.newCC(); }, "term") : null,
+          window.TSU_TERMS ? mi(en0 ? "New Terminal…" : "新建独立终端…", "", function () { S.newTerm(); }, "term") : null,
+          mi(en0 ? "New Tab" : "新建标签页", "", function () { STUDIO.apps.open("browser", tw, true); }, "web"),
+        ].filter(Boolean);
+        STUDIO.menu(topItems.concat(createItems), { el: e.currentTarget, side: "below-right" });
       });
     }
     lab.appendChild(side);
@@ -9858,23 +15027,121 @@
     btn.addEventListener("click", function () { S.toggle(); });
     var archived = false, lastHtml = "", order = [], chPx = 0;
     let renderedWidth = 0, revealFrame = 0;
-    var width = function (w) { side.style.width = Math.round(Math.max(SIDE_MIN, Math.min(SIDE_MAX, w))) + "px"; };
-    width(sidePref.w || SIDE_W0);
+    function syncWideSeg() {
+      if (!vhead) return;
+      var bc = vhead.querySelector('[data-h="mode-compact"]');
+      var bf = vhead.querySelector('[data-h="mode-full"]');
+      if (bc) bc.setAttribute("aria-pressed", String(!sidePref.wide));
+      if (bf) bf.setAttribute("aria-pressed", String(!!sidePref.wide));
+    }
+    function setWide(on) {
+      on = !!on;
+      if (!!sidePref.wide === on) { syncWideSeg(); return; }
+      if (isAgentsView() && side.offsetWidth >= SIDE_MIN) {
+        if (on) sidePref.w = Math.min(SIDE_MAX, side.offsetWidth);
+        else if (side.offsetWidth >= SIDE_WIDE_MIN) sidePref.wideW = side.offsetWidth;
+      }
+      sidePref.wide = on;
+      saveSidePref();
+      wins.forEach(function (w) { w.side?.applyWide?.(); w.side?.render?.(true); });
+      if (on) ledgerEnsure(true);
+      else if (!anyAgentsShown()) ledgerStop();
+    }
+    var width = function (w) {
+      var winW = tw.el.offsetWidth || 1400;
+      var wn = isWideNow();
+      var lo = wn ? Math.min(SIDE_WIDE_MIN, Math.max(360, winW - 64)) : SIDE_MIN;
+      var floatMode = wn && lab.classList.contains("ts-wide-float");
+      var railEl = lab.querySelector(":scope > .st-act");
+      var railW = railEl ? railEl.offsetWidth + 12 : 0;
+      var hi = wn
+        ? Math.max(lo, Math.min(SIDE_WIDE_MAX, floatMode ? winW - railW - 44 : winW - 420))
+        : SIDE_MAX;
+      var px = Math.round(Math.max(lo, Math.min(hi, w)));
+      side.style.width = px + "px";
+      if (!wn) side.style.setProperty("--ts-compact-w", px + "px");
+      else side.style.setProperty("--ts-compact-w", Math.round(Math.max(SIDE_MIN, Math.min(SIDE_MAX, sidePref.w || SIDE_W0))) + "px");
+      if (floatMode) lab.style.setProperty("--ts-wide-w", px + "px");
+      else lab.style.removeProperty("--ts-wide-w");
+    };
+    function applyWide() {
+      var on = isWideNow();
+      var winW = tw.el.offsetWidth || 1400;
+      var defWide = Math.min(760, Math.max(SIDE_WIDE_W0, Math.round(winW * 0.48)));
+      var wantW = on ? (sidePref.wideW || defWide) : (sidePref.w || SIDE_W0);
+      var shouldFloat = on && !lab.classList.contains("off") && winW > 0 && (winW - wantW < 440);
+      side.classList.toggle("ts-wide", on);
+      lab.classList.toggle("ts-wide-float", shouldFloat);
+      width(wantW);
+      var wh = side.querySelector(".ts-whead");
+      if (wh) wh.hidden = !on;
+      syncWideSeg();
+      if (tw.side && window.STUDIO) STUDIO.primarySidebarChanged(tw);
+      if (!shouldFloat && tw.ws && tw.ws.visible) tw.ws.visible().forEach(function (p) { if (p.check) p.check(); });
+    }
+    S.setView = function (viewId) {
+      var next = String(viewId || "tabs");
+      if (activeView === next) { applyWide(); return; }
+      activeView = next;
+      if (vhead) {
+        var isT = isTabsView();
+        vhead.classList.toggle("is-tabs-view", isT);
+        if (isT) vhead.classList.remove("is-searching");
+        var vt = vhead.querySelector(".st-vtitle");
+        if (vt) vt.textContent = isT ? "Tabs" : "Agent Sessions";
+        if (vfind) vfind.hidden = isT;
+      }
+      applyWide();
+      if (isWideNow() && S.shown && S.shown()) ledgerEnsure(false);
+      else {
+        if (!anyAgentsShown()) ledgerStop();
+        if (isAgentsView()) ledgerSeed();
+      }
+      if (isTabsView() || isAgentsView()) S.render(true);
+    };
+    S.takeLegacyTabsPref = function () {
+      if (!sidePref.runningOnly) return false;
+      delete sidePref.runningOnly;
+      saveSidePref();
+      return true;
+    };
+    S.applyWide = applyWide;
+    if (vhead) {
+      vhead.classList.toggle("is-tabs-view", isTabsView());
+      var vt0 = vhead.querySelector(".st-vtitle");
+      if (vt0) vt0.textContent = isTabsView() ? "Tabs" : "Agent Sessions";
+      if (vfind) vfind.hidden = isTabsView();
+    }
+    side.classList.toggle("ts-wide", isWideNow());
+    width(isWideNow() ? (sidePref.wideW || SIDE_WIDE_W0) : (sidePref.w || SIDE_W0));
+    if (isWideNow()) setTimeout(function () { applyWide(); ledgerEnsure(false); }, 80);
+    else if (isAgentsView() || rankColorEnabled() || (sidePref.sort && sidePref.sort !== "time")) setTimeout(function () { ledgerSeed(); }, 180);
     // 开着的边栏在窗口太窄时自己收起来（同 macOS 的边栏），宽回来再出来；窄的时候点按钮也能硬开
     var userOn = sidePref.on !== false, force = false, NARROW = 700;
     var narrow = function () { return tw.el.offsetWidth > 0 && tw.el.offsetWidth < NARROW; };
     function apply() {
       var on = userOn && (!narrow() || force);
       lab.classList.toggle("ts-drawer", on && narrow() && tw.el.offsetWidth < 600); // 手机那么窄：盖在上面，不挤编辑区
-      if (lab.classList.contains("off") === !on) return;
+      if (lab.classList.contains("off") === !on) { if (on && isWideNow()) applyWide(); return; }
       lab.classList.toggle("off", !on);
+      if (isWideNow()) applyWide();
       if (on && S.revealTree) S.revealTree();
+      if (on && isWideNow()) ledgerEnsure(false);
+      else if (!anyAgentsShown()) ledgerStop();
       if (tw.side && window.STUDIO) STUDIO.primarySidebarChanged(tw);
     }
     S.shown = function () { return !lab.classList.contains("off"); };
     // 很窄的屏幕（iPhone）：边栏盖在编辑区上面（panes.css 的 .ts-drawer）；点了里面的会话、点到编辑区，就收回去（下次点图标再拉出来）
     S.dismiss = function () { if (force && narrow()) { force = false; apply(); } };
-    main.addEventListener("pointerdown", function () { if (lab.classList.contains("ts-drawer")) S.dismiss(); }, true);
+    main.addEventListener("pointerdown", function () {
+      if (lab.classList.contains("ts-drawer")) S.dismiss();
+      else if (lab.classList.contains("ts-wide-float")) S.toggle(false);
+    }, true);
+    side.addEventListener("keydown", function (e) {
+      if (e.key === "Escape" && lab.classList.contains("ts-wide-float") && !e.target.closest("input, textarea")) {
+        e.preventDefault(); e.stopPropagation(); S.toggle(false);
+      }
+    });
     S.toggle = function (on) {
       if (on === undefined && userOn && !S.shown()) { force = true; return apply(); } // 窄了自己收起来的：这次硬开
       userOn = on === undefined ? !S.shown() : !!on;
@@ -9897,14 +15164,20 @@
         grip.removeEventListener("pointerup", up);
         grip.removeEventListener("pointercancel", up);
         tw.el.classList.remove("ts-resizing");
-        sidePref.w = side.offsetWidth;
+        if (isWideNow()) sidePref.wideW = side.offsetWidth;
+        else sidePref.w = side.offsetWidth;
         saveSidePref();
       };
       grip.addEventListener("pointermove", move);
       grip.addEventListener("pointerup", up);
       grip.addEventListener("pointercancel", up);
     });
-    grip.addEventListener("dblclick", function () { width(SIDE_W0); delete sidePref.w; saveSidePref(); S.render(true); });
+    grip.addEventListener("dblclick", function () {
+      if (isWideNow()) { width(SIDE_WIDE_W0); delete sidePref.wideW; }
+      else { width(SIDE_W0); delete sidePref.w; }
+      saveSidePref();
+      S.render(true);
+    });
 
     // ---- 画：拼成终端的行（ANSI），交给 TTU 转 HTML；每个 agent 一块（两行），块上记着它的 id ----
     function measure() {
@@ -9975,7 +15248,7 @@
       out += "\n" + '<span class="ts-act" data-act="new">' + head(DIMC + " + 新建 Agent" + RESET) + "</span>\n" +
         (archived ? '<span class="ts-act" data-act="back">' + head(DIMC + " ← 全部 Agent" + RESET) + "</span>" : na ? '<span class="ts-act" data-act="archived">' + head(DIMC + " 已归档 " + na + RESET) + "</span>" : "");
       list.classList.toggle("ttu-light", light);
-      if (out !== lastHtml) { lastHtml = out; list.innerHTML = out; }
+      if (out !== lastHtml) { var top = list.scrollTop; lastHtml = out; list.innerHTML = out; list.scrollTop = top; }
     };
     // ---- Paimon Terminal：目录树（同 VS Code 的资源管理器）——能展开的都能折叠（▾ / ▸），新建、刷新、全部折叠在标题行右边 ----
     //   ▾ Paimon · N agents                 +  ⊟
@@ -10197,8 +15470,8 @@
         var n = String(name || "").toLowerCase();
         return qToks.every(function (t) { return n.indexOf(t) >= 0; }) || (qLow.length >= 4 && /^[0-9a-f-]+$/.test(qLow) && String(id || "").toLowerCase().indexOf(qLow) === 0);
       };
-      var marks = function (text, col) { // 名字 → 几段 [字, 颜色]：搜到的那几段加上 HLC
-        text = String(text == null ? "" : text);
+      var marks = function (text, col) { // 会话名可能取自多行消息，先排成一行，再给搜索命中的字着色。
+        text = String(text ?? "").replace(/[\s\u0085]+/g, " ").trim();
         var low = text.toLowerCase(), on = [], out0 = [], cur0 = "", hl = false;
         if (!qToks.length || low.length !== text.length) return [[text, col]];
         qToks.forEach(function (t) { for (var i = low.indexOf(t); i >= 0; i = low.indexOf(t, i + t.length)) for (var j = i; j < i + t.length; j++) on[j] = 1; });
@@ -10221,7 +15494,7 @@
         return [];
       };
       var filterAct = function (sec) { return ["only-" + sec, only(sec) ? "\uE023" : "\uE022", only(sec) ? "显示全部" : "显示运行中或已打开"]; };
-      var headActs = function (sec) { return newActs(sec).concat([filterAct(sec), ["fold-" + sec, "\uE024", "全部折叠"]]); };
+      var headActs = function (sec) { return newActs(sec).concat(sidePref.flat ? [filterAct(sec)] : [filterAct(sec), ["fold-" + sec, "\uE024", "全部折叠"]]); };
       // ---- 界面字是比例字（html.st-uiprop：设置 › 界面字体 = 系统字体）：树不用等宽格子画，一行一行的 DOM（同「文件」视图：缩进一层 16px、展开箭头一格、
       //   图标一格、名字从同一列开始（放不下就 …）、右边时间；样子在 fonts.css）。行的 class、data-* 和等宽那种一样，点、键盘、拖、右键、翻译都照旧 ----
       var dom = root.classList.contains("st-uiprop");
@@ -10252,8 +15525,9 @@
         };
         var CHV = { "": "ts-chev r", "": "ts-chev d" }, ACTIC = { "": "ts-ic filter", "": "ts-ic filter on", "": "ts-ic collapse", "": "ts-ic newagent", "": "ts-ic newfolder", "": "ts-ic newsess" };
         var FOLD_IC = '<span class="ts-dic ts-dfold">' + (TREE_IC.folder || "") + "</span>";
+        var SIDE_PIN_SVG = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.8 3.7h6.4"/><path class="pin-head" d="M5.9 3.7h4.2v2.8c1.35.5 2.3 1.5 2.3 2.8H3.6c0-1.3.95-2.3 2.3-2.8V3.7z"/><path d="M8 9.3v4.2"/></svg>';
         // 没有文件夹图标的那几种标题行（已固定、已归档、自己分的组、Paimon 的卷）也放一个图标：名字和同一层的文件夹对齐（data-ic）
-        var ROW_IC = { pin: window.STUDIO.menuIcons().pin,
+        var ROW_IC = { pin: SIDE_PIN_SVG,
           arch: TIC('<rect x="2" y="3" width="12" height="3" rx=".8"/><path d="M3.2 6v6.2c0 .5.4.9.9.9h7.8c.5 0 .9-.4.9-.9V6M6.5 8.6h3"/>'), grp: TREE_IC.folder,
           disk: TIC('<rect x="1.8" y="4.4" width="12.4" height="7.2" rx="1.6"/><path d="M1.8 8.6h12.4M11.4 10.2h.01"/>'), cloud: TIC('<path d="M4.6 12.4h7a2.8 2.8 0 0 0 .4-5.6A3.8 3.8 0 0 0 4.7 6a3 3 0 0 0-.1 6.4z"/>') };
         var parse = function (segs) { // 几段（[字, 颜色]）→ 第几层（行首两个空格一层）、展开箭头、图标（✻ ◎）、名字
@@ -10292,37 +15566,180 @@
             (edit.err ? '<span class="st-ferr ts-err' + (dir || x.dis ? "" : " ts-errl") + '" style="--d:' + x.d + '">' + escHtml(edit.err) + "</span>\n" : "");
         };
       }
-      const originPin = '<i class="ts-origin-pin" aria-label="' + tt("置顶", "Pinned") + '">' + (window.STUDIO?.menuIcons?.().pin || "") + '</i>';
+      const focusPinSvg = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.8 3.7h6.4"/><path class="pin-head" d="M5.9 3.7h4.2v2.8c1.35.5 2.3 1.5 2.3 2.8H3.6c0-1.3.95-2.3 2.3-2.8V3.7z"/><path d="M8 9.3v4.2"/></svg>';
+      const originPin = '<i class="ts-origin-pin" aria-label="' + tt("置顶", "Pinned") + '">' + focusPinSvg + '</i>';
       var pinnedRows = [];
-      function addPin(time, html) { pinnedRows.push({time: Number(time) || 0, html: html.replace(originPin, "")}); }
+      function addPin(pinTime, html, id, active, at) {
+        pinnedRows.push({ pinTime: Number(pinTime) || 0, html: html.replace(originPin, ""), id: id || "", active: !!active, at: Number(at) || 0 });
+      }
       const paneBySession = openSessionPanes();
-      function sessionRow(id, segments, time, leaf, active) {
+      const curActiveAid = tw.ws && tw.ws.active && tw.ws.active.program && tw.ws.active.program.agentId;
+      if (curActiveAid) noteSessionOpened(curActiveAid);
+      function openedCellHtml(id, pane) {
+        if (typeof id !== "string" || id.startsWith("tm:")) return '<span class="ts-op"><span class="ts-lg-empty">–</span></span>';
+        if (pane && pane === tw.ws.active) return '<span class="ts-op">' + tt("当前", "now") + "</span>";
+        var ot = getSessionOpened(id);
+        return '<span class="ts-op">' + (ot > 0 ? escHtml(agoCN(ot)) : '<span class="ts-lg-empty">–</span>') + "</span>";
+      }
+      function sessionRow(id, segments, time, leaf, active, readOnly, connIcon) {
         const pane = typeof id === "string" ? paneBySession.get(id) : id;
+        const isReadOnly = !!readOnly || !!pane?.program?.rt?.readOnly;
         const indicator = pane && window.TSU_BROWSER?.paneIndicator(pane);
         const closedSession = !pane && typeof id === "string" && !id.startsWith("tm:");
-        const closedDot = closedSession && !active ? '<b class="tab-finished-dot ts-inactive-dot" aria-hidden="true"></b>' : "";
-        const dot = indicator?.dot || closedDot, showTime = !indicator?.dot || indicator.showTime;
+        const readOnlyDot = isReadOnly ? '<b class="tab-finished-dot ts-readonly-dot" aria-hidden="true"></b>' : "";
+        const activeDot = !isReadOnly && !pane && active ? '<b class="tab-finished-dot tab-working-dot" aria-label="运行中"></b>' : "";
+        const closedDot = !isReadOnly && closedSession && !active ? '<b class="tab-finished-dot ts-inactive-dot" aria-hidden="true"></b>' : "";
+        const dot = isReadOnly ? readOnlyDot : (indicator?.dot || activeDot || closedDot), showTime = isReadOnly || !indicator?.dot || indicator.showTime;
+        const wideCols = isWideNow();
         if (dom) {
           const parsed = parse(segments);
-          return '<span class="ts-dl" style="--d:' + Math.max(0, parsed.d - 1) + '"><span class="ts-dic ts-status-slot">' + (dot || "") + '</span><span class="ts-dn">' + parsed.label + '</span><span class="ts-dt">' + (showTime ? ansiHtml(time) : "") + '</span></span>';
+          const lg = wideCols ? ledgerHtml(id, enLang()) : "";
+          const op = wideCols ? openedCellHtml(id, pane) : "";
+          const rk = !wideCols && rankColorEnabled() ? ledgerSessionRank(id) : 0;
+          const dnCls = rk > 0 ? "ts-dn ts-rank-tint ts-lg-r" + rk : "ts-dn";
+          const dtHtml = showTime ? ansiHtml(time) : (wideCols && typeof id === "string" && !id.startsWith("tm:") ? ansiHtml(DIMC + tt("活跃中", "Active") + RESET) : "");
+          if (connIcon) {
+            return '<span class="ts-dl" style="--d:' + Math.max(0, parsed.d - 1) + '"><span class="ts-dic ts-conn-slot">' + connIcon + '</span><span class="' + dnCls + '">' + parsed.label + '</span>' + lg + (dot ? '<span class="ts-dic ts-status-slot ts-status-right">' + dot + '</span>' : "") + '<span class="ts-dt">' + dtHtml + '</span>' + op + "</span>";
+          }
+          return '<span class="ts-dl" style="--d:' + Math.max(0, parsed.d - 1) + '"><span class="ts-dic ts-status-slot">' + (dot || "") + '</span><span class="' + dnCls + '">' + parsed.label + '</span>' + lg + '<span class="ts-dt">' + dtHtml + '</span>' + op + "</span>";
         }
-        return dot ? HR(segments, showTime ? "● " + time : "●", leaf).replace(/●(?=[^●]*$)/, () => dot) : HR(segments, time, leaf);
+        const recTxt = wideCols && typeof id === "string" && ledger.rows[id]
+          ? DIMC + "in" + fmtLedgerTok(ledger.rows[id][0]) + " out" + fmtLedgerTok(ledger.rows[id][1]) + " cache" + fmtLedgerTok(ledger.rows[id][2]) + "  " + RESET : "";
+        const txtTime = showTime ? time : (wideCols && typeof id === "string" && !id.startsWith("tm:") ? DIMC + tt("活跃中", "Active") + RESET : "");
+        return dot ? HR(segments, recTxt + (txtTime ? "● " + txtTime : "●"), leaf).replace(/●(?=[^●]*$)/, () => dot) : HR(segments, recTxt + txtTime, leaf);
       }
       var out = "", all = A.list(), st = {}, openIds = new Set(paneBySession.keys());
       all.forEach(function (a) { st[a.id] = agentStatus(a); });
       order = ["f", "b", "o"].reduce(function (acc, g) { return acc.concat(all.filter(function (a) { return st[a.id].g === g; }).sort(function (x, y) { return (y.active || 0) - (x.active || 0); })); }, []);
-      const filterButton = vhead.querySelector('[data-h="running"]');
-      filterButton.setAttribute("aria-pressed", String(!!sidePref.runningOnly));
-      filterButton.title = sidePref.runningOnly ? tt("显示全部", "Show all") : tt("显示运行中或已打开", "Show running or open");
-      filterButton.firstElementChild.classList.toggle("on", !!sidePref.runningOnly);
-      vhead.querySelector('[data-h="collapse"]').disabled = !!sidePref.runningOnly;
-      if (sidePref.runningOnly) {
+      const tabsMode = isTabsView();
+      const wideColsNow = isWideNow();
+      const sortMode = sidePref.sort || "time";
+      const sortActFirst = sidePref.sortActiveFirst !== false;
+      const flatMode = sidePref.flat !== false;
+      function isShownActive(id, activeFlag) {
+        var p = typeof id === "string" ? paneBySession.get(id) : id;
+        if (p && !p.program?.rt?.readOnly) {
+          var ind = window.TSU_BROWSER?.paneIndicator?.(p);
+          if (ind && ind.dot && !ind.showTime) return true;
+        }
+        return !!activeFlag;
+      }
+      function cmpBySort(idA, idB, actA, actB, tA, tB) {
+        if (sortMode === "opened") {
+          var oa = idA === curActiveAid ? Number.MAX_SAFE_INTEGER : getSessionOpened(idA);
+          var ob = idB === curActiveAid ? Number.MAX_SAFE_INTEGER : getSessionOpened(idB);
+          if (ob !== oa) return ob - oa;
+          return (tB || 0) - (tA || 0);
+        }
+        if (sortActFirst) {
+          var saA = isShownActive(idA, actA), saB = isShownActive(idB, actB);
+          if (saA !== saB) return saB ? 1 : -1;
+          if (saA && !!actA !== !!actB) return actB ? 1 : -1;
+        }
+        if (sortMode === "time") return (tB || 0) - (tA || 0);
+        var d = ledgerSortVal(idB, sortMode) - ledgerSortVal(idA, sortMode);
+        if (d) return d;
+        if (sortMode === "total") {
+          var dc = ledgerSortVal(idB, "cache") - ledgerSortVal(idA, "cache");
+          if (dc) return dc;
+        }
+        return (tB || 0) - (tA || 0);
+      }
+      if (vhead) {
+        vhead.classList.toggle("is-tabs-view", tabsMode);
+        var vtEl = vhead.querySelector(".st-vtitle");
+        if (vtEl) {
+          var wantTitle = tabsMode ? "Tabs" : "Agent Sessions";
+          if (vtEl.textContent !== wantTitle) vtEl.textContent = wantTitle;
+        }
+        if (vfind) vfind.hidden = tabsMode;
+      }
+      // 归档会话按目录分组辅助函数（压缩目录树用于 cc/pi，平铺目录用于 cx/agy）
+      function drawArchTree(items, opts) {
+        var topA = { kids: {}, items: [] };
+        items.forEach(function (x) {
+          var parts = opts.tl(x.cwd || "?").split("/"), nd = topA, at = "";
+          if (parts[0] === "") parts[0] = "/";
+          parts.filter(Boolean).forEach(function (sg) {
+            at = !at ? sg : at === "/" ? "/" + sg : at + "/" + sg;
+            nd = nd.kids[sg] || (nd.kids[sg] = { name: sg, path: at, kids: {}, items: [] });
+          });
+          nd.items.push(x);
+        });
+        (function statA(nd) {
+          nd.list = Object.keys(nd.kids).map(function (k) { return nd.kids[k]; });
+          nd.list.forEach(statA);
+          nd.total = nd.items.length + nd.list.reduce(function (t, c) { return t + c.total; }, 0);
+          nd.t = nd.items.concat(nd.list).reduce(function (t, c) { return Math.max(t, c.t || c.mtime || 0); }, 0);
+          nd.sv = sortMode === "time" ? 0 : Math.max(
+            nd.items.reduce(function (m, x) { return Math.max(m, ledgerSortVal(opts.keyOf(x), sortMode)); }, 0),
+            nd.list.reduce(function (m, c) { return Math.max(m, c.sv || 0); }, 0)
+          );
+          nd.list.sort(function (a, b) { return (sortMode !== "time" ? (b.sv - a.sv) : 0) || b.t - a.t; });
+        })(topA);
+        var collapseTop = topA.list.length > 1 && items.length > 12;
+        function walkA(nd, depth) {
+          while (!nd.items.length && nd.list.length === 1) {
+            var c = nd.list[0];
+            nd = { name: nd.name === "/" ? "/" + c.name : nd.name + "/" + c.name, path: c.path, items: c.items, list: c.list, total: nd.total, t: nd.t };
+          }
+          var fk = opts.prefix + nd.path, def = depth > 1 || collapseTop, ind = "  " + "  ".repeat(depth);
+          var realDir = nd.path && nd.path !== "?" ? nd.path.replace(/^~(?=\/|$)/, opts.home || "") : "";
+          var dirAttr = realDir ? ' data-dir="' + escHtml(realDir) + '" title="' + escHtml(realDir) + '"' : ' data-ic="grp"';
+          out += row("ts-fold", foldAt(fk, def) + groupMembers(fk, function () { return directoryMembers(nd, opts.keyOf); }) + dirAttr, [[ind + chev(fk, def), ""], [nd.name + " (" + nd.total + ")", DIMC]]);
+          if (folded(fk, def) && !qToks.length) return;
+          nd.list.forEach(function (c) { walkA(c, depth + 1); });
+          nd.items.slice().sort(opts.sort).forEach(function (x) { out += opts.row(x, ind); });
+        }
+        topA.list.forEach(function (c) { walkA(c, 1); });
+      }
+      function drawArchDirs(items, opts) {
+        var map = new Map();
+        items.forEach(function (x) {
+          var dir = opts.dirOf(x);
+          if (!map.has(dir)) map.set(dir, []);
+          map.get(dir).push(x);
+        });
+        var entries = Array.from(map.entries()).map(function (pair) {
+          var list = opts.sort ? pair[1].slice().sort(opts.sort) : pair[1];
+          var latest = list.reduce(function (m, x) { return Math.max(m, opts.timeOf(x) || 0); }, 0);
+          var maxSv = sortMode === "time" ? 0 : list.reduce(function (m, x) { return Math.max(m, ledgerSortVal(opts.keyOf(x), sortMode)); }, 0);
+          return { dir: pair[0], list: list, latest: latest, maxSv: maxSv };
+        });
+        entries.sort(function (a, b) { return (sortMode !== "time" ? (b.maxSv - a.maxSv) : 0) || b.latest - a.latest || a.dir.localeCompare(b.dir); });
+        var collapseTop = entries.length > 1 && items.length > 12;
+        entries.forEach(function (ent) {
+          var fk = opts.prefix + ent.dir, lbl = opts.labelOf(ent.dir);
+          var dirAttr = ent.dir && ent.dir !== "?" ? ' data-dir="' + escHtml(ent.dir) + '" title="' + escHtml(ent.dir) + '"' : ' data-ic="grp"';
+          out += row("ts-fold", foldAt(fk, collapseTop) + groupMembers(fk, function () { return ent.list.map(opts.keyOf); }) + dirAttr, [["    " + chev(fk, collapseTop), ""], [lbl + " (" + ent.list.length + ")", DIMC]]);
+          if (folded(fk, collapseTop) && !qToks.length) return;
+          ent.list.forEach(function (x) { out += opts.row(x); });
+        });
+      }
+      const wideHdr = side.querySelector(".ts-whead");
+      if (wideHdr) {
+        wideHdr.hidden = !wideColsNow;
+        wideHdr.classList.toggle("is-flat-run", false);
+        if (wideColsNow) {
+          const syncNote = ledger.pending > 0 ? '<span class="ts-wh-sync">' + tt("同步中…", "Syncing…") + "</span>" : "";
+          const mkCol = (cls, mode, lbl, tip) => '<span class="' + cls + (sortMode === mode ? " on" : "") + '" data-sort="' + mode + '" title="' + escHtml(tip) + '">' + lbl + (sortMode === mode ? " ↓" : "") + "</span>";
+          const hdrHtml = '<span class="ts-wh-name">' + tt("会话", "Session") + syncNote + '</span>' +
+            '<span class="ts-ledger ts-wh-lg">' +
+              mkCol("ts-lg-c", "in", "in", tt("按输入 Token 排序（不含缓存读）", "Sort by input tokens")) +
+              mkCol("ts-lg-c ts-lg-out", "out", "out", tt("按输出 Token 排序", "Sort by output tokens")) +
+              mkCol("ts-lg-c ts-lg-cache", "cache", "cache", tt("按缓存读排序", "Sort by cache read")) +
+            '</span>' +
+            mkCol("ts-dt", "time", tt("活跃", "Time"), tt("按最近活跃排序", "Sort by recent activity")) +
+            mkCol("ts-op", "opened", tt("最近打开", "Opened"), tt("按最近打开排序", "Sort by last opened"));
+          if (wideHdr.dataset.h !== hdrHtml) { wideHdr.dataset.h = hdrHtml; wideHdr.innerHTML = hdrHtml; }
+        }
+      }
+      if (tabsMode) {
         const entries = new Map(), aliases = ccExt().name;
         function add(id, title, at, live, busy) {
           const pane = paneBySession.get(id);
           if (!pane && !live) return;
           const name = aliases[id] || title || pane?.title() || id;
-          if (!qHit(name, id.split(":").pop())) return;
           const working = !!busy || !!(pane && window.TSU_BROWSER?.tabActive(pane));
           entries.set(id, {id, name, at:Number(at) || Date.parse(at) || 0, working, pane});
         }
@@ -10343,15 +15760,74 @@
         if (window.TSU_DSH?.enabled()) for (const x of TSU_DSH.list()) add("dsh:" + x.id,x.title,x.updated,x.running,x.running);
         if (window.TSU_TEYVAT && window.TSU_CONNECTORS?.on("teyvat")) for (const x of TSU_TEYVAT.list()) add("ty:" + x.id,x.name,x.mtime,x.running,x.state === "working");
         for (const [id,pane] of paneBySession) if (!entries.has(id)) add(id,pane.title(),0,false,false);
-        const rows = Array.from(entries.values()).sort((a,b) => b.working - a.working || b.at - a.at || a.id.localeCompare(b.id));
-        for (const entry of rows) {
-          const {id,name,at,pane} = entry;
+        const rows = Array.from(entries.values()).sort((a,b) =>
+          sortMode === "time"
+            ? (b.working - a.working || b.at - a.at || a.id.localeCompare(b.id))
+            : (cmpBySort(a.id, b.id, a.working, b.working, a.at, b.at) || a.id.localeCompare(b.id)));
+        const flatConnIcon = function (id) {
+          const k = /^(cc|cx|pi|agy|dsh|ty|tm):/.exec(id)?.[1];
+          const logoKey = { cc: "claude", cx: "codex", pi: "pi", agy: "agy", dsh: "dsh", ty: "teyvat" }[k];
+          const logo = logoKey ? window.TSU_LOGOS?.[logoKey] : k === "tm" ? window.STUDIO?.menuIcons?.().term : window.TSU_LOGOS?.paimon;
+          if (logo) return '<i class="ts-ccl ts-cxl">' + logo + "</i>";
+          if (!k) {
+            const src = (window.TSU_LOGOS && TSU_LOGOS.paimonSrc) || "img/paimon.png";
+            return '<i class="ts-pml"><img src="' + src + '" alt="" draggable="false"></i>';
+          }
+          return "";
+        };
+        const renderRunRow = function (entry) {
+          const {id, name, at, pane} = entry;
           const prefix = /^(cc|cx|pi|agy|ty):/.exec(id)?.[1], attr = prefix || "id";
-          const segs = [["  ", ""]].concat(marks(name,pane ? BOLD : ""));
-          out += '<span class="ts-it' + (pane === tw.ws.active ? " cur" : "") + '" data-' + attr + '="' +
-            escHtml(prefix ? id.slice(prefix.length + 1) : id) + '">' + sessionRow(id,segs,at ? DIMC + agoCN(at) + RESET : "",true,entry.working) + "</span>\n";
+          const segs = [["  ", ""]].concat(marks(name, ""));
+          const pinned = !!(pane && pane.tabPinned);
+          const pinSlot = pane
+            ? '<button type="button" class="ts-tabpin' + (pinned ? " on" : "") + '" data-tpin="' + escHtml(id) + '" title="' + escHtml(pinned ? tt("取消固定标签页", "Unpin tab") : tt("固定标签页", "Pin tab")) + '" aria-label="' + escHtml(pinned ? tt("取消固定标签页", "Unpin tab") : tt("固定标签页", "Pin tab")) + '">' + focusPinSvg + "</button>"
+            : '<span class="ts-tabpin is-empty" aria-hidden="true"></span>';
+          return '<span class="ts-it ts-run-it' + (pane === tw.ws.active ? " cur" : "") + (pinned ? " is-tab-pinned" : "") + '" data-' + attr + '="' +
+            escHtml(prefix ? id.slice(prefix.length + 1) : id) + '">' + pinSlot + sessionRow(id, segs, at ? DIMC + agoCN(at) + RESET : "", true, entry.working, false, flatConnIcon(id)) + "</span>\n";
+        };
+        const defaultGroupName = function (g, idx) {
+          if (g.name && String(g.name).trim()) return String(g.name).trim();
+          return tt("视图组 " + (idx + 1), "Group " + (idx + 1));
+        };
+        const wsGroups = (tw.ws && tw.ws.groups ? tw.ws.groups() : []).slice();
+        const entryByPane = new Map();
+        for (const entry of entries.values()) { if (entry.pane) entryByPane.set(entry.pane, entry); }
+        const usedIds = new Set();
+        const grpSections = [];
+        wsGroups.forEach(function (g, idx) {
+          const listInG = [];
+          (g.editors || []).forEach(function (p) {
+            const hit = entryByPane.get(p);
+            if (hit && !usedIds.has(hit.id)) { usedIds.add(hit.id); listInG.push(hit); }
+          });
+          if (!listInG.length) return;
+          listInG.sort(function (a, b) {
+            const pa = a.pane?.tabPinned ? 1 : 0, pb = b.pane?.tabPinned ? 1 : 0;
+            return pb - pa;
+          });
+          grpSections.push({ g, idx, items: listInG });
+        });
+        const bgItems = rows.filter(e => !usedIds.has(e.id));
+        const chevSvg = '<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 4.5L6 7l2.5-2.5"/></svg>';
+        for (const sec of grpSections) {
+          const fk = "vg:" + sec.g.id, isFold = folded(fk, false);
+          const defNm = defaultGroupName({ name: "" }, sec.idx);
+          const shownNm = (sec.g.name && String(sec.g.name).trim()) || defNm;
+          const isActG = sec.g === tw.ws.group;
+          out += '<div class="ts-row ts-vgrp-head' + (isActG ? " is-active-grp" : "") + (isFold ? " is-folded" : "") + '" data-fold="' + escHtml(fk) + '">' +
+            '<span class="ts-vgrp-chev">' + chevSvg + "</span>" +
+            '<span class="ts-vgrp-name" data-vgrp-rename="' + sec.g.id + '" data-vgrp-def="' + escHtml(defNm) + '" title="' + escHtml(tt("点击重命名视图组", "Click to rename tab group")) + '">' + escHtml(shownNm) + "</span></div>\n";
+          if (!isFold) for (const entry of sec.items) out += renderRunRow(entry);
         }
-        if (!out && !treeQ) out = H(DIMC + tt("无运行中或已打开的会话","No running or open sessions") + RESET);
+        if (bgItems.length) {
+          const fkBg = "vg:bg", isFoldBg = folded(fkBg, false);
+          out += '<div class="ts-row ts-vgrp-head is-bg-grp' + (isFoldBg ? " is-folded" : "") + '" data-fold="' + fkBg + '">' +
+            '<span class="ts-vgrp-chev">' + chevSvg + "</span>" +
+            '<span class="ts-vgrp-label">' + escHtml(tt("后台运行", "Background")) + "</span></div>\n";
+          if (!isFoldBg) for (const entry of bgItems) out += renderRunRow(entry);
+        }
+        if (!out) out = H(DIMC + tt("无运行中或已打开的会话","No running or open sessions") + RESET);
         return paintTree(out);
       }
       // ---- Paimon（连接器：关了整区不画，新建 Agent / 文件夹的按钮在它的标题上，一起没有）----
@@ -10384,7 +15860,7 @@
           if (edit && edit.kind === "rename" && edit.id === a.id) return pmLogoIn(editRow(depth, icC + pmk + " " + RESET), a.id);
           return pmLogoIn('<span class="ts-it' + (a.id === h.cur ? " cur" : "") + (cutBuf && cutBuf.cut && cutBuf.id === a.id ? " ts-cut" : "") + '" data-id="' + a.id + '">' + (a.pinned ? originPin : "") + sessionRow(a.id, [[ind(depth), ""], [pmk + " ", icC]].concat(marks(a.name, nameC), [[".agent", FAINT]]), DIMC + st[a.id].time + RESET, true, st[a.id].g !== "o") + "</span>\n", a.id);
         };
-        pmHits.filter(a => a.pinned).forEach(a => addPin(a.pinnedAt, agentRow(a, 1)));
+        pmHits.filter(a => a.pinned).forEach(a => addPin(a.pinnedAt, agentRow(a, 1), a.id, st[a.id].g !== "o", a.active || 0));
         var level = function (vol, p, depth) { // 这一层：新建的输入框、子文件夹、住在这一层的 agent
           if (edit && (edit.kind === "agent" || edit.kind === "folder") && edit.vol === vol && edit.path === p) out += pmLogoIn(editRow(depth, edit.kind === "folder" ? " " : DIMC + "\uE031 " + RESET));
           (A.folders ? A.folders(vol) : []).filter(function (q) { return vpParent(q) === p; }).forEach(function (q) {
@@ -10396,7 +15872,11 @@
           });
           shownPm.filter(function (a) { return A.volOf(a.id) === vol && (a.path || "") === p; }).forEach(function (a) { out += agentRow(a, depth); });
         };
-        if (!folded("pm")) (A.volumes ? A.volumes() : [{ id: "cloud", label: "Cloud", here: true }]).forEach(function (v) { // 卷：这台 Mac、Cloud、别的 Mac（这台够不着的淡一点）
+        if (!folded("pm") && flatMode) {
+          shownPm.slice().sort(function (a, b) {
+            return cmpBySort(a.id, b.id, st[a.id].g !== "o", st[b.id].g !== "o", a.active || 0, b.active || 0);
+          }).forEach(function (a) { out += agentRow(a, 1); });
+        } else if (!folded("pm")) (A.volumes ? A.volumes() : [{ id: "cloud", label: "Cloud", here: true }]).forEach(function (v) { // 卷：这台 Mac、Cloud、别的 Mac（这台够不着的淡一点）
           if (only("pm") && !busyIn(v.id, "") || !hitIn(v.id, "")) return;
           var k = dirKey(v.id, "");
           out += row("ts-fold ts-vol", foldAt(k, false) + ' data-vol="' + escHtml(v.id) + '" data-vdir="" data-ic="' + (v.id === "cloud" ? "cloud" : "disk") + '"', [["  " + chev(k, false), ""], [v.label, v.here ? "" : DIMC]]);
@@ -10404,8 +15884,13 @@
         });
         var arch = only("pm") ? [] : pmArchHits || A.archived();
         if (!folded("pm") && arch.length) {
-          out += row("ts-fold", foldAt("pm:arch", true) + ' data-ic="arch"', [["  " + chev("pm:arch", true), ""], ["已归档", DIMC]]);
-          if (!folded("pm:arch", true)) arch.forEach(function (a) { out += pmLogoIn('<span class="ts-it" data-id="' + a.id + '">' + (a.pinned ? originPin : "") + sessionRow(a.id, [["    ", ""], ["\uE031 ", DIMC]].concat(marks(a.name, DIMC)), DIMC + agoCN(a.archivedAt || a.active) + RESET, true) + "</span>\n"); });
+          out += row("ts-fold", foldAt("pm:arch", true) + ' data-ic="arch"', [["  " + chev("pm:arch", true), ""], [tt("已归档", "Archived") + " (" + arch.length + ")", DIMC]]);
+          if (!folded("pm:arch", true) || qToks.length) {
+            var drawPmArch = function (a, sp) { out += pmLogoIn('<span class="ts-it" data-id="' + a.id + '">' + (a.pinned ? originPin : "") + sessionRow(a.id, [[sp, ""], ["\uE031 ", DIMC]].concat(marks(a.name, DIMC)), DIMC + agoCN(a.archivedAt || a.active) + RESET, true) + "</span>\n"); };
+            if (!flatMode && arch.some(function (a) { return !!a.path; })) {
+              drawArchDirs(arch, { prefix: "pm:arch:dir:", dirOf: function (a) { return a.path || ""; }, labelOf: function (d) { return d || tt("根目录", "Root"); }, timeOf: function (a) { return a.archivedAt || a.active || 0; }, keyOf: function (a) { return a.id; }, sort: function (a, b) { return cmpBySort(a.id, b.id, false, false, a.archivedAt || a.active || 0, b.archivedAt || b.active || 0); }, row: function (a) { drawPmArch(a, "      "); return ""; } });
+            } else arch.slice().sort(function (a, b) { return cmpBySort(a.id, b.id, false, false, a.archivedAt || a.active || 0, b.archivedAt || b.active || 0); }).forEach(function (a) { drawPmArch(a, "    "); });
+          }
         }
       }
       // ---- Claude Code（扩展）：按目录分组 ----
@@ -10419,7 +15904,10 @@
         var ccKey = function (x) { return "cc:" + x.id; };
         var ccPin = ccL.filter(function (x) { return EXTc.pin[ccKey(x)] && !EXTc.arch[ccKey(x)]; }), ccArch = ccL.filter(function (x) { return EXTc.arch[ccKey(x)]; });
         var ccGrpOf = function (x) { return !EXTc.arch[ccKey(x)] && EXTc.group && EXTc.group[ccKey(x)] || ""; }, UNR = ccUnread(); // 自己分的组（会话菜单「移到分组」）；未读（蓝点）
-        var ccOrder = function (a, b) { return ({ f: 0, b: 1, o: 2 }[grp(a)] - { f: 0, b: 1, o: 2 }[grp(b)]) || b.mtime - a.mtime; };
+        var ccLiveAct = function (x) { return !!(x.live && ["busy", "waiting", "needs"].includes(x.live.status)); };
+        var ccOrder = function (a, b) {
+          return cmpBySort(ccKey(a), ccKey(b), ccLiveAct(a), ccLiveAct(b), a.mtime || 0, b.mtime || 0);
+        };
         // 行里占位的那个字（\uE030）换成 Claude 的标志：等宽的树里占一格，界面字是比例字的树里在图标那一格（parse 认它）
         //   在答的一明一暗：每个会话自己的快慢、起点（data-bid，画完见 breathSync）——一排一起同步呼吸很吓人
         var ccLogoIn = function (html, busy, id) { var L0 = window.TSU_LOGOS && TSU_LOGOS.claude; return L0 ? String(html).replace(/\uE030/g, '<i class="ts-ccl' + (busy ? " busy" : "") + '"' + (busy && id ? ' data-bid="' + escHtml(id) + '"' : "") + ">" + L0 + "</i>") : String(html).replace(/\uE030/g, ""); };
@@ -10435,7 +15923,7 @@
           var ccNm = EXTc.name["cc:" + x.id] || x.title, ccTag = window.TSU_CLAUDE && TSU_CLAUDE.dupTag ? TSU_CLAUDE.dupTag(x.id, ccNm) : ""; // 同名的：名字后面淡淡地带短 id
           return '<span class="ts-it' + (isCur ? " cur" : "") + '" data-cc="' + x.id + '">' + (EXTc.pin[ccKey(x)] ? originPin : "") + ccLogoIn(sessionRow(ccKey(x), [[ind + "  ", ""], [icc, iccC]].concat(marks(ccNm, x.dimTitle && !EXTc.name["cc:" + x.id] && !nameC ? DIMC : nameC), ccTag ? [[" " + ccTag, DIMC]] : [], unDot), DIMC + when + RESET, true, busy || ["waiting","needs"].includes(x.live?.status)), busy, x.id) + "</span>\n";
         };
-        ccPin.forEach(x => addPin(EXTc.pin[ccKey(x)], ccRow(x, "  ")));
+        ccPin.forEach(x => addPin(EXTc.pin[ccKey(x)], ccRow(x, "  "), ccKey(x), ccLiveAct(x), x.mtime || 0));
         if (!folded("cc")) {
           var top = { kids: {}, items: [] };
           ccL.filter(function (x) { return !EXTc.arch[ccKey(x)] && !ccGrpOf(x); }).forEach(function (x) {
@@ -10454,7 +15942,11 @@
             n.total = n.items.length + n.list.reduce(function (t, c) { return t + c.total; }, 0);
             n.live = n.items.filter(function (x) { return grp(x) !== "o"; }).length + n.list.reduce(function (t, c) { return t + c.live; }, 0);
             n.t = n.items.concat(n.list).reduce(function (t, c) { return Math.max(t, c.t || c.mtime || 0); }, 0);
-            n.list.sort(function (a, b) { return (b.live > 0) - (a.live > 0) || b.t - a.t; });
+            n.sv = sortMode === "time" ? 0 : Math.max(
+              n.items.reduce(function (m, x) { return Math.max(m, ledgerSortVal(ccKey(x), sortMode)); }, 0),
+              n.list.reduce(function (m, c) { return Math.max(m, c.sv || 0); }, 0)
+            );
+            n.list.sort(function (a, b) { return (sortActFirst ? (b.live > 0) - (a.live > 0) : 0) || (sortMode !== "time" ? b.sv - a.sv : 0) || b.t - a.t; });
           })(top);
           var join = function (a, b) { return a === "/" ? "/" + b : a + "/" + b; };
           var drawDir = function (n, depth) {
@@ -10472,8 +15964,17 @@
           Object.keys(ccG).sort().forEach(function (gn) { var kg = "cc:#g:" + gn; out += row("ts-fold", foldAt(kg, false) + groupMembers(kg, () => ccG[gn].map(ccKey)) + ' data-ic="grp"', [["  " + chev(kg, false), ""], [gn, DIMC]]); if (!folded(kg, false)) ccG[gn].sort(ccOrder).forEach(function (x) { out += ccRow(x, "  "); }); });
           if (!top.list.length && !ccPin.length && !Object.keys(ccG).length && !(qToks.length && ccArch.length)) out += H("  " + DIMC + "暂无会话" + RESET) + "\n";
           else if (only("cc") && !ccL.some(x => !EXTc.arch[ccKey(x)] && grp(x) !== "o")) out += H("  " + DIMC + "无运行中或已打开的会话" + RESET) + "\n";
-          top.list.forEach(function (c) { drawDir(c, 0); });
-          if (ccArch.length && !only("cc")) { var ka = "cc:#archived"; out += row("ts-fold", foldAt(ka, true) + ' data-ic="arch"', [["  " + chev(ka, true), ""], ["已归档 " + ccArch.length, DIMC]]); if (!folded(ka, true)) ccArch.sort(ccOrder).forEach(function (x) { out += ccRow(x, "  "); }); }
+          if (flatMode) {
+            ccL.filter(function (x) { return !EXTc.arch[ccKey(x)] && !ccGrpOf(x) && (!only("cc") || grp(x) !== "o"); }).sort(ccOrder).forEach(function (x) { out += ccRow(x, "  "); });
+          } else top.list.forEach(function (c) { drawDir(c, 0); });
+          if (ccArch.length && !only("cc")) {
+            var ka = "cc:#archived";
+            out += row("ts-fold", foldAt(ka, true) + ' data-ic="arch"', [["  " + chev(ka, true), ""], [tt("已归档", "Archived") + " (" + ccArch.length + ")", DIMC]]);
+            if (!folded(ka, true) || qToks.length) {
+              if (flatMode) ccArch.slice().sort(ccOrder).forEach(function (x) { out += ccRow(x, "  "); });
+              else drawArchTree(ccArch, { prefix: "cc:arch:", tl: tl, home: home0, keyOf: ccKey, sort: ccOrder, row: ccRow });
+            }
+          }
         }
       }
       // ---- Codex（连接器，codex.js）：按 Codex Tasks 的项目和更新时间排列，已归档的单列----
@@ -10495,12 +15996,15 @@
           var when = agoCN(x.mtime), icC = x.live ? "" : DIMC;
           if (isCur && UNRx[kx(x)]) { delete UNRx[kx(x)]; ccUnreadSave(UNRx); } // 正看着：已读
           var nm = EXTc.name[kx(x)] || x.title, unDot = UNRx[kx(x)] ? [[" ●", rgb("61;123;245")]] : [];
-          return '<span class="ts-it' + (isCur ? " cur" : "") + '" data-cx="' + x.id + '">' + (EXTc.pin[kx(x)] ? originPin : "") + cxLogoIn(sessionRow(kx(x), [[ind + "  ", ""], ["\uE035 ", icC]].concat(marks(nm, pv ? BOLD : x.dimTitle && !EXTc.name[kx(x)] ? DIMC : ""), unDot), DIMC + when + RESET, true, busy || ["waiting","needs"].includes(x.live?.status)), busy || window.TSU_BROWSER?.tabActive(pv) || x.live?.status === "needs" || x.live?.status === "waiting") + "</span>\n";
+          return '<span class="ts-it' + (isCur ? " cur" : "") + '" data-cx="' + x.id + '">' + (EXTc.pin[kx(x)] ? originPin : "") + cxLogoIn(sessionRow(kx(x), [[ind + "  ", ""], ["\uE035 ", icC]].concat(marks(nm, pv ? BOLD : x.dimTitle && !EXTc.name[kx(x)] ? DIMC : ""), unDot), DIMC + when + RESET, true, busy || ["waiting","needs"].includes(x.live?.status), !!x.readOnly), busy || window.TSU_BROWSER?.tabActive(pv) || x.live?.status === "needs" || x.live?.status === "waiting") + "</span>\n";
         };
         out += "\n" + row("ts-fold ts-head", foldAt("cx", false), [[chev("cx"), ""], ["Codex", BOLD]], headActs("cx"));
-        cxPinL.forEach(x => addPin(EXTc.pin[kx(x)], cxRow(x, "  ")));
+        var cxLiveAct = function (x) { return !!(x.live && ["busy", "waiting", "needs"].includes(x.live.status)); };
+        cxPinL.forEach(x => addPin(EXTc.pin[kx(x)], cxRow(x, "  "), kx(x), cxLiveAct(x), x.mtime || 0));
         if (!folded("cx")) {
-          var cxOrd = function (a, b) { return b.mtime - a.mtime || a.id.localeCompare(b.id); };
+          var cxOrd = function (a, b) {
+            return cmpBySort(kx(a), kx(b), cxLiveAct(a), cxLiveAct(b), a.mtime || 0, b.mtime || 0) || a.id.localeCompare(b.id);
+          };
           // 已固定、自己分的组：放在目录树上面（同 Claude Code）
           var cxG = {}; cxLive.forEach(function (x) { var g0 = cxGrpOf(x); if (g0 && (!only("cx") || grpX(x) !== "o")) (cxG[g0] = cxG[g0] || []).push(x); });
           Object.keys(cxG).sort().forEach(function (gn) { var kgx = "cx:#g:" + gn; out += row("ts-fold", foldAt(kgx, false) + groupMembers(kgx, () => cxG[gn].map(kx)) + ' data-ic="grp"', [["  " + chev(kgx, false), ""], [gn, DIMC]]); if (!folded(kgx, false)) cxG[gn].sort(cxOrd).forEach(function (x) { out += cxRow(x, "  "); }); });
@@ -10508,23 +16012,36 @@
           var cxVerification = treeX.filter(x => x.verification && (!only("cx") || grpX(x) !== "o"));
           treeX = treeX.filter(x => !x.verification);
           var limit = fold["cx:all"] || cxQ ? Infinity : sidePref.cxTaskLimit || 10;
-          var visibleIds = new Set(cxLive.filter(x => x.listed && !x.verification).slice(0, limit).map(x => x.id));
+          var cxPool = cxLive.filter(x => x.listed && !x.verification);
+          if (sortMode !== "time") cxPool = cxPool.slice().sort(cxOrd);
+          var visibleIds = new Set(cxPool.slice(0, limit).map(x => x.id));
+          var cxShown = treeX.filter(x => grpX(x) !== "o" || (!only("cx") && visibleIds.has(x.id)));
           var projects = new Map();
-          treeX.forEach(x => {
-            if (grpX(x) === "o" && (only("cx") || !visibleIds.has(x.id))) return;
+          cxShown.forEach(x => {
             var path = x.cwd || "?";
             if (!projects.has(path)) projects.set(path, []);
             projects.get(path).push(x);
           });
           if (!cxAll.length) out += H("  " + DIMC + (cxQ ? "无匹配会话" : CX.status()) + RESET) + "\n";
           else if (only("cx") && !cxLive.some(x => grpX(x) !== "o")) out += H("  " + DIMC + CX.runningStatus() + RESET) + "\n";
-          Array.from(projects.keys()).sort().forEach(path => {
-            var items = projects.get(path), label = tlX(path);
-            var key = (only("cx") ? "o" : "") + "cx:" + label;
-            out += row("ts-fold", foldAt(key, false) + groupMembers(key, () => treeX.filter(x => (x.cwd || "?") === path).map(kx)) + ' data-conn="codex" data-dir="' + escHtml(path) + '"',
-              [["  " + chev(key, false), ""], [label + " (" + items.length + ")", DIMC]]);
-            if (!folded(key, false)) items.sort(cxOrd).forEach(x => { out += cxRow(x, "  "); });
-          });
+          if (flatMode) {
+            cxShown.slice().sort(cxOrd).forEach(x => { out += cxRow(x, "  "); });
+          } else {
+            Array.from(projects.keys()).sort(function (pa, pb) {
+              if (sortMode !== "time") {
+                var ma = projects.get(pa).reduce(function (m, x) { return Math.max(m, ledgerSortVal(kx(x), sortMode)); }, 0);
+                var mb = projects.get(pb).reduce(function (m, x) { return Math.max(m, ledgerSortVal(kx(x), sortMode)); }, 0);
+                if (mb !== ma) return mb - ma;
+              }
+              return pa.localeCompare(pb);
+            }).forEach(path => {
+              var items = projects.get(path), label = tlX(path);
+              var key = (only("cx") ? "o" : "") + "cx:" + label;
+              out += row("ts-fold", foldAt(key, false) + groupMembers(key, () => treeX.filter(x => (x.cwd || "?") === path).map(kx)) + ' data-conn="codex" data-dir="' + escHtml(path) + '"',
+                [["  " + chev(key, false), ""], [label + " (" + items.length + ")", DIMC]]);
+              if (!folded(key, false)) items.sort(cxOrd).forEach(x => { out += cxRow(x, "  "); });
+            });
+          }
           if (!only("cx") && !cxQ) {
             var listedCount = cxLive.filter(x => x.listed && !x.verification).length;
             if (Math.min(listedCount, limit) > 10)
@@ -10538,8 +16055,11 @@
             if (!folded(vk, true) || cxQ) cxVerification.sort(cxOrd).forEach(x => { out += cxRow(x, "  "); });
           }
           if (!only("cx") && cxArch.length) {
-            out += row("ts-fold", foldAt("cx:arch", true) + ' data-ic="arch"', [["  " + chev("cx:arch", true), ""], ["已归档", DIMC]]);
-            if (!folded("cx:arch", true)) cxArch.forEach(function (x) { out += cxRow(x, "  "); });
+            out += row("ts-fold", foldAt("cx:arch", true) + ' data-ic="arch"', [["  " + chev("cx:arch", true), ""], [tt("已归档", "Archived") + " (" + cxArch.length + ")", DIMC]]);
+            if (!folded("cx:arch", true) || qToks.length) {
+              if (flatMode) cxArch.slice().sort(cxOrd).forEach(function (x) { out += cxRow(x, "  "); });
+              else drawArchDirs(cxArch, { prefix: "cx:arch:dir:", dirOf: function (x) { return x.cwd || "?"; }, labelOf: function (d) { return d === "?" ? tt("未记录工作目录", "No working directory") : tlX(d); }, timeOf: function (x) { return x.mtime || 0; }, keyOf: kx, sort: cxOrd, row: function (x) { return cxRow(x, "    "); } });
+            }
           }
         }
       }
@@ -10564,12 +16084,16 @@
           return '<span class="ts-it' + (isCur ? " cur" : "") + '" data-pi="' + escHtml(x.id) + '">' + (EXTc.pin[kpi(x)] ? originPin : "") + piLogoIn(sessionRow(kpi(x), [[ind + "  ", ""], ["\uE038 ", icC]].concat(marks(nm, pv ? BOLD : x.dimTitle ? DIMC : ""), unDot), DIMC + when + RESET, true, busy || ["waiting","needs"].includes(x.live?.status)), busy || window.TSU_BROWSER?.tabActive(pv) || x.live?.status === "needs") + "</span>\n";
         };
         out += "\n" + row("ts-fold ts-head", foldAt("pi", false), [[chev("pi"), ""], ["pi", BOLD]], headActs("pi"));
-        piPinL.forEach(x => addPin(EXTc.pin[kpi(x)], piRow(x, "  ")));
+        var piLiveAct = function (x) { return !!(x.live && ["busy", "waiting", "needs"].includes(x.live.status)); };
+        piPinL.forEach(x => addPin(EXTc.pin[kpi(x)], piRow(x, "  "), kpi(x), piLiveAct(x), x.mtime || 0));
         if (!folded("pi")) {
-          var piOrd = function (a, b) { return ({ f: 0, b: 1, o: 2 }[grpP(a)] - { f: 0, b: 1, o: 2 }[grpP(b)]) || b.mtime - a.mtime; };
+          var piOrd = function (a, b) {
+            return cmpBySort(kpi(a), kpi(b), piLiveAct(a), piLiveAct(b), a.mtime || 0, b.mtime || 0);
+          };
           var piG = {}; piLive.forEach(function (x) { var g0 = piGrpOf(x); if (g0 && (!only("pi") || grpP(x) !== "o")) (piG[g0] = piG[g0] || []).push(x); });
           Object.keys(piG).sort().forEach(function (gn) { var kgp = "pi:#g:" + gn; out += row("ts-fold", foldAt(kgp, false) + groupMembers(kgp, () => piG[gn].map(kpi)) + ' data-ic="grp"', [["  " + chev(kgp, false), ""], [gn, DIMC]]); if (!folded(kgp, false)) piG[gn].sort(piOrd).forEach(function (x) { out += piRow(x, "  "); }); });
           var treeP = piLive.filter(function (x) { return !piGrpOf(x); });
+          if (sortMode !== "time") treeP = treeP.slice().sort(piOrd);
           var cutP = fold["pi:all"] || piQ ? treeP.length : 40, shownP = treeP.filter(function (x, i) { return i < cutP || grpP(x) !== "o"; });
           var topP = { kids: {}, items: [] };
           shownP.forEach(function (x) {
@@ -10583,7 +16107,11 @@
             n.list.forEach(statP);
             n.live = n.items.filter(function (x) { return grpP(x) !== "o"; }).length + n.list.reduce(function (t, c) { return t + c.live; }, 0);
             n.t = n.items.concat(n.list).reduce(function (t, c) { return Math.max(t, c.t || c.mtime || 0); }, 0);
-            n.list.sort(function (a, b) { return (b.live > 0) - (a.live > 0) || b.t - a.t; });
+            n.sv = sortMode === "time" ? 0 : Math.max(
+              n.items.reduce(function (m, x) { return Math.max(m, ledgerSortVal(kpi(x), sortMode)); }, 0),
+              n.list.reduce(function (m, c) { return Math.max(m, c.sv || 0); }, 0)
+            );
+            n.list.sort(function (a, b) { return (sortActFirst ? (b.live > 0) - (a.live > 0) : 0) || (sortMode !== "time" ? b.sv - a.sv : 0) || b.t - a.t; });
           })(topP);
           var drawP = function (n, depth) {
             while (!n.items.length && n.list.length === 1) { var c = n.list[0]; n = { name: n.name === "/" ? "/" + c.name : n.name + "/" + c.name, path: c.path, items: c.items, list: c.list, live: c.live, t: c.t }; }
@@ -10596,11 +16124,16 @@
           };
           if (!piAll.length) out += H("  " + DIMC + "暂无会话" + RESET) + "\n";
           else if (only("pi") && !piLive.some(x => grpP(x) !== "o")) out += H("  " + DIMC + "无运行中或已打开的会话" + RESET) + "\n";
-          topP.list.forEach(function (c) { drawP(c, 0); });
+          if (flatMode) {
+            shownP.filter(function (x) { return !only("pi") || grpP(x) !== "o"; }).sort(piOrd).forEach(function (x) { out += piRow(x, "  "); });
+          } else topP.list.forEach(function (c) { drawP(c, 0); });
           if (!only("pi") && !piQ && treeP.length > 40) out += '<span class="ts-act" data-act="pi-all">' + H("  " + DIMC + (fold["pi:all"] ? "仅显示最近" : "全部 " + treeP.length + " 个会话") + RESET) + "</span>\n";
           if (!only("pi") && piArch.length) {
-            out += row("ts-fold", foldAt("pi:arch", true) + ' data-ic="arch"', [["  " + chev("pi:arch", true), ""], ["已归档", DIMC]]);
-            if (!folded("pi:arch", true)) piArch.sort(piOrd).forEach(function (x) { out += piRow(x, "  "); });
+            out += row("ts-fold", foldAt("pi:arch", true) + ' data-ic="arch"', [["  " + chev("pi:arch", true), ""], [tt("已归档", "Archived") + " (" + piArch.length + ")", DIMC]]);
+            if (!folded("pi:arch", true) || qToks.length) {
+              if (flatMode) piArch.slice().sort(piOrd).forEach(function (x) { out += piRow(x, "  "); });
+              else drawArchTree(piArch, { prefix: "pi:arch:", tl: tlP, home: homeP, keyOf: kpi, sort: piOrd, row: piRow });
+            }
           }
         }
       }
@@ -10608,9 +16141,9 @@
       if (dsh && dsh.enabled()) {
         out += "\n" + row("ts-fold ts-head", foldAt("dsh", false), [[chev("dsh"), ""], ["DeepSeek Harness", BOLD]], [["new-dsh-sess", "\uE027", "新建 DeepSeek Harness 会话"]]);
           function dshRow(s, depth) {
-            return '<span class="ts-it" data-id="dsh:' + escHtml(s.id) + '" title="' + escHtml(s.title) + '">' + (EXTc.pin["dsh:" + s.id] ? originPin : "") + sessionRow("dsh:" + s.id, [["  ".repeat(depth) + "\uE03B ", ""]].concat(marks(s.title, "")), DIMC + agoCN(s.updated) + RESET, true, s.running).replace("\uE03B", '<i class="ts-ccl ts-cxl">' + TSU_LOGOS.dsh + "</i>") + "</span>\n";
+            return '<span class="ts-it" data-id="dsh:' + escHtml(s.id) + '" data-full-title="' + escHtml(s.title) + '">' + (EXTc.pin["dsh:" + s.id] ? originPin : "") + sessionRow("dsh:" + s.id, [["  ".repeat(depth) + "\uE03B ", ""]].concat(marks(s.title, "")), DIMC + agoCN(s.updated) + RESET, true, s.running).replace("\uE03B", '<i class="ts-ccl ts-cxl">' + TSU_LOGOS.dsh + "</i>") + "</span>\n";
           }
-        dsh.list().filter(s => !s.archived && qHit(s.title, s.id) && EXTc.pin["dsh:" + s.id]).forEach(s => addPin(EXTc.pin["dsh:" + s.id], dshRow(s, 2)));
+        dsh.list().filter(s => !s.archived && qHit(s.title, s.id) && EXTc.pin["dsh:" + s.id]).forEach(s => addPin(EXTc.pin["dsh:" + s.id], dshRow(s, 2), "dsh:" + s.id, !!s.running, s.updated || 0));
         if (!folded("dsh")) {
           var workspaces = new Map(), history = dsh.list(), archived = [], directoryNames = new Map();
           dsh.workspaces().forEach(function (ws) {
@@ -10641,14 +16174,48 @@
             out += row("ts-fold", foldAt(key, false) + ' data-dir="' + escHtml(dir) + '" title="' + escHtml(dir) + '"', [[indent + chev(key, false), ""], [label || "未记录工作目录", DIMC]]);
             if (folded(key, false) && !qToks.length) return;
             (children.get(dir) || []).forEach(function (child) { drawWorkspace(child, depth + 1); });
-            workspaces.get(dir).forEach(function (item) { out += dshRow(item, depth + 1); });
+            workspaces.get(dir).slice().sort(function (a, b) {
+              return cmpBySort("dsh:" + a.id, "dsh:" + b.id, !!a.running, !!b.running, a.updated || 0, b.updated || 0);
+            }).forEach(function (item) { out += dshRow(item, depth + 1); });
           }
-          (children.get(null) || []).forEach(function (dir) { drawWorkspace(dir, 1); });
+          if (flatMode) {
+            history.filter(function (s) { return !s.archived && qHit(s.title, s.id, s.cwd); }).sort(function (a, b) {
+              return cmpBySort("dsh:" + a.id, "dsh:" + b.id, !!a.running, !!b.running, a.updated || 0, b.updated || 0);
+            }).forEach(function (item) { out += dshRow(item, 2); });
+          } else (children.get(null) || []).forEach(function (dir) { drawWorkspace(dir, 1); });
 
           if (archived.length) {
             var archiveKey = "dsh:arch";
-            out += row("ts-fold", foldAt(archiveKey, true) + ' data-ic="arch"', [["  " + chev(archiveKey, true), ""], ["已归档 (" + archived.length + ")", DIMC]]);
-            if (!folded(archiveKey, true) || qToks.length) archived.forEach(function (item) { out += dshRow(item, 2); });
+            out += row("ts-fold", foldAt(archiveKey, true) + ' data-ic="arch"', [["  " + chev(archiveKey, true), ""], [tt("已归档", "Archived") + " (" + archived.length + ")", DIMC]]);
+            if (!folded(archiveKey, true) || qToks.length) {
+              if (flatMode) {
+                archived.slice().sort(function (a, b) { return cmpBySort("dsh:" + a.id, "dsh:" + b.id, false, false, a.updated || 0, b.updated || 0); }).forEach(function (item) { out += dshRow(item, 2); });
+              } else {
+              var aWs = new Map(), aKids = new Map();
+              archived.forEach(function (item) { var d0 = item.cwd || ""; if (!aWs.has(d0)) aWs.set(d0, []); aWs.get(d0).push(item); });
+              var aDirs = Array.from(aWs.keys());
+              aDirs.forEach(function (dir) {
+                var parent = null;
+                aDirs.forEach(function (cand) {
+                  if (cand && cand !== dir && dir.startsWith(cand.replace(/\/$/, "") + "/") && (!parent || cand.length > parent.length)) parent = cand;
+                });
+                if (!aKids.has(parent)) aKids.set(parent, []);
+                aKids.get(parent).push(dir);
+              });
+              var aRoots = aKids.get(null) || [], aCol = aRoots.length > 1 && archived.length > 12;
+              var countArchWs = function (x) { return (aWs.get(x) || []).length + (aKids.get(x) || []).reduce(function (t, c) { return t + countArchWs(c); }, 0); };
+              var walkArchWs = function (d, depth) {
+                var fk = "dsh:arch:dir:" + d, indent = "  ".repeat(depth), def = depth > 2 || aCol;
+                var lbl = directoryNames.get(d) || (d ? d.split("/").filter(Boolean).pop() || d : tt("未记录工作目录", "No working directory"));
+                var dirAttr = d ? ' data-dir="' + escHtml(d) + '" title="' + escHtml(d) + '"' : ' data-ic="grp"';
+                out += row("ts-fold", foldAt(fk, def) + dirAttr, [[indent + chev(fk, def), ""], [lbl + " (" + countArchWs(d) + ")", DIMC]]);
+                if (folded(fk, def) && !qToks.length) return;
+                (aKids.get(d) || []).forEach(function (child) { walkArchWs(child, depth + 1); });
+                (aWs.get(d) || []).slice().sort(function (a, b) { return cmpBySort("dsh:" + a.id, "dsh:" + b.id, false, false, a.updated || 0, b.updated || 0); }).forEach(function (item) { out += dshRow(item, depth + 1); });
+              };
+              aRoots.forEach(function (dir) { walkArchWs(dir, 2); });
+              }
+            }
           }
         }
       }
@@ -10659,10 +16226,10 @@
           var agyActive = s => s.subagent ? s.subagent.status === "running" : (s.cascadeWorking ?? busyAgy.has(s.sessionId));
           function agyRow(s, depth = 2) {
             var name = s.title || s.sessionId;
-            return '<span class="ts-it" data-agy="' + escHtml(s.sessionId) + '" title="' + escHtml(name) + '">' + (EXTc.pin["agy:" + s.sessionId] ? originPin : "") +
+            return '<span class="ts-it" data-agy="' + escHtml(s.sessionId) + '" data-full-title="' + escHtml(name) + '">' + (EXTc.pin["agy:" + s.sessionId] ? originPin : "") +
               sessionRow("agy:" + s.sessionId, [["  ".repeat(depth), ""], ["\uE03A ", ""]].concat(marks(name, "")), DIMC + (s.updatedAt ? agoCN(Date.parse(s.updatedAt)) : "") + RESET, true, agyActive(s)).replace("\uE03A", '<i class="ts-ccl ts-cxl' + (agyActive(s) ? " busy" : "") + '">' + TSU_LOGOS.agy + "</i>") + "</span>\n";
           }
-        agy.list().filter(s => qHit(s.title || s.sessionId, s.sessionId) && !EXTc.arch["agy:" + s.sessionId] && EXTc.pin["agy:" + s.sessionId]).forEach(s => addPin(EXTc.pin["agy:" + s.sessionId], agyRow(s, 2)));
+        agy.list().filter(s => qHit(s.title || s.sessionId, s.sessionId) && !EXTc.arch["agy:" + s.sessionId] && EXTc.pin["agy:" + s.sessionId]).forEach(s => addPin(EXTc.pin["agy:" + s.sessionId], agyRow(s, 2), "agy:" + s.sessionId, !!agyActive(s), s.updatedAt ? Date.parse(s.updatedAt) || 0 : 0));
         if (!folded("agy")) {
           var agySessions = only("agy") ? agy.list().filter(s => agyActive(s) || openIds.has("agy:" + s.sessionId)) : agy.list();
           if (!agySessions.length) out += H("  " + DIMC + (only("agy") ? "无运行中或已打开的会话" : agy.status()) + RESET) + "\n";
@@ -10676,21 +16243,49 @@
             if (!folders.has(key)) folders.set(key, []);
             folders.get(key).push(s);
           });
-          folders.forEach(function (items, dir) {
-            var key = "agy:dir:" + dir;
-            var label = !dir ? "未记录工作目录" : dir === homeAgy ? "~" : homeAgy && dir.startsWith(homeAgy + "/") ? "~" + dir.slice(homeAgy.length) : dir;
-            out += row("ts-fold", foldAt(key, false) + groupMembers(key, () => items.map(s => "agy:" + s.sessionId)) + (dir ? ' data-dir="' + escHtml(dir) + '"' : ""), [["  " + chev(key, false), ""], [label, DIMC]]);
-            if (!folded(key, false) || qToks.length) items.forEach(s => { out += agyRow(s); });
-          });
+          var agyTime = function (s) { return s.updatedAt ? Date.parse(s.updatedAt) || 0 : 0; };
+          var agyOrd = function (a, b) {
+            return cmpBySort("agy:" + a.sessionId, "agy:" + b.sessionId, !!agyActive(a), !!agyActive(b), agyTime(a), agyTime(b));
+          };
+          if (flatMode) {
+            var flatAgy = [];
+            folders.forEach(function (items) { flatAgy.push.apply(flatAgy, items); });
+            flatAgy.sort(agyOrd).forEach(s => { out += agyRow(s, 2); });
+          } else {
+            var agyDirs = Array.from(folders.entries());
+            if (sortMode !== "time") agyDirs.sort(function (ea, eb) {
+              var ma = ea[1].reduce(function (m, s) { return Math.max(m, ledgerSortVal("agy:" + s.sessionId, sortMode)); }, 0);
+              var mb = eb[1].reduce(function (m, s) { return Math.max(m, ledgerSortVal("agy:" + s.sessionId, sortMode)); }, 0);
+              return mb - ma;
+            });
+            agyDirs.forEach(function (pair) {
+              var dir = pair[0], items = sortMode === "time" ? pair[1] : pair[1].slice().sort(agyOrd);
+              var key = "agy:dir:" + dir;
+              var label = !dir ? "未记录工作目录" : dir === homeAgy ? "~" : homeAgy && dir.startsWith(homeAgy + "/") ? "~" + dir.slice(homeAgy.length) : dir;
+              out += row("ts-fold", foldAt(key, false) + groupMembers(key, () => items.map(s => "agy:" + s.sessionId)) + (dir ? ' data-dir="' + escHtml(dir) + '"' : ""), [["  " + chev(key, false), ""], [label, DIMC]]);
+              if (!folded(key, false) || qToks.length) items.forEach(s => { out += agyRow(s); });
+            });
+          }
           if (verificationAgy.length) {
             var vk = "agy:verification";
             out += row("ts-fold", foldAt(vk, true) + groupMembers(vk, () => verificationAgy.map(s => "agy:" + s.sessionId)), [["  " + chev(vk, true), ""], [tt("验证会话", "Verification sessions") + " (" + verificationAgy.length + ")", DIMC]]);
-            if (!folded(vk, true) || qToks.length) verificationAgy.forEach(s => { out += agyRow(s); });
+            if (!folded(vk, true) || qToks.length) (sortMode === "time" ? verificationAgy : verificationAgy.slice().sort(agyOrd)).forEach(s => { out += agyRow(s); });
           }
           if (archivedAgy.length) {
             var agyArchKey = "agy:arch";
             out += row("ts-fold", foldAt(agyArchKey, true) + ' data-ic="arch"', [["  " + chev(agyArchKey, true), ""], [tt("已归档", "Archived") + " (" + archivedAgy.length + ")", DIMC]]);
-            if (!folded(agyArchKey, true) || qToks.length) archivedAgy.forEach(s => { out += agyRow(s); });
+            if (!folded(agyArchKey, true) || qToks.length) {
+              if (flatMode) (sortMode === "time" ? archivedAgy : archivedAgy.slice().sort(agyOrd)).forEach(s => { out += agyRow(s, 2); });
+              else drawArchDirs(archivedAgy, {
+                prefix: "agy:arch:dir:",
+                dirOf: function (s) { return s.cwd || ""; },
+                labelOf: function (dir) { return !dir ? tt("未记录工作目录", "No working directory") : dir === homeAgy ? "~" : homeAgy && dir.startsWith(homeAgy + "/") ? "~" + dir.slice(homeAgy.length) : dir; },
+                timeOf: agyTime,
+                keyOf: function (s) { return "agy:" + s.sessionId; },
+                sort: sortMode === "time" ? null : agyOrd,
+                row: function (s) { return agyRow(s, 3); },
+              });
+            }
           }
 
         }
@@ -10711,7 +16306,10 @@
             var st = !x.running ? agoCN(x.mtime) : ({ working: "工作中", waiting: "等待中", hibernating: "休眠中", paused: "已暂停" }[x.state] || "") + (x.mode === "fg" ? " · 前台" : " · 后台");
             return '<span class="ts-it' + (isCur ? " cur" : "") + '" data-ty="' + escHtml(x.id) + '" title="' + escHtml(x.name + " · " + x.id) + '">' + (EXTc.pin["ty:" + x.id] ? originPin : "") + tyLogoIn(sessionRow("ty:" + x.id, [["  ", ""], ["\uE039 ", x.running ? "" : DIMC]].concat(marks(x.name, pv ? BOLD : x.running ? "" : DIMC)), (busy ? "" : DIMC) + st + RESET, true, busy), busy) + "</span>\n";
           }
-          tyAll.filter(x => EXTc.pin["ty:" + x.id]).forEach(x => addPin(EXTc.pin["ty:" + x.id], drawTeyvat(x)));
+          tyAll.filter(x => EXTc.pin["ty:" + x.id]).forEach(x => addPin(EXTc.pin["ty:" + x.id], drawTeyvat(x), "ty:" + x.id, !!x.running, x.mtime || 0));
+          tyShow = tyShow.slice().sort(function (a, b) {
+            return cmpBySort("ty:" + a.id, "ty:" + b.id, !!a.running, !!b.running, a.mtime || 0, b.mtime || 0);
+          });
           if (!folded("ty")) tyShow.forEach(x => { out += drawTeyvat(x); });
         }
       }
@@ -10737,13 +16335,34 @@
             var rt0 = fg ? fg : last ? agoCN(last) : "", rc = fg ? CYAN : DIMC;
             return '<span class="ts-it' + (isCur ? " cur" : "") + '" data-term="' + escHtml(x.id) + '" title="' + escHtml(x.cwd || "") + '">' + (EXTc.pin["tm:" + x.id] ? originPin : "") + tmIn(sessionRow(pv, [["  ", ""], [" ", pv ? "" : DIMC]].concat(marks(x.name, pv ? BOLD : "")), rc + rt0 + RESET, true)) + "</span>\n";
           }
-          tmAll.filter(x => EXTc.pin["tm:" + x.id]).forEach(x => addPin(EXTc.pin["tm:" + x.id], drawTerminal(x)));
+          tmAll.filter(x => EXTc.pin["tm:" + x.id]).forEach(x => addPin(EXTc.pin["tm:" + x.id], drawTerminal(x), "tm:" + x.id, !!TMS.fg(x.id), TMS.last(x.id) || 0));
           if (!folded("tm")) tmAll.forEach(x => { out += drawTerminal(x); });
         }
       }
+      // 置顶会话在原本的连接器分组里不再重复画状态灯，而是把图钉直接放进状态灯那一格并按对应状态点填充颜色；顶部「置顶」分组仍保留真实状态灯
+      if (dom && out.indexOf(originPin) >= 0) {
+        var knownPinDots = ["tab-studio-err-dot", "tab-reconnect-dot", "tab-needs-dot", "tab-compact-dot", "tab-working-dot", "tab-schedule-dot", "tab-fresh-dot", "tab-idle-dot", "ts-inactive-dot", "ts-readonly-dot", "tmux-idle-dot"];
+        var pinParts = out.split(originPin);
+        out = pinParts[0] + pinParts.slice(1).map(function (seg) {
+          var next = seg.replace(/<span class="ts-dic ts-status-slot">([\s\S]*?)<\/span>/, function (_, inner) {
+            var clsMatch = inner.match(/\bclass="([^"]*)"/);
+            var labelMatch = inner.match(/\baria-label="([^"]*)"/);
+            var stateCls = "";
+            if (clsMatch) {
+              var tokens = clsMatch[1].split(/\s+/);
+              var hit = knownPinDots.find(function (k) { return tokens.indexOf(k) >= 0; });
+              if (hit) stateCls = " pin-" + hit;
+              else if (tokens.indexOf("tab-finished-dot") >= 0) stateCls = " pin-tab-finished-dot";
+            }
+            var aria = tt("置顶", "Pinned") + (labelMatch && labelMatch[1] ? " · " + labelMatch[1] : "");
+            return '<span class="ts-dic ts-status-slot ts-pinned-slot' + stateCls + '" aria-label="' + aria + '">' + focusPinSvg + '</span>';
+          });
+          return next !== seg ? next : originPin + seg;
+        }).join("");
+      }
       if (pinnedRows.length) {
         var pinHeader = row("ts-fold ts-head", foldAt("pinned", false) + ' data-ic="pin"', [[chev("pinned"), ""], [tt("置顶", "Pinned"), BOLD]]);
-        var pinBody = folded("pinned") ? "" : pinnedRows.sort((a, b) => b.time - a.time).map(item => item.html).join("");
+        var pinBody = folded("pinned") ? "" : pinnedRows.sort((a, b) => cmpBySort(a.id, b.id, a.active, b.active, a.at, b.at) || (b.pinTime - a.pinTime)).map(item => item.html).join("");
         out = pinHeader + pinBody + out;
       }
       paintTree(out);
@@ -10754,7 +16373,7 @@
         // 树里的淡色、更淡的颜色写的是固定的灰：换成配色方案里的（换了方案跟着变）
         out = out.replace(/color:rgb\((\d+),(\d+),(\d+)\)/g, function (m, r, g, b) { var k = r + "," + g + "," + b; return k === "120,120,120" || k === "130,130,130" ? "color:var(--st-dim)" : k === "80,80,80" || k === "180,180,180" ? "color:var(--st-faint)" : m; });
         out = out.replace(/<span style="display:inline-block;width:var\(--ttu-cell,1ch\)">([\uE020-\uE027])<\/span>/g, function (m, c) { return '<span class="' + { "\uE020": "ts-chev r", "\uE021": "ts-chev d", "\uE022": "ts-ic filter", "\uE023": "ts-ic filter on", "\uE024": "ts-ic collapse", "\uE025": "ts-ic newagent", "\uE026": "ts-ic newfolder", "\uE027": "ts-ic newsess" }[c] + '"></span>'; });
-        if (out !== lastHtml) { lastHtml = out; list.innerHTML = out; if (S.paintFocus) S.paintFocus(); }
+        if (out !== lastHtml) { var top = list.scrollTop; lastHtml = out; list.innerHTML = out; list.scrollTop = top; if (S.paintFocus) S.paintFocus(); if (S.syncQlMark) S.syncQlMark(); }
         var tin = edit && list.querySelector(".ts-in"); // 新建 / 重命名的输入框：拿到焦点（改名的全选上）
         if (tin && document.activeElement !== tin) { tin.focus({ preventScroll: true }); tin.setSelectionRange(edit.kind === "rename" || edit.kind === "rendir" || edit.kind === "term" || edit.kind === "rentm" ? 0 : tin.value.length, tin.value.length); tin.scrollIntoView({ block: "nearest" }); }
       }
@@ -10825,6 +16444,7 @@
       return cc.busy;
     }
     S.cc = function () { return { list: ccWithPins(), panes: ccPanes() }; }; // claude.code 的主页（browser.js）也用这份
+    S.waitingSessions = () => cc.at && ccOn() ? cc.list.filter(x => x.live?.status === "waiting") : [];
     S.ccSearchList = ccSearchList; // Claude App 的边栏搜的时候用（全部会话）
     S.refreshCC = ccRefresh;
     if (window.TSU_LOCAL) { setTimeout(ccRefresh, 0); setInterval(ccRefresh, 4000); if (TSU_LOCAL.ready) TSU_LOCAL.ready.then(function () { ccRefresh(true); }); } // 原生那边一好就读（不等下一个 4 秒） // 窗口一搭好就去读（以前等 0.8 秒：侧栏里 Claude Code 那一组晚出来一大截）
@@ -11109,7 +16729,24 @@
     var kKey = null;
     var rowKey = function (el) { return el.dataset.fold ? "f:" + el.dataset.fold : el.dataset.cc ? "c:" + el.dataset.cc : el.dataset.cx ? "k:" + el.dataset.cx : el.dataset.pi ? "p:" + el.dataset.pi : el.dataset.ty ? "t:" + el.dataset.ty : el.dataset.sess ? "s:" + el.dataset.sess : el.dataset.id ? "a:" + el.dataset.id : el.dataset.act ? "x:" + el.dataset.act : null; };
     var rowsNow = function () { return Array.prototype.filter.call(list.querySelectorAll(".ts-row, .ts-it"), function (r) { return rowKey(r); }); };
-    function paintFocus() { rowsNow().forEach(function (r) { r.classList.toggle("kfocus", !!kKey && rowKey(r) === kKey); }); }
+    var selectedSessions = new Set(), selectionAnchor = null;
+    function sessionKey(row) {
+      if (!row) return null;
+      const d = row.dataset;
+      for (const type of ["cx", "cc", "pi", "agy", "ty", "term"]) {
+        if (d[type]) return (type === "term" ? "tm" : type) + ":" + d[type];
+      }
+      return d.id || null;
+    }
+    function sessionRows() {
+      return Array.from(list.querySelectorAll(".ts-it")).filter(row => sessionKey(row) && row.getClientRects().length);
+    }
+    function paintSelection() {
+      for (const row of list.querySelectorAll(".ts-it")) {
+        row.classList.toggle("ts-multiselected", selectedSessions.has(sessionKey(row)));
+      }
+    }
+    function paintFocus() { paintSelection(); rowsNow().forEach(function (r) { r.classList.toggle("kfocus", !!kKey && rowKey(r) === kKey); }); }
     S.paintFocus = paintFocus;
     function toggleRow(r) {
       if (r.dataset.fold) { var k = r.dataset.fold; setFold(k, !folded(k, r.dataset.def === "1")); }
@@ -11121,6 +16758,12 @@
     }
     function openRow(r) {
       if (r.dataset.fold) return toggleRow(r);
+      const opened = openSessionRow(r);
+      const pane = opened?.program ? opened : frontTerm()?.ws.active;
+      if (pane?.tabPinned && (pane === opened || pane.program?.agentId === sessionKey(r))) pane.readPinnedReply();
+      return opened;
+    }
+    function openSessionRow(r) {
       if (r.dataset.cc) return root.classList.contains("termapp") && window.TSU_CLAUDE ? S.viewCC(r.dataset.cc) : S.openCC(r.dataset.cc);
       if (r.dataset.cx) return S.viewCX(r.dataset.cx);
       if (r.dataset.pi) return S.viewPI(r.dataset.pi);
@@ -11169,10 +16812,12 @@
     list.addEventListener("mousedown", function (e) { var r = e.target.closest(".ts-row, .ts-it"); if (r && rowKey(r)) { kKey = rowKey(r); paintFocus(); } });
     // ---- 搜索框（标题下面）：打字就筛（输入法拼字时先不筛）；Esc 清掉（空的时候回到树里）；↓ 到树里第一个搜到的；回车打开它 ----
     function setTreeQ(v) {
-      var fd = side.querySelector(".ts-find"), tq = fd && fd.querySelector(".ts-q");
+      var fd = side.querySelector(".ts-find"), tq = fd && fd.querySelector(".ts-q"), vh = side.querySelector(".ts-ahead");
       v = String(v || "");
       if (tq && tq.value !== v) tq.value = v;
       if (fd) fd.classList.toggle("has", !!v);
+      if (vh && v) vh.classList.add("is-searching");
+      else if (vh && tq && document.activeElement !== tq) vh.classList.remove("is-searching");
       var nq = v.trim() ? v : "";
       if (nq === treeQ) return;
       treeQ = nq; qfold = {}; kKey = null;
@@ -11180,14 +16825,20 @@
     }
     S.search = setTreeQ;
     (function () {
-      var fd = side.querySelector(".ts-find"), tq = fd && fd.querySelector(".ts-q");
+      var fd = side.querySelector(".ts-find"), tq = fd && fd.querySelector(".ts-q"), vh = side.querySelector(".ts-ahead");
       if (!tq) return;
+      tq.addEventListener("focus", function () { if (vh) vh.classList.add("is-searching"); });
+      tq.addEventListener("blur", function () {
+        setTimeout(function () {
+          if (vh && !tq.value && document.activeElement !== tq) vh.classList.remove("is-searching");
+        }, 120);
+      });
       tq.addEventListener("input", function (e) { if (!e.isComposing) setTreeQ(tq.value); });
       tq.addEventListener("compositionend", function () { setTreeQ(tq.value); });
       tq.addEventListener("keydown", function (e) {
         if (e.isComposing || e.keyCode === 229) return;
         var first = function () { return list.querySelector(".ts-it") || rowsNow()[0]; };
-        if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); if (tq.value) setTreeQ(""); else list.focus({ preventScroll: true }); return; }
+        if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); if (tq.value) setTreeQ(""); else { if (vh) vh.classList.remove("is-searching"); list.focus({ preventScroll: true }); } return; }
         if (e.key === "ArrowDown") { e.preventDefault(); e.stopPropagation(); var r0 = first(); if (r0) { kKey = rowKey(r0); paintFocus(); } list.focus({ preventScroll: true }); return; }
         if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); var r1 = list.querySelector(".ts-it"); if (r1) { kKey = rowKey(r1); paintFocus(); openRow(r1); } }
       });
@@ -11217,12 +16868,70 @@
     }, function (item) { if (item.sess && item.rt && item.rt.session().id !== item.sess) item.rt.resume(item.sess); return item.name; });
     var canNewIn0 = function (id) { return !!(window.TSU_CONNECTORS && TSU_CONNECTORS.canNew && TSU_CONNECTORS.canNew(id)); };
     list.addEventListener("click", function (e) {
-      if (e.target.closest(".ts-in, .ts-edit, .ts-err")) return; // 输入框那一行
+      if (e.target.closest(".ts-in, .ts-edit, .ts-err, .ts-vgrp-in")) return; // 输入框那一行
+      const clicked = e.target.closest(".ts-it"), key = sessionKey(clicked);
+      if (key && !e.target.closest("button, .ts-tabpin") && (e.ctrlKey || e.metaKey || e.shiftKey)) {
+        e.preventDefault();
+        e.stopPropagation();
+        const rows = sessionRows(), start = rows.findIndex(row => sessionKey(row) === selectionAnchor);
+        if (e.shiftKey) {
+          if (!e.ctrlKey && !e.metaKey) selectedSessions.clear();
+          const end = rows.indexOf(clicked), from = start < 0 ? end : start;
+          for (const row of rows.slice(Math.min(from, end), Math.max(from, end) + 1)) selectedSessions.add(sessionKey(row));
+          if (start < 0) selectionAnchor = key;
+        } else {
+          if (selectedSessions.has(key)) selectedSessions.delete(key);
+          else selectedSessions.add(key);
+          selectionAnchor = key;
+        }
+        paintSelection();
+        return;
+      }
+      selectedSessions.clear();
+      selectionAnchor = key;
+      if (key) selectedSessions.add(key);
+      paintSelection();
+      var tpin = e.target.closest(".ts-tabpin[data-tpin]");
+      if (tpin) {
+        e.preventDefault(); e.stopPropagation();
+        var pm = openSessionPanes().get(tpin.dataset.tpin);
+        if (pm && tw.ws && tw.ws.toggleTabPin) tw.ws.toggleTabPin(pm);
+        return;
+      }
+      var vgr = e.target.closest("[data-vgrp-rename]");
+      if (vgr && tw.ws && tw.ws.groups) {
+        e.preventDefault(); e.stopPropagation();
+        var gid = +vgr.dataset.vgrpRename;
+        var grp = tw.ws.groups().find(function (gg) { return gg.id === gid; });
+        if (!grp) return;
+        var inp = document.createElement("input");
+        inp.type = "text";
+        inp.className = "ts-vgrp-in";
+        inp.value = grp.name || "";
+        inp.placeholder = vgr.dataset.vgrpDef || "";
+        inp.maxLength = 48;
+        vgr.replaceWith(inp);
+        inp.focus(); inp.select();
+        var finished = false;
+        var commit = function (save) {
+          if (finished) return;
+          finished = true;
+          if (save && tw.ws.setGroupName) tw.ws.setGroupName(grp, inp.value);
+          else S.render(true);
+        };
+        inp.addEventListener("keydown", function (ke) {
+          if (ke.isComposing || ke.keyCode === 229) return;
+          if (ke.key === "Enter") { ke.preventDefault(); ke.stopPropagation(); commit(true); }
+          else if (ke.key === "Escape") { ke.preventDefault(); ke.stopPropagation(); commit(false); }
+        });
+        inp.addEventListener("blur", function () { commit(true); });
+        return;
+      }
       var fo = e.target.closest("[data-fold]"), it0 = e.target.closest(".ts-it"), act0 = e.target.closest(".ts-act");
       if (fo && !act0) { setFold(fo.dataset.fold, !folded(fo.dataset.fold, fo.dataset.def === "1")); return S.render(true); }
       // agent 行前面的 ▾ / ▸：展开它的会话（点名字是打开）
       if (it0 && it0.dataset.fold2 && e.offsetX < chPx * 5) { var k2 = it0.dataset.fold2; fold[k2] = !folded(k2, true); saveSidePref(); return S.render(true); }
-      if (it0 && it0.dataset.sess) { var ps = it0.dataset.sess.split(":"), rt3 = A.runtime(ps[0]); if (rt3.session().id !== ps[1]) rt3.resume(ps[1]); return S.open(ps[0]); }
+      if (it0 && it0.dataset.sess) return openRow(it0);
       if (act0 && act0.dataset.act === "cc-refresh") { refreshCC(true); return; }
       if (act0 && act0.dataset.act === "fold-cx" && treeQ) return collapseAll("cx");
       if (act0 && act0.dataset.act === "fold-cx") { var ox = only("cx") ? "o" : ""; Object.keys(fold).forEach(function (k) { if (/^o?cx:/.test(k) && k !== "cx:all") fold[k] = true; }); if (window.TSU_CODEX) TSU_CODEX.list().forEach(function (x) { ccDirKeys(x.cwd).forEach(function (k) { fold[ox + "cx:" + k.slice(3)] = true; }); }); saveSidePref(); return S.render(true); }
@@ -11247,14 +16956,8 @@
       if (act0 && act0.dataset.act === "new-tm") { S.newTerm(); return; }
       if (act0 && /^only-(pm|cc|cx|pi|ty|agy)$/.test(act0.dataset.act)) { var section = act0.dataset.act.slice(5), enabled = !only(section); TSU_CONNECTORS.setRunningFilter(section, enabled); fold["only:" + section] = enabled; saveSidePref(); return S.render(true); }
       if (act0 && (act0.dataset.act === "fold-pm" || act0.dataset.act === "fold-cc")) return collapseAll(act0.dataset.act.slice(5));
-      var it = e.target.closest(".ts-it"), act = e.target.closest(".ts-act");
-      if (it && it.dataset.cc) return root.classList.contains("termapp") && window.TSU_CLAUDE ? S.viewCC(it.dataset.cc) : S.openCC(it.dataset.cc);
-      if (it && it.dataset.cx) return S.viewCX(it.dataset.cx);
-      if (it && it.dataset.pi) return S.viewPI(it.dataset.pi);
-      if (it && it.dataset.agy) return S.viewAgy(it.dataset.agy);
-      if (it && it.dataset.ty) return S.viewTY(it.dataset.ty);
-      if (it && it.dataset.term) return S.openTerm(it.dataset.term);
-      if (it) return S.open(it.dataset.id);
+      if (it0) return openRow(it0);
+      var act = act0;
       if (!act) return;
       if (act.dataset.act === "cc-new") return S.newCC();
       if (act.dataset.act === "cc-all") { cc.all = !cc.all; return S.render(true); }
@@ -11270,7 +16973,817 @@
       else if (act.dataset.act === "back") { archived = false; S.render(true); }
       else if (act.dataset.act === "new") { if (caNew()) return; var cur = tw.ws.active && tw.ws.active.program && tw.ws.active.program.agentId, ag = A.create({ model: cur && A.get(cur) ? A.get(cur).model : undefined }); archived = false; S.open(ag.id); }
     });
+    // ---- Instant zero-animation compact-mode unified hover bar (row + full title + time once + in+out+cache) ----
+    (function setupCompactTokenFlyout() {
+      var fly = null, lastRow = null, lastSig = "";
+      function ensureFly() {
+        if (fly && fly.isConnected) return fly;
+        fly = document.createElement("div");
+        fly.className = "ts-row-fly";
+        fly.setAttribute("aria-hidden", "true");
+        document.body.appendChild(fly);
+        return fly;
+      }
+      function hideFly() {
+        lastRow = null;
+        lastSig = "";
+        if (fly) fly.style.display = "none";
+      }
+      function rowSessionId(el) {
+        if (!el || !el.dataset) return "";
+        if (el.dataset.agy) return "agy:" + el.dataset.agy;
+        if (el.dataset.cx) return "cx:" + el.dataset.cx;
+        if (el.dataset.cc) return "cc:" + el.dataset.cc;
+        if (el.dataset.pi) return "pi:" + el.dataset.pi;
+        if (el.dataset.ty) return "ty:" + el.dataset.ty;
+        if (el.dataset.id) return el.dataset.id;
+        return "";
+      }
+      function compactTokHtml(rec) {
+        if (!rec) return "";
+        var inT = rec[0] || 0, outT = rec[1] || 0, caT = rec[2] || 0, novel = rec[4] || 0;
+        if (!inT && !outT && !caT) {
+          if (novel > 0) {
+            var nr = ledgerRank(novel);
+            return '<span class="ts-fly-tok"><span class="ts-fly-v ts-lg-r' + nr[2] + '">' + fmtLedgerTok(novel) + "</span></span>";
+          }
+          return "";
+        }
+        var rIn = ledgerRank(inT)[2], rOut = ledgerRank(outT)[2], rCa = ledgerRank(Math.floor(caT / 20))[2];
+        var seg = function (v, r, extra) {
+          return v > 0
+            ? '<span class="ts-fly-v ts-lg-r' + r + (extra || "") + '">' + fmtLedgerTok(v) + "</span>"
+            : '<span class="ts-lg-empty">0</span>';
+        };
+        return '<span class="ts-fly-tok">' +
+          seg(inT, rIn, "") + '<i class="ts-fly-p">+</i>' +
+          seg(outT, rOut, "") + '<i class="ts-fly-p">+</i>' +
+          seg(caT, rCa, " is-ca") + "</span>";
+      }
+      list.addEventListener("pointermove", function (e) {
+        if (!isAgentsView() || isWideNow() || lab.classList.contains("off")) { hideFly(); return; }
+        var rowEl = e.target.closest && e.target.closest(".ts-it");
+        if (!rowEl || !list.contains(rowEl)) { hideFly(); return; }
+        var sid = rowSessionId(rowEl);
+        if (!sid || sid.startsWith("tm:")) { hideFly(); return; }
+        if (!ledger.seeded) ledgerSeed();
+        var rec = ledger.rows[sid];
+        var tokHtml = compactTokHtml(rec);
+        var dlSrc = rowEl.querySelector(".ts-dl");
+        var dnSrc = dlSrc && dlSrc.querySelector(".ts-dn");
+        var truncated = !!(dnSrc && dnSrc.scrollWidth > dnSrc.clientWidth + 1);
+        if (!tokHtml && !truncated) { hideFly(); return; }
+        var isCur = rowEl.classList.contains("cur") || rowEl.classList.contains("ql-cur");
+        var onRight = lab.classList.contains("st-sright");
+        var sig = sid + "|" + (isCur ? 1 : 0) + "|" + (onRight ? 1 : 0) + "|" + (truncated ? 1 : 0) + "|" + (rec ? rec.join(",") : "");
+        if (rowEl === lastRow && sig === lastSig && fly && fly.style.display === "flex") return;
+        var sr = side.getBoundingClientRect(), lr = list.getBoundingClientRect(), rr = rowEl.getBoundingClientRect();
+        if (!sr.width || !rr.height || rr.top < lr.top - 1 || rr.bottom > lr.bottom + 1) { hideFly(); return; }
+        lastRow = rowEl;
+        lastSig = sig;
+        var el = ensureFly();
+        var rcs = getComputedStyle(rowEl);
+        el.classList.toggle("is-left", onRight);
+        el.classList.toggle("is-cur", isCur);
+        el.style.top = rr.top.toFixed(1) + "px";
+        el.style.height = rr.height.toFixed(1) + "px";
+        el.style.borderRadius = rcs.borderRadius || "4px";
+        el.style.fontFamily = rcs.fontFamily;
+        el.style.fontSize = rcs.fontSize;
+        el.style.lineHeight = rcs.lineHeight;
+        el.style.fontWeight = rcs.fontWeight;
+        if (dlSrc) {
+          var maxW = Math.max(rr.width, Math.floor(onRight ? (rr.right - 8) : (window.innerWidth - rr.left - 8)));
+          var rowClone = rowEl.cloneNode(true);
+          rowClone.removeAttribute("id");
+          rowClone.removeAttribute("title");
+          rowClone.classList.add("ts-fly-it");
+          rowClone.style.height = "100%";
+          rowClone.style.paddingLeft = rcs.paddingLeft;
+          rowClone.style.paddingRight = rcs.paddingRight;
+          var dlClone = rowClone.querySelector(".ts-dl");
+          if (dlClone) {
+            dlClone.style.paddingLeft = getComputedStyle(dlSrc).paddingLeft;
+            var dnClone = dlClone.querySelector(".ts-dn");
+            if (dnClone && dnSrc) {
+              var dnW = dnSrc.getBoundingClientRect().width;
+              var availDn = Math.max(0, maxW - (rr.width - dnW) - (tokHtml ? 170 : 0));
+              var lockW = Math.min(dnW, availDn);
+              if (lockW > 0) dnClone.style.minWidth = lockW.toFixed(2) + "px";
+            }
+          }
+          var wrap = document.createElement("div");
+          wrap.className = "ts-list ts-dom ts-fly-list";
+          if (tokHtml) {
+            var wing = document.createElement("span");
+            wing.className = onRight ? "ts-fly-wing is-l" : "ts-fly-wing is-r";
+            var sepHtml = '<i class="ts-fly-sep" aria-hidden="true"></i>';
+            if (onRight) {
+              wing.innerHTML = tokHtml + sepHtml;
+              wrap.append(wing, rowClone);
+            } else {
+              wing.innerHTML = sepHtml + tokHtml;
+              wrap.append(rowClone, wing);
+            }
+          } else {
+            wrap.appendChild(rowClone);
+          }
+          el.replaceChildren(wrap);
+          if (onRight) {
+            el.style.left = "auto";
+            el.style.right = Math.max(0, window.innerWidth - rr.right).toFixed(1) + "px";
+          } else {
+            el.style.right = "auto";
+            el.style.left = rr.left.toFixed(1) + "px";
+          }
+          el.style.maxWidth = maxW + "px";
+          el.classList.remove("is-tail");
+        } else {
+          // Non-DOM fallback: solid right/left token extension (no duplicate time)
+          el.classList.add("is-tail");
+          el.innerHTML = tokHtml;
+          el.style.maxWidth = "";
+          if (onRight) {
+            el.style.left = "auto";
+            el.style.right = Math.max(0, Math.round(window.innerWidth - sr.left - 1)) + "px";
+          } else {
+            el.style.right = "auto";
+            el.style.left = Math.round(sr.right - 1) + "px";
+          }
+        }
+        el.style.display = "flex";
+      });
+      list.addEventListener("pointerleave", hideFly);
+      list.addEventListener("scroll", hideFly, { passive: true });
+      side.addEventListener("pointerdown", hideFly, true);
+      side.addEventListener("contextmenu", hideFly, true);
+      window.addEventListener("resize", hideFly, { passive: true });
+      window.addEventListener("blur", hideFly);
+    })();
+    // ---- 侧栏会话预览：小悬停预览已标记禁用（保留代码但不挂监听、零开销）；改为触控板 Force Touch 居中 Apple Quick Look 可滚动预览 ----
+    (function setupSidebarPreviews() {
+      // Disabled: small non-scrollable hover thumbnail replaced by Force Touch Quick Look below.
+      // Retained for reference without attaching hover listeners, timers, or DOM nodes.
+      var ENABLE_SIDEBAR_HOVER_PREVIEW = false;
+      var MODAL_SEL = ".st-menu, .st-modal, .st-palette, .st-pal, .sd-bg, .st-setm, .ca-dlgdim, .agy-quota-popup, .ts-ql";
+      var hpBox = null, hpStage = null, hpWait = null, hpPane = null, hpAid = "", hpUnsub = null, hpRow = null;
+      var showT = 0, waitT = 0, pendingAid = "";
+      var QL_EASE = "cubic-bezier(0.2, 0.85, 0.25, 1)";
+      var reduceMotion = function () { return !!(window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches); };
+      var elemOf = function (t) { return !t ? null : (t.nodeType === 1 ? t : t.parentElement); };
+
+      // 仅在文字被省略或提示包含额外信息（如完整路径/ID）时显示原生 title，避免完整显示的标题重复弹窗
+      function syncRowTitle(el) {
+        if (!el || !el.dataset) return;
+        if (el.dataset.fullTitle === undefined) {
+          if (!el.hasAttribute("title")) return;
+          el.dataset.fullTitle = el.getAttribute("title") || "";
+        }
+        var full = el.dataset.fullTitle;
+        if (!full) { el.removeAttribute("title"); return; }
+        var dn = el.querySelector(".ts-dn");
+        if (dn) {
+          var same = dn.textContent.trim() === full.trim();
+          var clipped = dn.scrollWidth > dn.clientWidth + 1;
+          if (same && !clipped) { el.removeAttribute("title"); return; }
+        } else if (el.textContent.indexOf(full) >= 0 && el.scrollWidth <= el.clientWidth + 1) {
+          el.removeAttribute("title");
+          return;
+        }
+        if (el.getAttribute("title") !== full) el.setAttribute("title", full);
+      }
+      function isAlreadyVisible(aid) {
+        if (!aid || !tw.ws) return false;
+        var vis = tw.ws.visible ? tw.ws.visible() : (tw.ws.active ? [tw.ws.active] : []);
+        return vis.some(function (p) {
+          var ag = p && p.program && p.program.agentId;
+          if (!ag) return false;
+          if (ag === aid) return true;
+          if (/^cx:/.test(aid) && /^cx:/.test(ag) && window.TSU_CODEX && TSU_CODEX.real) {
+            return TSU_CODEX.real(ag.slice(3)) === aid.slice(3);
+          }
+          return false;
+        });
+      }
+      function hasLoadedTurns(aid) {
+        try {
+          var rt = A.get(aid) && A.runtime(aid);
+          return !!(rt && rt.session && (rt.session().turns || []).length);
+        } catch (e) { return false; }
+      }
+      function rowLabel(it, aid) {
+        var dn = it && it.querySelector && it.querySelector(".ts-dn");
+        var txt = (dn && dn.textContent) || (it && it.dataset && it.dataset.fullTitle) || (it && it.getAttribute && it.getAttribute("title")) || (A.get(aid) && A.get(aid).name) || aid;
+        return String(txt || "").trim();
+      }
+      function describeRow(it) {
+        if (!it || !it.dataset || it.dataset.fold || it.dataset.term) return null;
+        var d = it.dataset;
+        if (d.cc && window.TSU_CLAUDE) {
+          var xcc = ccById(d.cc) || {}, ccId = d.cc, ccAid = TSU_CLAUDE.id(ccId);
+          return { aid: ccAid, label: rowLabel(it, ccAid), ensure: function () { TSU_CLAUDE.ensure(ccId, xcc); }, open: function () { return root.classList.contains("termapp") && window.TSU_CLAUDE ? S.viewCC(ccId) : S.openCC(ccId); } };
+        }
+        if (d.cx && window.TSU_CODEX) {
+          var xcx = TSU_CODEX.get(d.cx) || {}, cxId = d.cx, cxAid = TSU_CODEX.id(cxId);
+          return { aid: cxAid, label: rowLabel(it, cxAid), ensure: function () { TSU_CODEX.ensure(cxId, xcx.id ? xcx : undefined); }, open: function () { return S.viewCX(cxId); } };
+        }
+        if (d.pi && window.TSU_PI) {
+          var xpi = TSU_PI.get(d.pi) || {}, piId = d.pi, piAid = TSU_PI.id(piId);
+          return { aid: piAid, label: rowLabel(it, piAid), ensure: function () { TSU_PI.ensure(piId, xpi.id ? xpi : undefined); }, open: function () { return S.viewPI(piId); } };
+        }
+        if (d.agy && window.TSU_AGY) {
+          var agyId = d.agy, agyAid = "agy:" + agyId;
+          return { aid: agyAid, label: rowLabel(it, agyAid), ensure: function () { TSU_AGY.ensure(agyId); }, open: function () { return S.viewAgy(agyId); } };
+        }
+        if (d.ty && window.TSU_TEYVAT) {
+          var xty = TSU_TEYVAT.get(d.ty) || {}, tyId = d.ty, tyAid = TSU_TEYVAT.id(tyId);
+          return { aid: tyAid, label: rowLabel(it, tyAid), ensure: function () { TSU_TEYVAT.ensure(tyId, xty.id ? xty : undefined); }, open: function () { return S.viewTY(tyId); } };
+        }
+        if (d.sess) {
+          var ps = d.sess.split(":");
+          try {
+            var rtS = A.runtime(ps[0]);
+            if (rtS && rtS.session().id === ps[1]) return { aid: ps[0], label: rowLabel(it, ps[0]), ensure: function () {}, open: function () { if (rtS.session().id !== ps[1]) rtS.resume(ps[1]); return S.open(ps[0]); } };
+          } catch (e) {}
+          return null;
+        }
+        if (d.id) {
+          var rawId = d.id;
+          if (/^dsh:/.test(rawId) && window.TSU_DSH) {
+            var did = rawId.slice(4);
+            return { aid: rawId, label: rowLabel(it, rawId), ensure: function () { TSU_DSH.ensure(did); }, open: function () { return S.open(rawId); } };
+          }
+          var agP = A.get(rawId);
+          if (agP) return { aid: agP.id, label: rowLabel(it, agP.id), ensure: function () {}, open: function () { return S.open(agP.id); } };
+        }
+        return null;
+      }
+      function canPreview() {
+        if (lab.classList.contains("ts-drawer") || lab.classList.contains("off")) return false;
+        if (document.body.classList.contains("dragging")) return false;
+        if (list.querySelector(".ts-in")) return false;
+        if (document.querySelector(MODAL_SEL)) return false;
+        return true;
+      }
+      function computeGeom(rowEl) {
+        var sr = side.getBoundingClientRect();
+        var availW = window.innerWidth - sr.right - 8;
+        if (availW < 200) return null;
+        var refEl = tw.ws && tw.ws.active && tw.ws.active.el;
+        var refW = (refEl && refEl.clientWidth > 240) ? refEl.clientWidth : Math.max(680, Math.round(availW));
+        var refH = (refEl && refEl.clientHeight > 240) ? refEl.clientHeight : Math.max(560, Math.round(window.innerHeight - 60));
+        // 与顶部标签页悬停预览（overview.js）一致的等比微缩比例
+        var maxW = Math.min(availW, Math.max(320, Math.min(560, window.innerWidth * 0.40)));
+        var maxH = Math.min(window.innerHeight - 16, Math.min(340, window.innerHeight * 0.42));
+        var scale = Math.min(1, maxW / refW, maxH / refH) * Math.SQRT1_2;
+        var boxW = Math.max(180, Math.round(refW * scale));
+        var boxH = Math.max(140, Math.round(refH * scale));
+        var rr = rowEl && rowEl.isConnected ? rowEl.getBoundingClientRect() : null;
+        var top = rr ? Math.round(rr.top) : Math.round((window.innerHeight - boxH) / 2);
+        var minTop = Math.max(0, Math.round(sr.top));
+        top = Math.max(minTop, Math.min(Math.max(minTop, window.innerHeight - boxH), top));
+        return { left: Math.round(sr.right), top: top, boxW: boxW, boxH: boxH, refW: refW, refH: refH, scale: scale };
+      }
+      function applyGeom(g) {
+        if (!hpBox || !hpStage || !g) return;
+        hpBox.style.left = g.left + "px";
+        hpBox.style.top = g.top + "px";
+        hpBox.style.width = g.boxW + "px";
+        hpBox.style.height = g.boxH + "px";
+        hpStage.style.width = g.refW + "px";
+        hpStage.style.height = g.refH + "px";
+        hpStage.style.transform = "scale(" + g.scale + ")";
+      }
+      function disposePane() {
+        clearTimeout(waitT); waitT = 0;
+        if (hpUnsub) { try { hpUnsub(); } catch (e) {} hpUnsub = null; }
+        if (hpPane) {
+          var dead = hpPane;
+          hpPane = null;
+          dead.onRun = null;
+          try { dead.close(); } catch (e) {}
+          if (dead.el && dead.el.parentNode) dead.el.remove();
+        }
+      }
+      function hideNow() {
+        clearTimeout(showT); showT = 0;
+        pendingAid = "";
+        hpRow = null;
+        disposePane();
+        if (hpBox) { hpBox.remove(); hpBox = null; hpStage = null; hpWait = null; }
+        hpAid = "";
+      }
+      function showPreview(info, rowEl) {
+        if (!ENABLE_SIDEBAR_HOVER_PREVIEW) return;
+        if (!canPreview() || !info || isAlreadyVisible(info.aid)) { hideNow(); return; }
+        var g = computeGeom(rowEl);
+        if (!g) { hideNow(); return; }
+        hpRow = rowEl;
+        if (hpBox && hpAid === info.aid) { applyGeom(g); return; }
+        try { info.ensure(); } catch (e) { return; }
+        if (!A.get(info.aid)) return;
+        disposePane();
+        if (!hpBox) {
+          hpBox = document.createElement("div");
+          hpBox.className = "ts-hpeek";
+          hpBox.setAttribute("inert", "");
+          hpStage = document.createElement("div");
+          hpStage.className = "ts-hpeek-stage";
+          hpWait = document.createElement("div");
+          hpWait.className = "ts-hpeek-wait";
+          hpWait.hidden = true;
+          hpWait.textContent = tt("正在加载会话…", "Loading session…");
+          hpBox.appendChild(hpStage);
+          hpBox.appendChild(hpWait);
+          document.body.appendChild(hpBox);
+        }
+        hpAid = info.aid;
+        applyGeom(g);
+
+        var pane = new Pane(tw, { side: true, mirror: true, preview: true });
+        pane.el.classList.add("nofoot");
+        hpStage.appendChild(pane.el);
+        hpPane = pane;
+        pane.onRun = null;
+        pane.run(makeView(pane, info.aid), true);
+        pane.onRun = function () { return true; };
+
+        var rt = null;
+        try { rt = A.runtime(info.aid); } catch (e) { rt = null; }
+        var hasTurns = function () { try { return !!(rt && rt.session && (rt.session().turns || []).length); } catch (e) { return false; } };
+        hpWait.hidden = true;
+        if (rt && !hasTurns()) {
+          waitT = setTimeout(function () {
+            waitT = 0;
+            if (hpPane === pane && !pane.closed && hpWait && !hasTurns()) hpWait.hidden = false;
+          }, 90);
+          var syncWait = function () {
+            if (hpPane !== pane || pane.closed) return;
+            if (hasTurns()) {
+              clearTimeout(waitT); waitT = 0;
+              if (hpWait) hpWait.hidden = true;
+              pane.fit();
+              pane.stick();
+            }
+          };
+          if (rt.on) hpUnsub = rt.on(syncWait);
+          if (rt.ready) {
+            Promise.resolve(rt.ready()).then(function () {
+              clearTimeout(waitT); waitT = 0;
+              if (hpPane === pane && !pane.closed) { if (hpWait) hpWait.hidden = true; pane.fit(); pane.stick(); }
+            }, function () {
+              clearTimeout(waitT); waitT = 0;
+              if (hpPane === pane && !pane.closed && hpWait) hpWait.hidden = true;
+            });
+          }
+        }
+        requestAnimationFrame(function () {
+          if (hpBox) hpBox.classList.add("on");
+          if (hpPane === pane && !pane.closed) { pane.fit(); pane.stick(); }
+        });
+      }
+
+      // 保持标题防重复提示轻量化运行（仅 pointerover 触发，无 pointermove 负担）
+      list.addEventListener("pointerover", function (e) {
+        if (e.pointerType === "touch") return;
+        var el = elemOf(e.target);
+        var rowEl = el && el.closest && el.closest(".ts-it, .ts-row");
+        if (rowEl && list.contains(rowEl)) syncRowTitle(rowEl);
+      }, true);
+
+      if (ENABLE_SIDEBAR_HOVER_PREVIEW) {
+        list.addEventListener("pointermove", function (e) {
+          if (e.pointerType === "touch") return;
+          if (e.buttons) { if (hpBox || showT) hideNow(); return; }
+          var el = elemOf(e.target);
+          var it = el && el.closest && el.closest(".ts-it");
+          if (!it || !list.contains(it)) { hideNow(); return; }
+          syncRowTitle(it);
+          if (!canPreview()) { hideNow(); return; }
+          var info = describeRow(it);
+          if (!info || isAlreadyVisible(info.aid)) { hideNow(); return; }
+          if (hpBox && hpAid === info.aid) { hpRow = it; return; }
+          if (pendingAid === info.aid && showT) return;
+          clearTimeout(showT);
+          pendingAid = info.aid;
+          var delay = hasLoadedTurns(info.aid) ? 0 : (hpBox ? 110 : 180);
+          if (!delay) {
+            pendingAid = "";
+            showPreview(info, it);
+            return;
+          }
+          showT = setTimeout(function () {
+            showT = 0;
+            var targetAid = pendingAid;
+            pendingAid = "";
+            if (targetAid !== info.aid || !it.isConnected) return;
+            showPreview(info, it);
+          }, delay);
+        }, { passive: true });
+        list.addEventListener("pointerleave", hideNow);
+        list.addEventListener("pointerdown", hideNow, true);
+        list.addEventListener("contextmenu", hideNow, true);
+        list.addEventListener("scroll", hideNow, { passive: true });
+        document.addEventListener("keydown", function (e) { if (e.key === "Escape" && hpBox) hideNow(); }, true);
+        window.addEventListener("blur", hideNow);
+        window.addEventListener("resize", function () { if (hpBox) { var g = computeGeom(hpRow); if (g) applyGeom(g); else hideNow(); } });
+      }
+
+      // ---- Force Touch 居中 Quick Look（仿 macOS Quick Look：无顶栏方角大窗、左侧选中高亮、1:1 整行对齐实时 Pane）----
+      var ql = null, forceRow = null;
+      var QL_ROW_ATTRS = ["data-agy", "data-cc", "data-cx", "data-pi", "data-id", "data-ty", "data-term"];
+      function qlRowIdentity(rowEl) {
+        if (!rowEl) return null;
+        for (var i = 0; i < QL_ROW_ATTRS.length; i++) {
+          var a = QL_ROW_ATTRS[i], v = rowEl.getAttribute(a);
+          if (v != null) {
+            var all = Array.prototype.slice.call(list.querySelectorAll('.ts-it[' + a + ']')).filter(function (n) { return n.getAttribute(a) === v; });
+            return { attr: a, val: v, idx: Math.max(0, all.indexOf(rowEl)) };
+          }
+        }
+        return null;
+      }
+      function resolveQlRow(o) {
+        if (!o) return null;
+        if (o.row && o.row.isConnected && list.contains(o.row)) return o.row;
+        if (!o.rowKey) return null;
+        var all = Array.prototype.slice.call(list.querySelectorAll('.ts-it[' + o.rowKey.attr + ']')).filter(function (n) { return n.getAttribute(o.rowKey.attr) === o.rowKey.val; });
+        var found = all[o.rowKey.idx] || all[0] || null;
+        if (found) o.row = found;
+        return found;
+      }
+      function syncQlMark() {
+        list.querySelectorAll(".ts-it.ql-cur").forEach(function (n) { n.classList.remove("ql-cur"); });
+        if (!ql || ql.disposed) return;
+        var row = resolveQlRow(ql);
+        if (row) row.classList.add("ql-cur");
+      }
+      S.syncQlMark = syncQlMark;
+      function qlRect() {
+        var vw = window.innerWidth, vh = window.innerHeight;
+        var sideEl = list.closest(".st-side, .ts-side") || list;
+        var sr = sideEl ? sideEl.getBoundingClientRect() : null;
+        var areaL = sr && sr.width > 40 && sr.right > 0 && vw - sr.right >= 420 ? sr.right : 0;
+        var areaW = vw - areaL;
+        var padX = areaW < 640 ? 24 : 56, padY = vh < 620 ? 24 : 56;
+        var w = Math.max(320, Math.min(1040, areaW - padX, Math.round(areaW * (areaL ? 0.86 : 0.74))));
+        var h = Math.max(260, Math.min(860, vh - padY, Math.round(vh * 0.80)));
+        return { x: Math.round(areaL + (areaW - w) / 2), y: Math.round((vh - h) / 2), w: w, h: h };
+      }
+      function snapQlHeight(o, r) {
+        if (!o || !o.el || !o.pane || o.pane.closed) return;
+        var p = o.pane, base = r || qlRect();
+        var barH = o.bar ? o.bar.offsetHeight : 0;
+        var h = base.h;
+        if (!p.program?.gui && p.rowH > 0) {
+          var inner = Math.max(p.rowH * 3, Math.floor((base.h - 2 - barH) / p.rowH) * p.rowH);
+          h = inner + barH + 2;
+        }
+        var y = Math.round((window.innerHeight - h) / 2);
+        if (o.el.style.height !== h + "px") o.el.style.height = h + "px";
+        if (o.el.style.top !== y + "px") o.el.style.top = y + "px";
+        if (o.el.style.left !== base.x + "px") o.el.style.left = base.x + "px";
+        if (o.el.style.width !== base.w + "px") o.el.style.width = base.w + "px";
+      }
+      function qlSourceRect(rowEl) {
+        if (!rowEl || !rowEl.isConnected) return null;
+        var r = rowEl.getBoundingClientRect();
+        var lr = list.getBoundingClientRect();
+        if (!r.width || !r.height || r.bottom <= lr.top || r.top >= lr.bottom) return null;
+        return r;
+      }
+      function qlScrollEl(pane) {
+        if (!pane || !pane.el) return null;
+        var gv = pane.el.querySelector(".gv-scroll");
+        if (gv && gv.offsetParent) return gv;
+        return pane.screen || null;
+      }
+      function cleanupQl(o) {
+        if (!o || o.disposed) return;
+        o.disposed = true;
+        clearTimeout(o.waitT); o.waitT = 0;
+        clearTimeout(o.closeT); o.closeT = 0;
+        if (o.unsub) { try { o.unsub(); } catch (e) {} o.unsub = null; }
+        if (o.pane) {
+          var dead = o.pane;
+          o.pane = null;
+          dead.onRun = null;
+          try { dead.close(); } catch (e) {}
+          if (dead.el && dead.el.parentNode) dead.el.remove();
+        }
+        if (o.el && o.el.parentNode) o.el.remove();
+        if (o.bg && o.bg.parentNode) o.bg.remove();
+        if (o.back && o.back.isConnected && !o.back.closest("[inert]")) {
+          var ae = document.activeElement;
+          if (!ae || ae === document.body || !ae.isConnected) {
+            try { o.back.focus({ preventScroll: true }); } catch (e) {}
+          }
+        }
+      }
+      function closeQuickLook(instant) {
+        var o = ql;
+        if (!o) return;
+        ql = null;
+        syncQlMark();
+        document.removeEventListener("keydown", onQlKeyDown, true);
+        window.removeEventListener("resize", onQlResize);
+        if (instant || reduceMotion()) { cleanupQl(o); return; }
+        o.bg.classList.remove("on");
+        o.bg.style.pointerEvents = "none";
+        o.el.style.pointerEvents = "none";
+        var src = qlSourceRect(resolveQlRow(o));
+        var cur = o.el.getBoundingClientRect();
+        o.el.style.transition = "transform 0.2s cubic-bezier(0.4, 0, 0.7, 0.6), opacity 0.18s ease-in";
+        if (src && cur.width && cur.height) {
+          o.el.style.transformOrigin = "0 0";
+          o.el.style.transform = "translate(" + (src.left - cur.left) + "px," + (src.top - cur.top) + "px) scale(" + Math.max(0.08, src.width / cur.width) + "," + Math.max(0.04, src.height / cur.height) + ")";
+          o.el.style.opacity = "0";
+        } else {
+          o.el.style.transformOrigin = "50% 50%";
+          o.el.style.transform = "scale(0.94)";
+          o.el.style.opacity = "0";
+        }
+        o.closeT = setTimeout(function () { cleanupQl(o); }, 220);
+      }
+      function openFromQuickLook() {
+        var o = ql;
+        if (!o || !o.info || !o.info.open) return;
+        var fn = o.info.open;
+        closeQuickLook(true);
+        fn();
+      }
+      function onQlResize() {
+        if (!ql) return;
+        var r = qlRect();
+        ql.el.style.transition = "none";
+        snapQlHeight(ql, r);
+        if (ql.pane && !ql.pane.closed) {
+          ql.pane.fit();
+          if (ql.pane.placeJump) ql.pane.placeJump();
+        }
+      }
+      function onQlKeyDown(e) {
+        if (!ql) return;
+        if (e.key === "Escape" || (e.key === " " && !e.metaKey && !e.ctrlKey && !e.altKey)) {
+          e.preventDefault(); e.stopImmediatePropagation();
+          closeQuickLook();
+          return;
+        }
+        if (e.key === "Enter" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+          var ae = elemOf(document.activeElement);
+          if (!ae || !ae.closest("button, a, input, textarea")) {
+            e.preventDefault(); e.stopImmediatePropagation();
+            openFromQuickLook();
+          }
+          return;
+        }
+        if (/^(ArrowUp|ArrowDown|PageUp|PageDown|Home|End)$/.test(e.key) && !e.metaKey && !e.ctrlKey && !e.altKey) {
+          var sc = qlScrollEl(ql.pane);
+          if (!sc) return;
+          e.preventDefault(); e.stopImmediatePropagation();
+          ql.userScrolled = true;
+          var isTui = sc === ql.pane.screen && ql.pane.rowH > 0;
+          var step = isTui ? ql.pane.rowH * 3 : 48;
+          var page = isTui ? Math.max(ql.pane.rowH * 3, Math.floor(sc.clientHeight * 0.85 / ql.pane.rowH) * ql.pane.rowH) : Math.max(120, Math.round(sc.clientHeight * 0.85));
+          if (e.key === "ArrowUp") sc.scrollTop -= step;
+          else if (e.key === "ArrowDown") sc.scrollTop += step;
+          else if (e.key === "PageUp") sc.scrollTop -= page;
+          else if (e.key === "PageDown") sc.scrollTop += page;
+          else if (e.key === "Home") sc.scrollTop = 0;
+          else if (e.key === "End") sc.scrollTop = sc.scrollHeight;
+        }
+      }
+      function openQuickLook(info, rowEl) {
+        if (!info) return;
+        if (ql && ql.aid === info.aid) { closeQuickLook(); return; }
+        if (ql) closeQuickLook(true);
+        if (document.querySelector(".st-menu, .st-modal, .st-palette, .st-pal, .sd-bg, .st-setm, .ca-dlgdim")) return;
+        try { info.ensure(); } catch (e) { return; }
+        if (!A.get(info.aid)) return;
+
+        var bg = document.createElement("div");
+        bg.className = "ts-qlbg";
+        bg.addEventListener("pointerdown", function (e) {
+          e.preventDefault(); e.stopPropagation();
+          closeQuickLook();
+        });
+        bg.addEventListener("wheel", function (e) { e.preventDefault(); }, { passive: false });
+
+        var el = document.createElement("div");
+        el.className = "ts-ql";
+        el.setAttribute("role", "dialog");
+        el.setAttribute("aria-modal", "true");
+        el.setAttribute("aria-label", info.label || tt("快速查看", "Quick Look"));
+        el.tabIndex = -1;
+
+        var bar = document.createElement("div");
+        bar.className = "tabs ts-qltabs";
+        var tabEl = document.createElement("div");
+        tabEl.className = "tab on focus ts-qltab";
+        tabEl.innerHTML = "<span></span>";
+        tabEl.addEventListener("dblclick", function (e) {
+          e.preventDefault(); e.stopPropagation();
+          openFromQuickLook();
+        });
+        var actsEl = document.createElement("div");
+        actsEl.className = "st-tacts";
+        actsEl.dataset.nodrag = "";
+        actsEl.addEventListener("click", function (e) {
+          var btn = elemOf(e.target)?.closest('button[data-t="text-filter"]');
+          if (!btn || !o.pane || o.pane.closed) return;
+          e.preventDefault(); e.stopPropagation();
+          cycleTextFilter(o.pane);
+        });
+        bar.appendChild(tabEl);
+        bar.appendChild(actsEl);
+
+        var body = document.createElement("div");
+        body.className = "ts-qlb";
+        var wait = document.createElement("div");
+        wait.className = "ts-qlwait";
+        wait.hidden = true;
+        wait.textContent = tt("正在加载会话…", "Loading session…");
+        body.appendChild(wait);
+
+        el.appendChild(bar);
+        el.appendChild(body);
+        document.body.appendChild(bg);
+        document.body.appendChild(el);
+
+        var r = qlRect();
+        el.style.left = r.x + "px";
+        el.style.top = r.y + "px";
+        el.style.width = r.w + "px";
+        el.style.height = r.h + "px";
+
+        var o = ql = {
+          aid: info.aid, info: info, row: rowEl, rowKey: qlRowIdentity(rowEl),
+          bg: bg, el: el, bar: bar, tabEl: tabEl, actsEl: actsEl, body: body, wait: wait,
+          pane: null, unsub: null, waitT: 0, closeT: 0, userScrolled: false, disposed: false,
+          back: document.activeElement
+        };
+        syncQlMark();
+        body.addEventListener("wheel", function () { o.userScrolled = true; }, { passive: true, capture: true });
+        body.addEventListener("pointerdown", function () { o.userScrolled = true; }, { passive: true, capture: true });
+
+        var pane = new Pane(tw, { side: true, mirror: true, preview: true });
+        pane.el.classList.add("nofoot");
+        body.insertBefore(pane.el, wait);
+        o.pane = pane;
+        pane.onRun = null;
+        pane.run(makeView(pane, info.aid), true);
+        pane.onRun = function () { return true; };
+
+        var findRealTabPane = function () {
+          if (!tw.ws || !tw.ws.tabs) return null;
+          var hit = null;
+          tw.ws.tabs.forEach(function (t) {
+            if (hit) return;
+            ws0(t).forEach(function (p) {
+              if (!hit && p && !p.preview && p.program && p.program.agentId === info.aid) hit = p;
+            });
+          });
+          return hit;
+        };
+        var syncQlTab = function () {
+          if (ql !== o || o.disposed || pane.closed) return;
+          var realPane = findRealTabPane();
+          // 只读镜像真实标签页的已读/已交互状态（不改 realPane，不清除真实未读蓝点）
+          pane.interactedAgent = realPane ? realPane.interactedAgent : "";
+          pane.finishedAgent = realPane ? realPane.finishedAgent : "";
+          var fresh = document.createElement("div");
+          fresh.className = "tab on focus ts-qltab";
+          fresh.innerHTML = "<span></span>";
+          titleInto(fresh.querySelector("span"), pane, "", "", info.label || info.aid);
+          if (window.TSU_BROWSER && TSU_BROWSER.fav) TSU_BROWSER.fav(fresh, pane);
+          if (!realPane) {
+            var fdot = fresh.querySelector(".tab-fresh-dot");
+            if (fdot) { fdot.classList.remove("tab-fresh-dot"); fdot.classList.add("ts-inactive-dot"); }
+          }
+          if (tabEl.innerHTML !== fresh.innerHTML) tabEl.replaceChildren.apply(tabEl, Array.prototype.slice.call(fresh.childNodes));
+          var denseHtml = denseButtonHtml(pane);
+          if (actsEl.innerHTML !== denseHtml) actsEl.innerHTML = denseHtml;
+        };
+        var rt = null;
+        try { rt = A.runtime(info.aid); } catch (e) { rt = null; }
+        var hasTurns = function () { try { return !!(rt && rt.session && (rt.session().turns || []).length); } catch (e) { return false; } };
+        var fitAndStick = function () {
+          if (ql !== o || o.disposed || pane.closed) return;
+          snapQlHeight(o);
+          pane.fit();
+          var stEl = pane.el.querySelector(".blk.status.live");
+          pane.el.style.setProperty("--ql-row-h", (pane.rowH || 0) + "px");
+          pane.el.style.setProperty("--ql-stat-h", (stEl ? Math.round(stEl.getBoundingClientRect().height) : 0) + "px");
+          if (pane.placeJump) pane.placeJump();
+          if (!o.userScrolled) pane.stick();
+        };
+        pane.onPreviewDensity = function () {
+          syncQlTab();
+          requestAnimationFrame(function () {
+            if (ql !== o || o.disposed || pane.closed) return;
+            var stEl = pane.el.querySelector(".blk.status.live");
+            pane.el.style.setProperty("--ql-row-h", (pane.rowH || 0) + "px");
+            pane.el.style.setProperty("--ql-stat-h", (stEl ? Math.round(stEl.getBoundingClientRect().height) : 0) + "px");
+            if (pane.placeJump) pane.placeJump();
+          });
+        };
+        syncQlTab();
+        if (rt && rt.on) {
+          o.unsub = rt.on(function () {
+            if (ql !== o || o.disposed) return;
+            if (!wait.hidden && hasTurns()) {
+              clearTimeout(o.waitT); o.waitT = 0;
+              wait.hidden = true;
+              fitAndStick();
+            }
+            syncQlTab();
+          });
+        }
+        if (rt && !hasTurns()) {
+          o.waitT = setTimeout(function () {
+            o.waitT = 0;
+            if (ql === o && !o.disposed && !hasTurns()) wait.hidden = false;
+          }, 90);
+          if (rt.ready) {
+            Promise.resolve(rt.ready()).then(function () {
+              clearTimeout(o.waitT); o.waitT = 0;
+              if (ql === o && !o.disposed) { wait.hidden = true; fitAndStick(); syncQlTab(); }
+            }, function () {
+              clearTimeout(o.waitT); o.waitT = 0;
+              if (ql === o && !o.disposed) { wait.hidden = true; syncQlTab(); }
+            });
+          }
+        }
+
+        // 先按 1:1 整行对齐尺寸排版，再用 transform 做 Quick Look 缩放弹出
+        snapQlHeight(o, r);
+        pane.fit();
+        pane.stick();
+        var finalRect = {
+          x: parseFloat(el.style.left) || r.x,
+          y: parseFloat(el.style.top) || r.y,
+          w: parseFloat(el.style.width) || r.w,
+          h: parseFloat(el.style.height) || r.h
+        };
+        var src = qlSourceRect(rowEl);
+        if (reduceMotion()) {
+          bg.classList.add("on");
+          el.style.opacity = "1";
+        } else {
+          if (src) {
+            el.style.transformOrigin = "0 0";
+            el.style.transform = "translate(" + (src.left - finalRect.x) + "px," + (src.top - finalRect.y) + "px) scale(" + Math.max(0.08, src.width / finalRect.w) + "," + Math.max(0.04, src.height / finalRect.h) + ")";
+            el.style.opacity = "0.25";
+          } else {
+            el.style.transformOrigin = "50% 50%";
+            el.style.transform = "scale(0.94)";
+            el.style.opacity = "0";
+          }
+          void bg.offsetWidth;
+          void el.offsetWidth;
+          bg.classList.add("on");
+          el.style.transition = "transform 0.24s " + QL_EASE + ", opacity 0.16s ease-out";
+          el.style.transform = "none";
+          el.style.opacity = "1";
+        }
+        requestAnimationFrame(fitAndStick);
+        document.addEventListener("keydown", onQlKeyDown, true);
+        window.addEventListener("resize", onQlResize);
+        try { el.focus({ preventScroll: true }); } catch (e) {}
+      }
+
+      window.addEventListener("pointerdown", function () { forceRow = null; }, true);
+      for (const type of ["webkitmouseforcewillbegin", "webkitmouseforcedown"]) {
+        list.addEventListener(type, function (e) {
+          var el = elemOf(e.target);
+          if (!el || el.closest(".ts-in, .ts-edit, .ts-act")) return;
+          var it = el.closest(".ts-it");
+          if (!it || !list.contains(it)) return;
+          var info = describeRow(it);
+          if (!info) return;
+          e.preventDefault();
+          if (type === "webkitmouseforcedown" && forceRow !== it) {
+            e.stopPropagation();
+            if (DRAG.cancel) DRAG.cancel();
+            forceRow = it;
+            openQuickLook(info, it);
+          }
+        }, true);
+      }
+      window.addEventListener("click", function (e) {
+        if (!forceRow) return;
+        var el = elemOf(e.target);
+        if (el && (forceRow.contains(el) || el.closest(".ts-list") === list)) {
+          forceRow = null;
+          e.preventDefault();
+          e.stopImmediatePropagation();
+        }
+      }, true);
+
+      S.hideHoverPreview = function () { hideNow(); closeQuickLook(true); };
+    })();
     S.open = function (id, where) {
+      if (S.hideHoverPreview) S.hideHoverPreview();
       S.dismiss();
       var a = A.get(id) || connEnsure(id);
       if (!a) return;
@@ -11297,6 +17810,50 @@
       var TI = function (label, run, icon, keys, dis) { return { label: label, keys: keys || "", run: run, icon: icon, disabled: !!dis }; };
       var MIc = window.STUDIO && STUDIO.menuIcons ? STUDIO.menuIcons() : {}, at0 = { x: e.clientX, y: e.clientY };
       var pop = function (items) { items = items.filter(Boolean); if (window.STUDIO && STUDIO.menu) STUDIO.menu(items, at0); else if (window.TSU_DESK && TSU_DESK.popup) TSU_DESK.popup(items, at0); };
+      const targetKey = sessionKey(e.target.closest(".ts-it"));
+      const chosen = [...new Set(sessionRows().map(sessionKey).filter(key => selectedSessions.has(key)))];
+      if (chosen.length > 1 && selectedSessions.has(targetKey)) {
+        e.preventDefault();
+        e.stopPropagation();
+        const state = ccExt();
+        const actions = [];
+        for (const restore of [false, true]) {
+          const ids = chosen.filter(key => {
+            if (/^(cx|cc|pi|agy):/.test(key)) {
+              if (key.startsWith("cx:") && window.TSU_CODEX?.get(key.slice(3))?.archived && !state.arch[key]) return false;
+              return !!state.arch[key] === restore;
+            }
+            const agent = A.get(key);
+            return agent && !key.includes(":") && !!agent.archived === restore;
+          });
+          if (!ids.length) continue;
+          actions.push(TI((restore ? tt("取消归档", "Unarchive") : tt("归档", "Archive")) + " (" + ids.length + ")", () => {
+            const ext = ccExt(), closed = new Set();
+            for (const key of ids) {
+              if (!key.includes(":")) {
+                if (restore) A.unarchive(key);
+                else { A.archive(key); closed.add(key); }
+              } else if (restore) delete ext.arch[key];
+              else { ext.arch[key] = Date.now(); delete ext.pin[key]; }
+            }
+            ccExtSave(ext);
+            if (closed.size) closeArchivedViews(closed);
+            selectedSessions.clear();
+            selectionAnchor = null;
+            S.render(true);
+            paintSelection();
+            document.dispatchEvent(new Event("tsu-cc"));
+          }, MIc.archive));
+        }
+        actions.push(TI(tt("复制会话 ID", "Copy Session IDs") + " (" + chosen.length + ")", () => copyText(chosen.join("\n")), MIc.copy));
+        return pop(actions);
+      }
+      if (!selectedSessions.has(targetKey)) {
+        selectedSessions.clear();
+        selectionAnchor = targetKey;
+        if (targetKey) selectedSessions.add(targetKey);
+        paintSelection();
+      }
       function pinItem(key) {
         const pinned = !!ccExt().pin[key];
         return {label: pinned ? tt("取消置顶", "Unpin") : tt("置顶", "Pin"), acc: "P", icon: pinned ? MIc.unpin : MIc.pin, run: function () {
@@ -11527,7 +18084,7 @@
         TSU_DESK.popup([
           { label: tt("打开位置", "Open in"), icon: MIx.open, items: function () { return [
             { label: tt("拆分视图", "Split View"), icon: MIx.splitR, run: function () { if (tw.ws.active && tw.ws.drop && window.TSU_CODEX && xi.id) { TSU_CODEX.ensure(xi.id, xi); tw.ws.drop({ kind: "agent", id: "cx:" + xi.id }, tw.ws.active, "right"); } else S.viewCX(xid); } },
-            xi.cwd && window.STUDIO && STUDIO.newTerm ? { label: tt("终端", "Terminal"), icon: MIx.term, run: function () { STUDIO.newTerm(tw, null, xi.cwd, "codex resume " + xid); } } : null,
+            !xi.readOnly && xi.cwd && window.STUDIO && STUDIO.newTerm ? { label: tt("终端", "Terminal"), icon: MIx.term, run: function () { STUDIO.newTerm(tw, null, xi.cwd, "codex resume " + xid); } } : null,
             xi.cwd && LCx && LCx.exec ? { sep: true } : null,
             xi.cwd && LCx && LCx.exec && CC_VSCODE ? { label: "Visual Studio Code", icon: MIx.json, run: function () { LCx.exec({ cmd: "open -a " + shq(CC_VSCODE) + " " + shq(xi.cwd) }).catch(function () {}); } } : null,
             xi.cwd && LCx && LCx.exec ? { label: tt("访达", "Finder"), icon: MIx.window, run: function () { LCx.exec({ cmd: "open " + shq(xi.cwd) }).catch(function () {}); } } : null,
@@ -11552,7 +18109,7 @@
           } },
           { sep: true },
           { label: exX.arch[kx0] ? tt("取消归档", "Unarchive") : tt("归档", "Archive"), acc: "A", icon: MIx.archive, disabled: !!xi.archived && !exX.arch[kx0], run: function () { setExtX(function (ex) { if (ex.arch[kx0]) delete ex.arch[kx0]; else { ex.arch[kx0] = Date.now(); delete ex.pin[kx0]; } }); } },
-          canFsX ? { label: tt("删除", "Delete"), acc: "D", danger: true, disabled: !!(xi.live && xi.live.status === "busy"), run: function () { cxDelete(xi); } } : null,
+          canFsX ? { label: tt("删除", "Delete"), acc: "D", danger: true, disabled: !!xi.readOnly || !!(xi.live && xi.live.status === "busy"), run: function () { cxDelete(xi); } } : null,
         ], { x: e.clientX, y: e.clientY });
         return;
       }
@@ -11589,7 +18146,13 @@
     // ---- 什么时候重画：agent 列表变了、这个窗口换了面板、有 agent 在跑（每秒，跑的时长在走）----
     A.on(function (type) { if (type === "agents" || type === "me") S.render(); });
     setInterval(function () { if (S.shown() && tw.open && !document.hidden && A.list().some(function (a) { var r3 = A.runtime(a.id); return r3.stream || r3.tasks.some(function (x) { return x.status === "running"; }); })) S.render(); }, 1000);
-    new ResizeObserver(function () { if (!narrow()) force = false; apply(); if (S.shown() && !list.hidden && !revealFrame && side.clientWidth !== renderedWidth) S.render(); }).observe(lab);
+    new ResizeObserver(function () {
+      // The native window is temporarily cropped. Its width must not change the saved sidebar layout.
+      if (focusWindowSize) return;
+      if (!narrow()) force = false;
+      apply();
+      if (S.shown() && !list.hidden && !revealFrame && side.clientWidth !== renderedWidth) S.render();
+    }).observe(lab);
   }
   function Workspace(tw) {
     var ws = this;
@@ -11659,10 +18222,15 @@
       p.focus();
       return p;
     };
-    ws.newTab = function (spec) {
+    ws.newTab = function (spec, opts) {
       var p = ws.newPane(spec);
       ws.tabs.push({ root: { pane: p }, active: p });
-      ws.select(ws.tabs.length - 1);
+      if (opts && opts.background && ws.tabs.length > 1) {
+        p.off = true;
+        ws.layout();
+      } else {
+        ws.select(ws.tabs.length - 1);
+      }
       return p;
     };
     ws.closeTab = function (i, already) {
@@ -11732,6 +18300,7 @@
           if (b.dataset.t === "text-filter") return cycleTextFilter(ws.active);
           if (b.dataset.t === "new") ws.newTab();
           if (b.dataset.t === "split") ws.split("row");
+          if (b.dataset.t === "notifications") return toggleSessionNotifications(ws.active, b);
           if (b.dataset.t === "more" && window.TSU_DESK && TSU_DESK.popup) {
             var r = b.getBoundingClientRect(), mi = function (l, k, run) { return { label: l, keys: k || "", run: run }; };
             TSU_DESK.popup([mi("向下拆分", "⇧⌘D", function () { ws.split("col"); }), { sep: true },
@@ -11850,12 +18419,23 @@
       e.preventDefault();
       try { bar.setPointerCapture(e.pointerId); } catch (x) { /* 不是真指针 */ }
       var snap = dividerSnap(node, a, b, e, limit);
-      var frame = 0, ratio = node.ratio;
+      var frame = 0, ratio = node.ratio, lastGridAt = null;
+      function pulseDivider(prev, next) {
+        if (!window.nadosNative || NCMDS.indexOf("window.haptic") < 0) return;
+        var now = performance.now();
+        var crossedCenter = (prev < 0.5 && next >= 0.5) || (prev > 0.5 && next <= 0.5);
+        if (crossedCenter || lastGridAt === null || now - lastGridAt >= 180) {
+          nadosNative.call("window.haptic", { kind: "alignment" }).catch(function () {});
+        }
+        lastGridAt = now;
+      }
       function paint() {
         frame = 0;
         if (node.ratio === ratio) return;
+        var prev = node.ratio;
         node.ratio = ratio;
         apply();
+        pulseDivider(prev, ratio);
       }
       function move(ev) {
         if (ev.pointerId !== e.pointerId) return;
@@ -11903,7 +18483,25 @@
     ws.grid = null;   // { g: 组 } | { dir: "row" | "col", ratio, a, b }
     ws.group = null;  // 当前组
     ws.active = null; // 当前组里当前的那个（有焦点的）
-    var Group = function (editors, active) { return { id: ++seq, editors: editors || [], active: active || (editors && editors[0]) || null }; };
+    var Group = function (editors, active, name) { return { id: ++seq, editors: editors || [], active: active || (editors && editors[0]) || null, name: name || "" }; };
+    ws.setGroupName = function (g, name) {
+      if (!g) return;
+      g.name = String(name || "").trim();
+      persistAll();
+      if (tw.side) tw.side.render(true);
+    };
+    ws.toggleTabPin = function (p) {
+      var group = p && ws.groupOf(p);
+      if (!group) return;
+      var idx = group.editors.indexOf(p);
+      if (idx < 0) return;
+      group.editors.splice(idx, 1);
+      p.tabPinned = !p.tabPinned;
+      insertEditor(group, p, p.tabPinned ? group.editors.length : 0);
+      ws.syncTitles();
+      persistAll();
+      if (tw.side) tw.side.render(true);
+    };
     function insertEditor(g, p, index) {
       g.editors.splice(tabSlot(g,p,index), 0, p);
     }
@@ -11916,7 +18514,7 @@
     ws.visible = function () { return ws.groups().map(function (g) { return g.active; }).filter(Boolean); };
     // 兼容：每个编辑器一张「标签页」（同一个对象，indexOf 找得到）
     var tabOf = function (p) { return p._tab || (p._tab = { root: { pane: p }, active: p }); };
-    Object.defineProperty(ws, "tabs", { get: function () { return ws.all().map(tabOf); }, set: function (v) { if (Array.isArray(v) && !v.length) { ws.grid = null; ws.group = null; ws.active = null; } } });
+    Object.defineProperty(ws, "tabs", { get: function () { return ws.all().map(tabOf); }, set: function (v) { if (Array.isArray(v) && !v.length) { ws.grid = null; ws.group = null; ws.active = null; ws.itabs = null; ws.ti = 0; } } });
     Object.defineProperty(ws, "cur", { get: function () { return Math.max(0, ws.all().indexOf(ws.active)); }, set: function () {} });
     ws.tab = function () { return ws.active ? tabOf(ws.active) : null; };
     ws.leaves = function (node, o) { o = o || []; if (!node) return o; if (node.pane) o.push(node); else if (node.a) { ws.leaves(node.a, o); ws.leaves(node.b, o); } return o; };
@@ -12012,8 +18610,7 @@
       bodyPanes(g, background);
       return g.el;
     }
-    // 这一组开着的几个都留在页面上、叠在一起：当前那个露着，别的 content-visibility:hidden 藏着（不排版、不画，排好的样子和滚动位置都还在）——
-    //   切过去只是换个 class（原来是从页面上拿下来再放回去：几千行的会话整段重新排版要一两百毫秒）
+    // 同组标签叠在一起，后台标签保留排版。分屏重建可能清空原生滚动位置，显示时由 reshow 复位。
     // Populate the actual parked panes. A connector reset can arrive after a
     // first empty frame, so queue that pane again when its history changes.
     const warmQueue = new Set();
@@ -12036,7 +18633,13 @@
         if (p.off && !p.closed && p.restorePending && p.el.isConnected && p.el.clientWidth) {
           p.off = false;
           p.preparing = true;
-          try { p.reshow(); }
+          try {
+            p.reshow();
+            // A restored tab can first paint an empty shell. Only warm once
+            // the actual conversation has arrived, then defer hidden changes.
+            if (p.drawn && !p.dirty && !p.program?.loadingSession && p.program?.tabLightReady?.() !== false)
+              p.restorePending = false;
+          }
           finally { p.park(); p.off = true; p.preparing = false; }
         }
       } finally {
@@ -12145,10 +18748,7 @@
         });
         b.addEventListener("click", function (e) {
           if (e.target.closest(".tx")) return;
-          if (p.tabPinned && p.finishedAgent) {
-            p.finishedAgent = "";
-            b.querySelector(".st-pin-unread")?.remove();
-          }
+          p.readPinnedReply();
           ws.show(p);
         });
         b.addEventListener("auxclick", function (e) { if (e.button === 1) { e.preventDefault(); askClose([p], "标签页", function () { ws.closePane(p); }); } });
@@ -12175,9 +18775,10 @@
       acts.className = "st-tacts";
       acts.dataset.nodrag = "";
       acts.innerHTML = extra.map(function (x, i) { return hid(tbItems[i].id) ? "" : '<button data-x="' + i + '" data-tb="' + escHtml(tbItems[i].id) + '" title="' + escHtml(x.title) + '">' + x.icon + "</button>"; }).join("") + (shownX ? '<i class="st-tsep"></i>' : "") +
-        (g.active?.program?.tmuxButton?.() || filterButton(g.active)) + (g.active?.program?.popOut && window.TSU_LOCAL?.info()?.caps?.includes("pty.compact") ? '<button data-t="pop-terminal" title="移到终端小窗"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3H3v10h10V9M7 9l6-6M9 3h4v4"/></svg></button>' : "") + (hid("split") ? "" : '<button data-t="split" data-tb="split" title="向右拆分 (⌘D)"><svg viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5" fill="none" stroke="currentColor"/><path d="M8 3v10" stroke="currentColor"/></svg></button>') +
+        '<button data-t="switch-group" title="' + (enLang() ? "Switch tab group" : "切换标签组") + '"' + (ws.groups().length < 2 ? " disabled" : "") + '>' + STUDIO.menuIcons().groupSwitch + '</button>' + (hid("split") ? "" : '<button data-t="split" data-tb="split" title="向右拆分 (⌘D)"><svg viewBox="0 0 16 16"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5" fill="none" stroke="currentColor"/><path d="M8 3v10" stroke="currentColor"/></svg></button>') +
+        (g.active?.program?.tmuxButton?.() || filterButton(g.active)) + (g.active?.program?.popOut && window.TSU_LOCAL?.info()?.caps?.includes("pty.compact") ? '<button data-t="pop-terminal" title="移到终端小窗"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3H3v10h10V9M7 9l6-6M9 3h4v4"/></svg></button>' : "") +
+        '<button data-t="focus" title="' + focusTitle(root.classList.contains("st-focus")) + '" aria-pressed="' + root.classList.contains("st-focus") + '"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M5.8 2.5H4.5a2 2 0 0 0-2 2v1.3m7.7-3.3h1.3a2 2 0 0 1 2 2v1.3m0 4.4v1.3a2 2 0 0 1-2 2h-1.3m-4.4 0H4.5a2 2 0 0 1-2-2v-1.3"/><circle cx="8" cy="8" r="1.7" fill="currentColor" stroke="none"/></svg></button>' +
         '<button data-t="lay" title="设置、账号、侧栏、面板、浏览器"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><circle cx="8" cy="8" r="2.1"/><path d="M8 1.8v1.7M8 12.5v1.7M1.8 8h1.7M12.5 8h1.7M3.6 3.6l1.2 1.2M11.2 11.2l1.2 1.2M3.6 12.4l1.2-1.2M11.2 4.8l1.2-1.2"/></svg></button>' + // 齿轮：设置在这里（还有账号、侧栏、面板、浏览器）
-        '<button data-t="focus" title="全屏：只看对话"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10"/></svg></button>' +
         '<button data-t="more" title="更多操作"><svg viewBox="0 0 16 16"><circle cx="4" cy="8" r="1.1" fill="currentColor"/><circle cx="8" cy="8" r="1.1" fill="currentColor"/><circle cx="12" cy="8" r="1.1" fill="currentColor"/></svg></button>';
       const popButton = acts.querySelector('[data-t="pop-terminal"]');
       if (popButton && window.TSU_LOCAL?.info()?.caps?.includes("pty.compactPrepare")) {
@@ -12185,6 +18786,8 @@
         popButton.addEventListener("pointerenter", prepare);
         popButton.addEventListener("focus", prepare);
       }
+      const focusBtn = acts.querySelector('[data-t="focus"]');
+      if (focusBtn) bindFocusHoldPreview(focusBtn, ws, g);
       acts.addEventListener("mousedown", function (e) { e.preventDefault(); e.stopPropagation(); });
       acts.addEventListener("contextmenu", function (e) { var b = e.target.closest("[data-tb]"); if (window.STUDIO && STUDIO.toolbarMenu) STUDIO.toolbarMenu(e, "editor", tbItems, b && b.dataset.tb, function () { ws.syncTitles(); }); });
       acts.addEventListener("click", function (e) {
@@ -12196,8 +18799,23 @@
         if (b.dataset.t === "pop-terminal") return g.active?.program?.popOut?.();
         if (b.dataset.t === "message-filter") return messageFilterMenu(g.active, b);
           if (b.dataset.t === "text-filter") return cycleTextFilter(g.active);
+        if (b.dataset.t === "switch-group") {
+          return window.TSU_OVERVIEW.toggle(g.active.win, undefined, {
+            groupsOnly: true,
+            groupRects: focusWindowSize?.groups,
+            onPick(pane) {
+              switchFocusedGroup(ws, pane);
+            }
+          });
+        }
         if (b.dataset.t === "split") return ws.split("row");
-        if (b.dataset.t === "focus") return focusMode(true);
+        if (b.dataset.t === "notifications") return toggleSessionNotifications(g.active, b);
+        if (b.dataset.t === "focus") {
+          if (b.dataset.focusSuppressClick) { delete b.dataset.focusSuppressClick; return; }
+          ws.activate(g.active);
+          return focusMode(!root.classList.contains("st-focus"), g);
+        }
+        if (b.dataset.t === "focus-pin") return setFocusPin(!focusPinned);
         if (b.dataset.t === "lay" && window.STUDIO && STUDIO.layMenu) return STUDIO.layMenu(frontTerm(), b); // 这一组所在的窗口（以前传错了，点了没反应）
         if (b.dataset.t === "more" && window.STUDIO && STUDIO.menu) {
           var MI = STUDIO.menuIcons ? STUDIO.menuIcons() : {};
@@ -12217,17 +18835,25 @@
               if (kinds.length && kinds[kinds.length - 1].sep) kinds.pop();
               kinds = kinds.concat([{ label: "代码块行号", icon: MI.lineNo, value: mdOn ? (en1 ? "Shown" : "显示") : (en1 ? "Hidden" : "隐藏"), items: function () { return [mln(true), mln(false)]; } }, { sep: true }]);
             }
-            // 代码文件：行号显示 / 隐藏（同 设置 › 外观 › 行号；记在设置里，所有代码文件一起变）
+            // 代码文件：顶部独立分组「自动换行」（默认关，记忆），下方与缩略图同组「行号」
             var fpr = g.active && g.active.program;
             if (fpr && fpr.page === "file" && STUDIO.get && STUDIO.setv) {
-              var en0 = window.TSU_I18N && TSU_I18N.lang && TSU_I18N.lang() === "en", lnOn = STUDIO.get("codeLineNumbers") !== false; // 「显示」在词典里是 Display：这里直接写英文
+              var en0 = window.TSU_I18N && TSU_I18N.lang && TSU_I18N.lang() === "en", lnOn = STUDIO.get("codeLineNumbers") !== false, wrapOn = STUDIO.get("codeWrap") === true; // 「显示」在词典里是 Display：这里直接写英文
               var ln = function (on) { return { label: on ? (en0 ? "Shown" : "显示") : (en0 ? "Hidden" : "隐藏"), radio: true, checked: lnOn === on, run: function () { STUDIO.setv("codeLineNumbers", on); } }; };
               if (kinds.length && kinds[kinds.length - 1].sep) kinds.pop();
-              kinds = kinds.concat([{ label: "行号", icon: MI.lineNo, value: lnOn ? (en0 ? "Shown" : "显示") : (en0 ? "Hidden" : "隐藏"), items: function () { return [ln(true), ln(false)]; } }, { sep: true }]);
+              kinds = [{ label: en0 ? "Word Wrap" : "自动换行", icon: MI.wrap, checked: wrapOn, run: function () { STUDIO.setv("codeWrap", !wrapOn); } }, { sep: true }]
+                .concat(kinds, [{ label: "行号", icon: MI.lineNo, value: lnOn ? (en0 ? "Shown" : "显示") : (en0 ? "Hidden" : "隐藏"), items: function () { return [ln(true), ln(false)]; } }, { sep: true }]);
             }
             return kinds;
           };
-          STUDIO.menu(function () { return kindsNow().concat([mi("向右拆分", "⌘D", function () { ws.split("row"); }, "splitR"), mi("向下拆分", "⇧⌘D", function () { ws.split("col"); }, "splitD"), { sep: true },
+          var pinGroupNow = function () {
+            if (!root.classList.contains("st-focus")) return [];
+            return [{ label: enLang() ? (focusPinned ? "Unpin" : "Pin") : (focusPinned ? "取消置顶" : "置顶"), icon: focusPinned ? MI.unpin : MI.pin, run: function () { setFocusPin(!focusPinned); } }, { sep: true }];
+          };
+          STUDIO.menu(function () {
+            const items = pinGroupNow().concat(kindsNow(), [mi("向右拆分", "⌘D", function () { ws.split("row"); }, "splitR"), mi("向下拆分", "⇧⌘D", function () { ws.split("col"); }, "splitD")]);
+            if (tabCloseLocked()) return items;
+            return items.concat([{ sep: true },
             // agent 的标签页：只有「关闭」，而且先问一句（agent 不该被随手关掉；关的只是这个视图，它在后台照跑）；「关闭其他」「关闭此组」不放
             ag0 ? mi("关闭…", "⌘W", function () { var P0 = g.active; if (!P0) return; var nm = P0.title ? P0.title() : "";
               if (!window.TSU_DESK || !TSU_DESK.alert) return ws.closePane(P0);
@@ -12237,12 +18863,26 @@
             ag0 ? null : mi("关闭此组", "", function () { askClose(g.editors.slice(), "标签页", function () { g.editors.slice().forEach(function (p) { ws.closePane(p); }); }); }, "close")].filter(Boolean)); }, { el: b, side: "below-end" });
         }
       });
-      var where = window.STUDIO && STUDIO.get ? STUDIO.get("editorActions") : "tabbar", tbv = window.STUDIO && STUDIO.get ? STUDIO.get("tabBar") : "multiple";
-      if (g === ws.group && !(where === "titlebar" || tbv === "hidden")) { var s0 = tw.el.querySelector(".bar > .st-tbacts"); if (s0) s0.textContent = ""; } // 换回标签栏：标题栏里那份清掉
-      if (where === "hidden") return;
-      if (where === "titlebar" || tbv === "hidden") { if (g === ws.group) titleActs(acts); return; } // 标签栏藏着：按钮放到标题栏
+      const where = window.STUDIO?.get?.("editorActions") || "tabbar";
+      const focused = root.classList.contains("st-focus");
+      // Focus removes the window title bar. Keep the group's actions and
+      // draggable space even when its individual tabs are hidden.
+      const inTitle = !focused && where !== "hidden" &&
+        (where === "titlebar" || window.STUDIO?.get?.("tabBar") === "hidden");
+      if (g === ws.group && !inTitle) tw.el.querySelector(".bar > .st-tbacts")?.replaceChildren();
+      if (where === "hidden" && !focused) return;
+      if (inTitle) { if (g === ws.group) titleActs(acts); return; }
       el.appendChild(acts);
     }
+    let actionPlacement;
+    ws.placeEditorActions = function () {
+      const where = window.STUDIO?.get("editorActions") || "tabbar";
+      const placement = root.classList.contains("st-focus") ? "tabbar" :
+        where !== "hidden" && window.STUDIO?.get("tabBar") === "hidden" ? "titlebar" : where;
+      if (placement === actionPlacement) return;
+      actionPlacement = placement;
+      ws.groups().forEach(drawActs);
+    };
     // 编辑器的按钮放在窗口标题栏里（同 VS Code「编辑器操作位置：标题栏」）：布局按钮前面一格
     function titleActs(acts) {
       var bar = tw.el.querySelector(".bar");
@@ -12267,20 +18907,15 @@
       var info = ccSid && !/^sub-/.test(ccSid) && window.TSU_CCINFO ? [mi("详情", "", function () { TSU_CCINFO.open(ccSid, p); }, "info"), { sep: true }] : [];
       var head = p ? info.concat([
         mi(p.tabPinned ? "取消固定标签页" : "固定标签页", "", function () {
-          var group = ws.groupOf(p);
-          if (!group) return;
-          group.editors.splice(group.editors.indexOf(p), 1);
-          p.tabPinned = !p.tabPinned;
-          insertEditor(group, p, p.tabPinned ? group.editors.length : 0);
-          ws.syncTitles();
-          persistAll();
-        }, p.tabPinned ? "unpin" : "pin"),
+          ws.toggleTabPin(p);
+        }, p.tabPinned ? "unpin" : "pin")
+      ], tabCloseLocked() ? [] : [
         mi("关闭", "⌘W", function () { closeSome([p]); }, "close"),
         mi("关闭其他", "", function () { closeSome(g.editors.filter(function (x) { return x !== p; })); }, "closeOthers", { disabled: g.editors.length < 2 }),
         mi("关闭右侧", "", function () { closeSome(g.editors.slice(at + 1)); }, "close", { disabled: at === g.editors.length - 1 }),
         mi("全部关闭", "", function () { closeSome(g.editors.slice()); }, "close"),
       ]).concat(p.program && p.program.page === "file" ? [{ sep: true }, mi("复制路径", "", function () { if (navigator.clipboard) navigator.clipboard.writeText(p.program.arg || ""); }, "open")] : [])
-        .concat(canNewWin() ? [{ sep: true }, mi("移到新窗口", "", function () { toNewWindow(tw, p, true); }, "window", { disabled: !!(p.program && p.program.pty) }), mi("复制到新窗口", "", function () { toNewWindow(tw, p, false); }, "window")] : [])
+        .concat(canNewWin() ? [{ sep: true }, mi("移到新窗口", "", function () { toNewWindow(tw, p, true); }, "window", { disabled: tabCloseLocked() || !!p.program?.pty }), mi("复制到新窗口", "", function () { toNewWindow(tw, p, false); }, "window")] : [])
         : [
         pmTree() ? mi("新建 Agent", "", function () { if (caNew()) return; var ag = A.create({}); var np = ws.newPane({ agent: ag.id }); if (!np.program || np.program.agentId !== ag.id) np.run(makeView(np, ag.id)); ws.adopt(np); }, "agent") : null,
         mi("快速打开…", "⌘P", function () { STUDIO.palette(tw, "open"); }, "palette"),
@@ -12358,6 +18993,8 @@
       var quick = swap && g.el && g.el.isConnected && p.el.parentNode === g.body && !(window.TSU_MACOS && TSU_MACOS.on && TSU_MACOS.on() && tw.el.id === "win"); // 同一组里换一个：只换露着的那个
       var prev = g.active;
       var previousActive = ws.active;
+      // The completion poll can run after we leave a reply we have just seen.
+      if (previousActive?.tabPinned && previousActive !== p) readActivePin();
       if (prev !== p && prev?.program?.updateNotice) {
         prev.program.updateNotice = false;
         g.tabsEl?.querySelector(".tab-notes-dot")?.remove();
@@ -12381,17 +19018,13 @@
         p.off = false; p.el.classList.remove("tpoff"); p.el.removeAttribute("aria-hidden");
         if (previousActive && previousActive !== p) previousActive.el.classList.remove("active");
         p.el.classList.add("active");
-        if (p.drawn && !p.dirty && p.program?.agentId && !p.program.gui) {
-          // The attached pane still contains its last frame and scroll position.
-          // Present it before applying pending transcript updates.
-          const ticket = p.showTicket = (p.showTicket || 0) + 1;
-          requestAnimationFrame(() => setTimeout(() => {
-            if (p.showTicket === ticket && !p.closed && !p.off && g.active === p) p.reshow();
-          }, 0));
-        } else if (p.reshow) p.reshow(); else p.renderNow();
+        // Commit the visible transcript in the same task as tab selection.
+        // A clean pane may still have a reset scrollTop or pending turns.
+        if (p.reshow) p.reshow(); else p.renderNow();
         if (orderChanged) drawTabs(g);
         syncQuick(g);
       } else if (swap) ws.layout(); else { ws.all().forEach(function (x) { x.el.classList.toggle("active", x === p); }); ws.syncTitles(); persistAll(); }
+      if (p.tabPinned) readActivePin();
       if (!focusBeforeSwap) p.focus();
     };
     ws.activate = function (pane) {
@@ -12400,8 +19033,10 @@
       if (!g) return;
       if (ws.grid) ws.grid._last = pane;
       if (g.active !== pane) return ws.show(pane);
+      if (ws.active?.tabPinned) readActivePin();
       ws.group = g;
       ws.active = pane;
+      if (pane.tabPinned) readActivePin();
       pane.bell = false;
       ws.all().forEach(function (p) { p.el.classList.toggle("active", p === pane); });
       ws.syncTitles();
@@ -12411,20 +19046,30 @@
     ws.selectInGroup = function (n) { var g = ws.group; if (!g || !g.editors.length) return; var p = n < 0 ? g.editors[g.editors.length - 1] : g.editors[n]; if (p) ws.show(p); };
     ws.cycle = function (d) { if (ws.itabs) { if (ws.itabs.length > 1) ws.useTab((ws.ti + d + ws.itabs.length) % ws.itabs.length); return; } var g = ws.group; if (!g || g.editors.length < 2) return; var i = g.editors.indexOf(g.active); ws.show(g.editors[(i + d + g.editors.length) % g.editors.length]); };
     // 在当前组里、当前那个后面开一个
-    ws.newTab = function (spec) {
+    ws.newTab = function (spec, opts) {
+      var bg = !!(opts && opts.background);
       if (ws.itabs) { // Pure Terminal：新的标签页（默认一个 shell），放在当前的后面
         var np = ws.newPane(spec || ptShellSpec()), gr = { g: Group([np], np) };
         if (ws.grid) ws.itabs[ws.ti] = ws.grid;
         ws.itabs.splice(ws.itabs.length ? ws.ti + 1 : 0, 0, gr);
-        ws.ti = ws.itabs.indexOf(gr); ws.grid = gr; ws.group = gr.g; ws.active = np; gr._last = np;
-        ws.layout(); np.focus();
+        if (!bg || !ws.grid) {
+          ws.ti = ws.itabs.indexOf(gr); ws.grid = gr; ws.group = gr.g; ws.active = np; gr._last = np;
+          ws.layout(); np.focus();
+        } else {
+          ws.layout();
+        }
         return np;
       }
       var p = ws.newPane(spec);
       if (!ws.grid) { ws.grid = { g: Group([p], p) }; ws.group = ws.grid.g; ws.show(p); return p; } // 编辑区空着：新的一组里就它一个（以前这里又插了一次——同一个标签页出现两个）
       var g = ws.group || ws.groups()[0];
       insertEditor(g, p, g.editors.indexOf(g.active) + 1);
-      ws.show(p);
+      if (bg && g.active) {
+        p.off = true;
+        ws.layout();
+      } else {
+        ws.show(p);
+      }
       return p;
     };
     // 新建标签页（⌘T、标签条 / 顶栏的 +、双击空白处、命令面板）：不是仪表盘——Claude Code 连接器开着就是一个新的 Claude Code 会话
@@ -12460,6 +19105,8 @@
     function take(p) {
       var g = ws.groupOf(p);
       if (!g) return null;
+      if (ws.grid?._last === p) ws.grid._last = null;
+      if (tw._lastAgentP === p) tw._lastAgentP = null;
       var i = g.editors.indexOf(p);
       g.editors.splice(i, 1);
       if (g.mru) { var mk = g.mru.indexOf(p); if (mk >= 0) g.mru.splice(mk, 1); }
@@ -12494,13 +19141,14 @@
     // 拖标签页排序：同一组里挪位置，或挪进别的组的标签条
     ws.moveTab = function (p, g, idx) {
       var sg = ws.groupOf(p);
-      if (!sg || !g) return;
+      if (!sg || !g || (sg !== g && !leafOf(g))) return;
       if (sg === g) { var i = g.editors.indexOf(p); if (idx === i || idx === i + 1) return ws.show(p); g.editors.splice(i, 1); if (idx > i) idx--; }
       else take(p);
       insertEditor(g, p, idx);
       ws.show(p, sg === g);
     };
     ws.closePane = function (pane) {
+      if (tabCloseLocked()) return;
       if (ws.itabs && !ws.groupOf(pane)) { var ti1 = tabOfPane(pane); if (ti1 < 0) return; useTab(ti1); }
       var g = ws.groupOf(pane);
       if (!g) return;
@@ -12517,7 +19165,7 @@
       if (ws.active) ws.active.focus();
     };
     ws.close = function () { if (ws.active) ws.closePane(ws.active); };
-    ws.closeTab = function (i, already) { var p = ws.all()[i]; if (!p) return; if (already) { take(p); return ws.layout(); } ws.closePane(p); };
+    ws.closeTab = function (i, already) { var p = ws.all()[i]; if (!p || tabCloseLocked()) return; if (already) { take(p); return ws.layout(); } ws.closePane(p); };
     ws.replacePane = function (old, spec) {
       var g = ws.groupOf(old);
       if (!g) return null;
@@ -12577,14 +19225,14 @@
       ws.show(p);
     };
     ws.serialize = function () {
-      var ser = function (n) { return n.g ? { e: n.g.editors.map(function (p) { return {...p.spec(), tabPinned: p.tabPinned || undefined, finishedAgent: p.finishedAgent || undefined, interactedAgent: p.interactedAgent || undefined, agentOpenedAt: (p.program?.agentId || p.lostSpec?.agent) ? p.agentOpenedAt : undefined}; }), i: Math.max(0, n.g.editors.indexOf(n.g.active)) } : { dir: n.dir, ratio: n.ratio, a: ser(n.a), b: ser(n.b) }; };
+      var ser = function (n) { return n.g ? { name: n.g.name || undefined, e: n.g.editors.map(function (p) { return {...p.spec(), tabPinned: p.tabPinned || undefined, finishedAgent: p.finishedAgent || undefined, interactedAgent: p.interactedAgent || undefined, agentOpenedAt: (p.program?.agentId || p.lostSpec?.agent) ? p.agentOpenedAt : undefined}; }), i: Math.max(0, n.g.editors.indexOf(n.g.active)) } : { dir: n.dir, ratio: n.ratio, a: ser(n.a), b: ser(n.b) }; };
       if (ws.itabs) { if (ws.grid) ws.itabs[ws.ti] = ws.grid; return { v: 3, itabs: ws.itabs.map(ser), ti: ws.ti, g: Math.max(0, ws.groups().indexOf(ws.group)) }; } // Pure Terminal：每个标签页一个格子
       return { v: 2, grid: ws.grid ? ser(ws.grid) : null, g: Math.max(0, ws.groups().indexOf(ws.group)) };
     };
     ws.restore = function (saved) {
       var keep = function (sp) { return sp && sp.page !== "dash"; };
       var de = function (n) {
-        if (n.e) { var eds = n.e.filter(keep).map(function (sp) { var pane = Pane(tw, sp, true); pane.tabPinned = sp.tabPinned === true; return pane; }); return eds.length ? { g: Group(eds, eds[Math.min(n.i || 0, eds.length - 1)]) } : null; }
+        if (n.e) { var eds = n.e.filter(keep).map(function (sp) { var pane = Pane(tw, sp, true); pane.tabPinned = sp.tabPinned === true; return pane; }); return eds.length ? { g: Group(eds, eds[Math.min(n.i || 0, eds.length - 1)], n.name || "") } : null; }
         var a = de(n.a), b = de(n.b);
         return a && b ? { dir: n.dir, ratio: n.ratio, a: a, b: b } : a || b;
       };
@@ -12643,6 +19291,7 @@
   }
   // 拖着的时候：标签条不整条重画（对话在刷新、状态在变也不动它——拖着的那个标签页不会被换掉，指着的位置不会跳），放下以后补一遍
   var DRAG = { on: false, pend: [], cancel: null };
+  const TAB_DROP_SLOP = 8; // CSS px. Give a lit insertion marker a small exit margin.
   function dragEnded() { if (!DRAG.pend.length) return; setTimeout(function () { if (DRAG.on) return; var l = DRAG.pend; DRAG.pend = []; l.forEach(function (ws) { try { ws.syncTitles(); } catch (e) { setTimeout(function () { throw e; }, 0); } }); }, 0); } // 放下以后补画（下一轮：正在派发的按下 / 点击不被换掉元素）
   // 拖一样东西（标签页、面板、树上的 agent / 会话 / 文件夹……）：不管怎么结束都收得了尾——松开、系统取消（pointercancel）、指针被收回、
   //   窗口失焦、切到后台、Esc、松开了却没收到 pointerup（下一次移动 buttons 是 0）、又按下了一次、很久没有指针事件；
@@ -12654,22 +19303,40 @@
       if (!item) return;
       if (DRAG.cancel) DRAG.cancel();
       var x0 = e.clientX, y0 = e.clientY, pid = e.pointerId, dragging = false, done = false;
-      var preview = ghost, grabX = -12, grabY = -12;
+      // Keep the original grab point even on a quick release before the first move.
+      const tabRect = item.kind === "tab" && el.classList.contains("tab") ? el.getBoundingClientRect() : null;
+      const grabX = tabRect ? x0 - tabRect.left : -12, grabY = tabRect ? y0 - tabRect.top : -12;
+      var preview = ghost;
       var target = null, tabTarget = null, treeT = null, lastEv = e, lastAt = Date.now(), lit = null, cap = null, raf = 0, tmo = 0, dog = 0;
       // 亮着的那一个（排序时指着的标签页 / 标签条末尾 / 树上的文件夹）：换了才改 class，不每次全页找
       var light = function (x, cls) { if (lit && (lit.el !== x || lit.cls !== cls)) lit.el.classList.remove(lit.cls); lit = x ? { el: x, cls: cls } : null; if (x) x.classList.add(cls); };
+      var fillGhost = function (txt) {
+        ghost.textContent = "";
+        ghost.classList.remove("tearoff");
+        var iconId = item.kind === "cc" ? "cc:" + item.id : item.kind === "agent" ? item.id : (item.kind === "tab" && item.pane?.program?.agentId) || "";
+        if (iconId) ghost.insertAdjacentHTML("beforeend", window.TSU_BROWSER?.sessionIcon(iconId) || "");
+        var sp = document.createElement("span");
+        sp.className = "dg-txt";
+        sp.textContent = txt || "";
+        ghost.appendChild(sp);
+        var bd = document.createElement("span");
+        bd.className = "dg-badge";
+        bd.innerHTML = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 2.5h4v4"/><path d="M13.5 2.5L7.5 8.5"/><path d="M12 9.5v3a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1h3"/></svg>' + (enLang() ? "New window" : "新窗口打开");
+        ghost.appendChild(bd);
+      };
       var start = function () {
         dragging = true;
         DRAG.on = true;
-        if (item.kind === "tab" && el.classList.contains("tab")) {
-          const rect = el.getBoundingClientRect();
+        var labelText = typeof label === "function" ? label(item) : label;
+        fillGhost(labelText);
+        if (tabRect) {
           preview = el.cloneNode(true);
           preview.classList.add("drag-tab-preview");
           preview.setAttribute("aria-hidden", "true");
           preview.inert = true;
           if (preview.showPopover) preview.setAttribute("popover", "manual");
-          preview.style.width = rect.width + "px";
-          preview.style.height = rect.height + "px";
+          preview.style.width = tabRect.width + "px";
+          preview.style.height = tabRect.height + "px";
           const sourceStyle = getComputedStyle(el);
           for (const edge of ["Top", "Right", "Bottom", "Left"]) preview.style["border" + edge] = sourceStyle["border" + edge];
           preview.style.backgroundColor = getComputedStyle(el).backgroundColor === "rgba(0, 0, 0, 0)" ?
@@ -12678,34 +19345,66 @@
           // The popover top layer lets it travel outside the strip without clipping.
           el.parentElement.append(preview);
           preview.showPopover?.();
-          grabX = x0 - rect.left;
-          grabY = y0 - rect.top;
-        } else {
-          ghost.textContent = typeof label === "function" ? label(item) : label;
-          if (item.kind === "agent" || item.kind === "cc") {
-            const id = item.kind === "cc" ? "cc:" + item.id : item.id;
-            ghost.insertAdjacentHTML("afterbegin", window.TSU_BROWSER?.sessionIcon(id) || "");
-          }
         }
         ghost.style.left = ghost.style.top = "0px";
         if (preview === ghost) ghost.hidden = false;
         document.body.classList.add("dragging");
         try { document.documentElement.setPointerCapture(pid); cap = document.documentElement; } catch (x) { cap = null; } // 指针拖出窗口、指着别的东西也还归这里：松开一定收得到
       };
-      var place = function (ev) { preview.style.transform = "translate3d(" + (ev.clientX - grabX) + "px," + (ev.clientY - grabY) + "px,0)"; };
+      var isOutsideWin = function (ev) {
+        var M = 24;
+        return !!(ev && (ev.clientX < -M || ev.clientY < -M || ev.clientX > innerWidth + M || ev.clientY > innerHeight + M));
+      };
+      var canTearOut = function () {
+        return canNewWin() && ((item.kind === "tab" && item.pane) || item.kind === "agent" || item.kind === "cc");
+      };
+      var place = function (ev) {
+        var out = canTearOut() && isOutsideWin(ev);
+        ghost.classList.toggle("tearoff", out);
+        if (preview !== ghost) {
+          preview.style.visibility = out ? "hidden" : "";
+          ghost.hidden = !out;
+          if (!out) {
+            preview.style.transform = "translate3d(" + (ev.clientX - grabX) + "px," + (ev.clientY - grabY) + "px,0)";
+            return;
+          }
+        }
+        var gw = ghost.offsetWidth || 160, gh = ghost.offsetHeight || 26, pad = 8;
+        var rawX = ev.clientX - (preview === ghost ? grabX : -12), rawY = ev.clientY - (preview === ghost ? grabY : -12);
+        var cx = Math.max(pad, Math.min(Math.max(pad, innerWidth - gw - pad), rawX));
+        var cy = Math.max(pad, Math.min(Math.max(pad, innerHeight - gh - pad), rawY));
+        ghost.style.transform = "translate3d(" + cx + "px," + cy + "px,0)";
+      };
+      // The blue line marks an insertion slot. The whole strip, including its
+      // empty tail, owns that slot while the tab preview overlaps the strip.
+      function tabStripAt(ev) {
+        const x = ev.clientX, y = ev.clientY;
+        const direct = document.elementFromPoint(x, y)?.closest(".gtabs");
+        if (direct) return direct;
+        const top = tabRect ? y - grabY : y, bottom = tabRect ? top + tabRect.height : y;
+        function overlaps(bar, margin) {
+          const r = bar.getBoundingClientRect();
+          return r.width && r.height && x >= r.left && x < r.right &&
+            top < r.bottom + margin && bottom > r.top - margin;
+        }
+        if (tabTarget?.strip.isConnected && overlaps(tabTarget.strip, TAB_DROP_SLOP)) return tabTarget.strip;
+        if (tabRect) return Array.from(document.querySelectorAll(".gtabs")).find(bar =>
+          bar._ws === item.ws && overlaps(bar, 0));
+      }
+      function atMarkedSlot(ev) {
+        return tabTarget && lit?.el.isConnected && lit.el.classList.contains(lit.cls) &&
+          tabTarget.strip._g === tabTarget.g && Math.abs(ev.clientX - tabTarget.x) <= TAB_DROP_SLOP &&
+          Math.abs(ev.clientY - tabTarget.y) <= TAB_DROP_SLOP;
+      }
       // 指着哪儿、放下去会怎样
       var update = function (ev) {
+        if (canTearOut() && isOutsideWin(ev)) {
+          tabTarget = null; target = null; treeT = null; light(null); hint.hidden = true;
+          return;
+        }
         // 拖到标签条上：排序（指着的那个标签页亮一下；放在它前面还是后面看指针在左半边还是右半边）
         if ((item.kind === "tab" && item.pane) || item.kind === "agent" || item.kind === "cc") {
-          var hitEl = document.elementFromPoint(ev.clientX, ev.clientY), strip = hitEl && hitEl.closest(".gtabs");
-          if (!strip && item.kind === "tab") {
-            const top = ev.clientY - grabY;
-            strip = Array.from(document.querySelectorAll(".gtabs")).find(bar => {
-              const r = bar.getBoundingClientRect();
-              return bar._ws === item.ws && r.width && ev.clientX >= r.left && ev.clientX < r.right &&
-                top < r.bottom && top + el.offsetHeight > r.top;
-            });
-          }
+          const strip = tabStripAt(ev);
           if (strip?._g && (item.kind !== "tab" || strip._ws === item.ws)) {
             const tabs = Array.from(strip.children).filter(tab => tab._p && tab.offsetWidth);
             const group = strip._g;
@@ -12715,7 +19414,7 @@
             if (source >= 0 && index === source + 1) index = source;
             const after = tabs.find(tab => group.editors.indexOf(tab._p) >= index);
             light(after || tabs.at(-1), after ? "st-ins-l" : "st-ins-r");
-            tabTarget = {ws:strip._ws, g:group, index};
+            tabTarget = {ws:strip._ws, g:group, index, strip, x:ev.clientX, y:ev.clientY};
             target = null; treeT = null; hint.hidden = true;
             return;
           }
@@ -12742,9 +19441,15 @@
       };
       var flush = function () { cancelAnimationFrame(raf); clearTimeout(tmo); raf = tmo = 0; if (!done && dragging) try { update(lastEv); } catch (x) { finish(false, "error"); throw x; } };
       var soon = function () { if (raf || tmo) return; raf = requestAnimationFrame(flush); tmo = setTimeout(flush, 50); }; // 一帧一次；窗口在后台 rAF 不来：兜底
+      function released(ev) {
+        // Some mouse streams omit pointerup. Only accept an already advertised
+        // insertion here, never infer a split or a new window from a stray move.
+        lastEv = ev;
+        finish(e.pointerType === "mouse" && ev.buttons === 0 && !!atMarkedSlot(ev), "released");
+      }
       var move = function (ev) {
         if (ev.pointerId !== pid) return;
-        if (!ev.buttons) return finish(false, "released"); // 已经松开了却没收到 pointerup（被别的东西吃了）：不放下，收尾
+        if (!ev.buttons) return released(ev);
         lastEv = ev; lastAt = Date.now();
         if (!dragging) { if (Math.abs(ev.clientX - x0) + Math.abs(ev.clientY - y0) < 5) return; start(); }
         ev.preventDefault();
@@ -12760,9 +19465,14 @@
       var up = function (ev) { if (ev.pointerId === pid) release(ev); };
       // WebKit can deliver the compatibility mouse event after losing the pointer stream.
       var mouseUp = function (ev) { if (ev.button === 0) release(ev); };
-      var mouseMove = function (ev) { if (!(ev.buttons & 1)) finish(false, "released"); };
+      var mouseMove = function (ev) { if (!(ev.buttons & 1)) released(ev); };
       var cancel = function (ev) { finish(false, ev && ev.type || "cancel"); };
-      var lost = function (ev) { if (ev.pointerId === pid && ev.target === cap) finish(false, "lost"); }; // 指针被收回了（系统拿走、元素没了）
+      var lost = function (ev) {
+        if (ev.pointerId !== pid || ev.target !== cap) return;
+        cap = null;
+        // WebKit may still send mouseup to the window after releasing capture.
+        if (e.pointerType !== "mouse" || !tabTarget) finish(false, "lost");
+      };
       var down2 = function () { finish(false, "redown"); }; // 又按下了一次：上一次的松开没收到
       var key = function (ev) { if (ev.key === "Escape" && dragging) { ev.preventDefault(); ev.stopPropagation(); finish(false, "esc"); } };
       var vis = function () { if (document.hidden) finish(false, "hidden"); };
@@ -12787,9 +19497,11 @@
         clearInterval(dog); cancelAnimationFrame(raf); clearTimeout(tmo);
         if (DRAG.cancel === cancel) DRAG.cancel = null;
         var was = dragging;
-        if (was && commit) try { update(lastEv); } catch (x) { commit = false; setTimeout(function () { throw x; }, 0); } // 按松开的那一点再算一次
+        // A small movement between the last painted frame and mouseup must not
+        // silently replace the visible slot. Still resolve a fast drag's endpoint.
+        if (was && commit && !atMarkedSlot(lastEv)) try { update(lastEv); } catch (x) { commit = false; setTimeout(function () { throw x; }, 0); }
         if (preview !== ghost) preview.remove();
-        hint.hidden = ghost.hidden = true; ghost.textContent = ""; ghost.style.transform = "";
+        hint.hidden = ghost.hidden = true; ghost.classList.remove("tearoff"); ghost.textContent = ""; ghost.style.transform = "";
         document.querySelectorAll(".st-dragsrc").forEach(function (x) { x.classList.remove("st-dragsrc"); });
         light(null);
         document.body.classList.remove("dragging");
@@ -12801,9 +19513,10 @@
         }
         try {
           if (was && commit) {
-            var M = 24, outside = lastEv && (lastEv.clientX < -M || lastEv.clientY < -M || lastEv.clientX > innerWidth + M || lastEv.clientY > innerHeight + M); // 拖出窗口一截才算出去（贴着边松开不算）
-            if (treeT) item.tree.drop(item, treeT);
-            else if (outside && item.kind === "tab" && item.pane && canNewWin()) dropOutside(item.pane.win, item.pane, lastEv.screenX, lastEv.screenY);
+            var outside = isOutsideWin(lastEv); // 拖出窗口一截（24px）才算出去（贴着边松开不算）
+            if (outside && item.kind === "tab" && item.pane && canNewWin()) dropOutside(item.pane.win, item.pane, lastEv.screenX, lastEv.screenY);
+            else if (outside && (item.kind === "agent" || item.kind === "cc") && canNewWin()) dropItemOutside(item, lastEv.screenX, lastEv.screenY);
+            else if (treeT) item.tree.drop(item, treeT);
             else if (tabTarget && item.kind === "tab") item.ws.moveTab(item.pane, tabTarget.g, tabTarget.index);
             else if (tabTarget) tabTarget.ws.drop(item, tabTarget.g.active, "center", tabTarget.index);
             else if (target) target.ws.drop(item, target.pane, target.side);
@@ -12813,9 +19526,9 @@
       DRAG.cancel = cancel;
       window.addEventListener("pointermove", move, true);
       window.addEventListener("pointerup", up, true);
-        window.addEventListener("mouseup", mouseUp, true);
-        window.addEventListener("mousemove", mouseMove, true);
-        window.addEventListener("pagehide", cancel);
+      window.addEventListener("mouseup", mouseUp, true);
+      window.addEventListener("mousemove", mouseMove, true);
+      window.addEventListener("pagehide", cancel);
       window.addEventListener("pointercancel", cancel, true);
       window.addEventListener("lostpointercapture", lost, true);
       window.addEventListener("pointerdown", down2, true);
@@ -12836,6 +19549,7 @@
       var windowKey = "tsu-window-layout" + WSUF;
       sessionStorage.setItem(windowKey + "-url", location.href);
       if (sessionStorage.getItem(windowKey) !== st) sessionStorage.setItem(windowKey, st);
+      window.TSU_BOOT?.invalidate?.(st);
     } catch (err) { console.error("Unable to save this window’s tab layout", err); return false; }
     try {
       localStorage.setItem("tsu-termwins" + WSUF, st);
@@ -12871,7 +19585,7 @@
   var CLOSED_KEY = "tsu-closed-tabs" + WSUF;
   function closedList() { try { var l = JSON.parse(localStorage.getItem(CLOSED_KEY) || "[]"); return Array.isArray(l) ? l : []; } catch (e) { return []; } }
   function noteClosed(P) {
-    if (P.closed || P.moving || !P.spec || !P.program) return; // 挪到别的窗口去的不算关了
+    if (P.closed || P.moving || P.preview || !P.spec || !P.program) return; // 挪到别的窗口去 / 悬停预览不算关了
     var sp = P.spec();
     if (!sp || !(sp.agent || (sp.page && sp.page !== "history"))) return;
     var a = window.TSU_BROWSER && TSU_BROWSER.address ? TSU_BROWSER.address(P) : { url: "", title: "" }, k = (sp.agent || "") + "|" + (sp.page || "") + "|" + (sp.arg || "");
@@ -13001,12 +19715,16 @@
     return body && allPanes().find(p => !p.off && p.el === body &&
       (p.program?.agentId || p.program === p.shell));
   }
-  let dropPreview = null, hoverTab = null, hoverTimer = 0;
+  const inputDropOverlay = document.createElement("div");
+  inputDropOverlay.className = "input-drop-overlay";
+  inputDropOverlay.innerHTML = '<span class="input-drop-label"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v11m-4-4 4 4 4-4M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg><span></span></span>';
+  const inputDropText = inputDropOverlay.querySelector(".input-drop-label > span");
+  let hoverTab = null, hoverTimer = 0;
   function previewInput(p) {
-    if (p === dropPreview) return;
-    if (dropPreview) delete dropPreview.el.dataset.inputDrop;
-    dropPreview = p;
-    if (p) p.el.dataset.inputDrop = enLang() ? "Let go to drop into input" : "松手以添加到输入框";
+    if (!p) { inputDropOverlay.remove(); return; }
+    if (inputDropOverlay.parentElement === p.el) return;
+    inputDropText.textContent = enLang() ? "Let go to drop into input" : "松手以添加到输入框";
+    p.el.append(inputDropOverlay);
   }
   function trackFileDrag(p) {
     const tab = p?.program?.agentId && p.off ? p : null;
@@ -13234,13 +19952,90 @@
     setTps: function () {},
     tps: 0,
   };
+  var STUCK_SHOW_MS = 20000, STUCK_WARN_MS = 60000;
+  function runtimeProgressSig(rt) {
+    var sess = rt.session ? rt.session() : null;
+    var turns = (sess && sess.turns) || [];
+    var last = turns.length ? turns[turns.length - 1] : null;
+    var parts = (last && last.parts) || [];
+    var lp = parts.length ? parts[parts.length - 1] : null;
+    var partSig = lp
+      ? [lp.kind || "", lp.id || "", lp.status || "", String(lp.text || "").length,
+         String(lp.output || lp.result || "").length, String(lp.thinking || "").length, lp.err ? 1 : 0].join(":")
+      : "";
+    var pf = rt.plannerFrame;
+    var pfSig = pf
+      ? [pf.step, pf.done ? 1 : 0, String(pf.thought || "").length, String(pf.answer || "").length, pf.phase || ""].join(":")
+      : "";
+    var st = rt.stream, stTurn = st && st.turn;
+    var stSig = st
+      ? [st.t0 || 0, st.phaseAt || 0, st.firstAt ? 1 : 0, st.outTokens || 0,
+         String((stTurn && stTurn.answer) || "").length, String((stTurn && stTurn.thinking) || "").length,
+         ((stTurn && stTurn.parts) || []).length, st.specialStatus || "", (st.wait && st.wait.attempt) || 0].join(":")
+      : "";
+    var cmds = (rt.runningCommands || []).map(function (c) { return (c && (c.id || "") + ":" + (c.summary || c.cmd || "")) || ""; }).join(",");
+    var live = String(rt.liveStatus || "").replace(/[\u2800-\u28ff]/g, "").replace(/\b\d+(?:\.\d+)?\s*(?:ms|s|m|h)\b/gi, "").replace(/\s+/g, " ").trim();
+    return [turns.length, (last && (last.id || last.at)) || 0, String((last && last.answer) || "").length,
+            String((last && last.thinking) || "").length, parts.length, partSig, pfSig, stSig, cmds, live].join("|");
+  }
+  function workingStuckInfo(rt, isWorking, busyWithCmd) {
+    if (!rt) return null;
+    if (!isWorking) { rt._stall = null; return null; }
+    var now = Date.now();
+    if (rt.journalReadStartedAt) {
+      const since = rt.journalReadStartedAt();
+      if (!since || now - since < STUCK_SHOW_MS) return null;
+      const ms = now - since;
+      return {ms, label:"waiting for session log (" + F.dur(ms) + ")", warn:ms >= STUCK_WARN_MS};
+    }
+    var sess = rt.session ? rt.session() : null;
+    var lastParts = sess && sess.turns && sess.turns.length ? (sess.turns[sess.turns.length - 1].parts || []) : [];
+    var hasBash = !!(rt.runningCommands && rt.runningCommands.some(function (c) { return c && (c.cmd || c.summary); })) ||
+      lastParts.some(function (p) { return p && p.kind === "tool" && p.status === "running" && (p.name === "Bash" || p.agyAction === "run_command"); });
+    var isThinking = !!((rt.stream && rt.stream.thinking) || (rt.thinkSince && rt.thinkSince()) ||
+      (rt.plannerFrame && !rt.plannerFrame.done && !rt.plannerFrame.answer));
+    var sig = runtimeProgressSig(rt);
+    if (busyWithCmd || hasBash || isThinking || rt.compacting || (rt.stream && rt.stream.wait)) {
+      rt._stall = { sig: sig, at: now };
+      return null;
+    }
+    if (!rt._stall || rt._stall.sig !== sig) {
+      rt._stall = { sig: sig, at: now };
+      return null;
+    }
+    var ms = Math.max(0, now - rt._stall.at);
+    if (ms < STUCK_SHOW_MS) return null;
+    return { ms: ms, label: "stuck for " + F.dur(Math.floor(ms / 1000) * 1000), warn: ms >= STUCK_WARN_MS };
+  }
+  var reloadingPage = false;
   window.TSU_TERM = {
+    timelineCard,
+    renderUsage: () => ({
+      markdownEntries:MD_MEMO.size, markdownUnits:mdUnits,
+      transcriptBlocks:allPanes().reduce((n,p) => n + (p.program?.agentId ? p.out?.childElementCount || 0 : 0),0)
+    }),
     workingFrames: workingFrames,
+    workingStuckInfo: workingStuckInfo,
     allowsPart, allowsMessage, systemRecord, mcpActionTitle: mcpActionTitle, toolResultSummary: toolResultSummary,
     reload: function () {
-      window.TSU_FLUSH?.();
-      if (persistAll()) location.reload();
-      else if (window.TSU_DESK) TSU_DESK.alert({ title: "标签布局尚未保存", message: "当前窗口仍然开着，请稍后再刷新。" });
+      if (reloadingPage) return;
+      if (!persistAll()) {
+        if (window.TSU_DESK) {
+          TSU_DESK.alert({ title: "标签布局尚未保存", message: "当前窗口仍然开着，请稍后再刷新。" });
+          return;
+        }
+        console.warn("persistAll failed before reload; proceeding anyway");
+      }
+      reloadingPage = true;
+      setTimeout(function () { reloadingPage = false; }, 3000);
+      var flush = window.TSU_FLUSH ? Promise.resolve(window.TSU_FLUSH()).catch(function () {}) : Promise.resolve();
+      Promise.race([flush, new Promise(function (r) { setTimeout(r, 450); })]).then(function () {
+        if (window.nadosNative && window.nadosNative.call) {
+          window.nadosNative.call("window.reload").catch(function () { location.reload(); });
+        } else {
+          location.reload();
+        }
+      });
     },
     open: function (path) { var tw = frontTerm() || openWindow(); var p = tw.ws.newTab({ sh: { cwd: path && window.SANDBOX && SANDBOX.isDir(path) ? path : "/home/user" } }); return p; },
     run: function (cmd, cwd) {
@@ -13251,6 +20046,7 @@
       }, 50);
     },
     agent: function (id) { var hit = focusAgent(id); if (hit) return hit; var tw = frontTerm() || openWindow(); var p = tw.ws.newTab(); p.run(makeView(p, id)); return p; }, // 开着的就跳过去（每条开的路都只有一个）
+    openWaiting,
     dragInfo: function () { return { on: DRAG.on, why: DRAG.why || "" }; }, // 拖拽的状态、最近一次怎么结束的（排查、自测用）
     // 新窗口；给了文件夹就从那里开始（访达右键「服务 → 新建位于文件夹位置的终端窗口」）
     openWindow: function (path) {
@@ -13258,7 +20054,7 @@
       return openWindow(ok ? { cur: 0, tabs: [{ root: { p: { sh: { cwd: path } } }, active: 0 }] } : undefined);
     },
     // browser.js（Paimon Terminal 的地址栏、标签页概览、主页、历史记录）要用的
-    front: frontTerm, panes: allPanes, openSessionIds, queueIcon, wins: function () { return wins; }, baseXterm: baseXterm, termLight: termLight,
+    front: frontTerm, panes: allPanes, openSessionIds, queueIcon, acceptedSteerLabel, wins: function () { return wins; }, baseXterm: baseXterm, termLight: termLight,
     agentView: function (P, id) { return new AgentView(P, id); }, // 右侧栏里那份：终端界面
     makeView: function (P, id) { return makeView(P, id); }, applyUI: applyUI,
     // 没发出去的字（终端界面、图形界面共用一份）：draft(id) 读、draft(id, 字) 存
@@ -13271,7 +20067,8 @@
     globalPane: function (tw) { if (!tw.globalPane) tw.globalPane = new Pane(tw, { side: true }); return tw.globalPane; },
     kinds: KINDS,
     // 对话显示的分法（右侧栏的 ··· 用同一套；图形界面、快速查看按同样的档位画）
-    sideKinds: sideKindItems, convMenu: convMenu, agentMenu: agentMenu, footH: footHOf, setFootH: setFootH, bindTranscriptMenu, agentTabActions: agentTabActions, composerRuleY, registerQuestion, setQuestionIndex, turnHasError, errorKey, errorKind, ignoreAction, ignoredErrors, refreshErrorBadges, pendingKind, deliveryStatus, questionsOnly, questionHtml, selectedMessageRows, archivedQuestionHtml, showAgentQuota: showAgentQuota, filteredParts: filteredParts, isCurrentToolTurn: isCurrentToolTurn, toolHistoryTitle: toolHistoryTitle, toolInterruptionLabel: toolDurationLabel, isInterruptedTurn, turnInterruption, sparseKinds, sparseTurn, runningPreview: runningPreview, byToolItems: byToolItems, toolsSeen: toolsSeen,
+    migrateIgnoredTurns,
+    messageCounts, sessionNeedsInput, sideKinds: sideKindItems, convMenu: convMenu, agentMenu: agentMenu, footH: footHOf, setFootH: setFootH, bindTranscriptMenu, agentTabActions: agentTabActions, composerRuleY, registerQuestion, setQuestionIndex, turnHasError, errorKey, errorKeys, errorIgnored, errorKind, ignoreAction, ignoredErrors, refreshErrorBadges, pendingKind, deliveryStatus, questionsOnly, questionHtml, selectedMessageRows, archivedQuestionHtml, showAgentQuota, showEffortTier, serviceTierItem, partsForDisplay, turnDisplayParts, filteredParts: filteredParts, isCurrentToolTurn: isCurrentToolTurn, toolHistoryTitle: toolHistoryTitle, toolInterruptionLabel: toolDurationLabel, isInterruptedTurn, turnInterruption, sparseKinds, sparseTurn, runningPreview: runningPreview, byToolItems: byToolItems, toolsSeen: toolsSeen,
     tsFmt: tsFmt, dayKey: dayKey, dayLabel: dayLabel, turnTime: turnTime, // 时间戳（图形界面也用）
     viewMode: function (k, view) { var c = isFull(view) ? vcv(view, k) : cv(k); return c === undefined ? VMODES[k] : c; }, // 带预览的当前值（图形界面用：指着菜单时一起变；拆出来的一格按它自己的）
     toolMode: function (p, view) { return toolModeIn(view || null, p); },
@@ -13321,6 +20118,13 @@
       if ((TSU_WIN.fresh || TSU_WIN.open) && sessionStorage.getItem(reloadKey + "-url") !== location.href) previousPage = null;
       saved = previousPage || JSON.parse(localStorage.getItem("tsu-termwins" + WSUF) || "null");
     } catch (e) { /* 从空布局启动 */ }
+    if (TSU_WIN.standby) {
+      first.start({ v: 2, grid: { e: [], i: 0 }, g: 0 });
+      syncToggles();
+      if (pendingStandbyOpen) { var d0 = pendingStandbyOpen; pendingStandbyOpen = null; applyStandbyOpen(d0); }
+      else if (window.nadosNative) nadosNative.call("window.standbyReady").catch(function () {});
+      return;
+    }
     if (!previousPage && TSU_WIN.open) { try { saved = { wins: [{ id: "win", ws: { v: 2, grid: { e: [JSON.parse(TSU_WIN.open)], i: 0 }, g: 0 } }] }; } catch (e) { /* 坏了就照常 */ } }
     else if (!previousPage && TSU_WIN.fresh) saved = null;
     if (!saved && !WSUF) {

@@ -423,7 +423,53 @@
     return '<svg class="am-chart" width="' + w + '" height="' + h + '" viewBox="0 0 ' + w + " " + h + '"><g style="fill:' + C_BAT + '">' + out.join("") + "</g></svg>";
   }
 
-  var SYS_TABS = [["sum", "概览"], ["cpu", "CPU"], ["gpu", "GPU"], ["mem", "内存"], ["disk", "磁盘"], ["net", "网络"], ["energy", "能耗"]]; // GPU 紧跟 CPU
+  var SYS_TABS = [["sum", "概览"], ["cpu", "CPU"], ["gpu", "GPU"], ["mem", "内存"], ["disk", "磁盘"], ["net", "网络"], ["energy", "能耗"], ["errors", "API 错误"]]; // GPU 紧跟 CPU
+  var ERR_LOG = { at: 0, busy: false, data: null };
+  function errPoll(force) {
+    var L = window.TSU_LEDGER;
+    if (!L || !L.errorSummary || ERR_LOG.busy) return;
+    if (!force && ERR_LOG.data && Date.now() - ERR_LOG.at < 30000) return;
+    ERR_LOG.busy = true;
+    L.errorSummary({ days: 30, limit: 35, cachedOnly: !force && !ERR_LOG.data, budgetMs: force ? 900 : 450 }).then(function (d) {
+      if (d) { ERR_LOG.data = d; ERR_LOG.at = Date.now(); rerenderSys(); }
+      if (!force && d && !d.allTime && !ERR_LOG._didScan) {
+        ERR_LOG._didScan = true;
+        setTimeout(function () { errPoll(true); }, 60);
+      }
+    }).finally(function () { ERR_LOG.busy = false; });
+  }
+  function errStrip() {
+    errPoll(false);
+    var en = EN(), d = ERR_LOG.data;
+    if (!d) return '<div class="am-err-wrap"><div class="am-err-hd"><span>' + esc(en ? "Redacted API Error Log (30d)" : "API 错误日志（近 30 天 · 已脱敏）") + '</span><span class="am-dim">' + esc(en ? "Loading…" : "正在读取…") + "</span></div></div>";
+    var connChips = Object.keys(d.byConnector || {}).map(function (k) {
+      var lbl = { agy: "Antigravity", cc: "Claude Code", cx: "Codex", pi: "pi", dsh: "DSH", paimon: "Paimon" }[k] || k;
+      return '<span class="am-err-chip">' + esc(lbl) + " <b>" + d.byConnector[k] + "</b></span>";
+    }).join("");
+    var codeChips = Object.keys(d.byStatus || {}).filter(function (k) { return k !== "0"; }).slice(0, 6).map(function (k) {
+      return '<span class="am-err-chip is-code">HTTP ' + esc(k) + " <b>" + d.byStatus[k] + "</b></span>";
+    }).join("");
+    var fmtT = function (ms) {
+      if (!ms) return "—";
+      var dt = new Date(ms);
+      return (dt.getMonth() + 1) + "/" + dt.getDate() + " " + ("0" + dt.getHours()).slice(-2) + ":" + ("0" + dt.getMinutes()).slice(-2);
+    };
+    var rows = (d.recent || []).slice(0, 20).map(function (r) {
+      var lbl = { agy: "AGY", cc: "Claude", cx: "Codex", pi: "pi", dsh: "DSH" }[r.connector] || r.connector;
+      var cd = r.status_code ? String(r.status_code) : "—";
+      return '<tr><td class="am-et">' + esc(fmtT(r.ts_ms)) + '</td><td class="am-ec">' + esc(lbl) + '</td><td class="am-es">' + esc(cd) + '</td><td class="am-em" title="' + esc(r.message + (r.error_id ? " · " + r.error_id : "")) + '">' + esc(r.message) + (r.error_id ? ' <span class="am-eid">' + esc(r.error_id.slice(0, 20)) + "</span>" : "") + "</td></tr>";
+    }).join("");
+    return '<div class="am-err-wrap"><div class="am-err-hd">' +
+      '<span class="am-err-sum"><b>' + d.total + "</b> " + esc(en ? "errors in 30d" : "条（近 30 天）") +
+      (d.pending ? ' · <span class="am-dim">' + esc(en ? d.pending + " files pending" : "尚有 " + d.pending + " 个文件待扫") + "</span>" : "") +
+      ' <span class="am-dim">· ' + esc(en ? "paths & keys scrubbed" : "已自动脱敏") + "</span></span>" +
+      '<span class="am-err-chips">' + connChips + codeChips + "</span>" +
+      '<button type="button" class="am-err-ref" data-am-err-scan="1"' + (ERR_LOG.busy ? " disabled" : "") + ">" + esc(ERR_LOG.busy ? (en ? "Scanning…" : "扫描中…") : (en ? "Scan now" : "扫描刷新")) + "</button>" +
+      "</div>" +
+      (rows ? '<div class="am-err-tblw"><table class="am-err-tbl"><thead><tr><th>' + esc(en ? "Time" : "时间") + "</th><th>" + esc(en ? "Source" : "来源") + "</th><th>" + esc(en ? "Code" : "状态") + "</th><th>" + esc(en ? "Message" : "摘要") + "</th></tr></thead><tbody>" + rows + "</tbody></table></div>"
+        : '<div class="am-err-empty">' + esc(en ? "No API errors recorded in the last 30 days" : "近 30 天暂无 API 错误记录") + "</div>") +
+      "</div>";
+  }
   var sysTab = function () { var v = localStorage.getItem("tsu-act-sys") || "sum"; return SYS_TABS.some(function (x) { return x[0] === v; }) ? v : "sum"; };
   var diskMode = function () { return localStorage.getItem("tsu-act-disk") === "data" ? "data" : "io"; };
   var netMode = function () { return localStorage.getItem("tsu-act-net") === "data" ? "data" : "pk"; };
@@ -464,6 +510,7 @@
   function sysStrip(t, W) {
     var x = SYS.cur || {};
     if (t === "sum") return sysOverview(x, W);
+    if (t === "errors") return errStrip();
     var secs = stripSecs(t, x), nk = secs.filter(function (s) { return s.kind === "kv"; }).length, ng = secs.length - nk, fixed = secs.length + 1;
     var kw = KW, gw = GW, tot = function () { return nk * kw + ng * gw + fixed; };
     if (tot() > W && ng) gw = Math.max(170, Math.floor((W - fixed - nk * kw) / ng)); // 放不下：先收窄图，再收窄表格，还放不下就上下排
@@ -583,7 +630,7 @@
     var opids = [];
     rows.concat(services).forEach(function (r) { if (!open[r.id]) return; procsOf(r.processRoots).forEach(function (p) { opids.push(p.pid); }); });
     if (opids.length) argsPoll(opids);
-    var key = W + "|" + host.clientHeight + "|" + JSON.stringify(SORT) + "|" + PS.at + "|" + PS.aat + "|" + (amv ? SYS.at + "|" + BAT.at + "|" + sysTab() + diskMode() + netMode() : "") + "|" + Object.keys(open).join(",") + "|" + rows.map(function (r) { return r.id + r.status + r.detail + r.calls + r.bg + r.ctx; }).join(",");
+    var key = W + "|" + host.clientHeight + "|" + JSON.stringify(SORT) + "|" + PS.at + "|" + PS.aat + "|" + (amv ? SYS.at + "|" + BAT.at + "|" + ERR_LOG.at + "|" + (ERR_LOG.busy ? 1 : 0) + "|" + sysTab() + diskMode() + netMode() : "") + "|" + Object.keys(open).join(",") + "|" + rows.map(function (r) { return r.id + r.status + r.detail + r.calls + r.bg + r.ctx; }).join(",");
     if (key === L0.key && now - L0.at < 950) return;
     host._amLast = { key: key, at: now };
     var run = rows.filter(function (r) { return r.status === "run"; }).length, wait = rows.filter(function (r) { return r.status === "wait"; }).length, idleN = rows.length - run - wait;
@@ -777,7 +824,9 @@
     var ufl = e.target.closest && e.target.closest("[data-am-unfloat]");
     if (ufl) { floatClose(); return; }
     var sy = e.target.closest && e.target.closest("[data-amsys]");
-    if (sy) { localStorage.setItem("tsu-act-sys", sy.dataset.amsys); rerenderSys(); return; }
+    if (sy) { localStorage.setItem("tsu-act-sys", sy.dataset.amsys); if (sy.dataset.amsys === "errors") errPoll(false); rerenderSys(); return; }
+    var es = e.target.closest && e.target.closest("[data-am-err-scan]");
+    if (es) { errPoll(true); rerenderSys(); return; }
     var sl = e.target.closest && e.target.closest("[data-amsel]");
     if (sl) { if (sl.dataset.amsel === "disk") localStorage.setItem("tsu-act-disk", diskMode() === "io" ? "data" : "io"); else localStorage.setItem("tsu-act-net", netMode() === "pk" ? "data" : "pk"); rerenderSys(); return; }
     var mm = e.target.closest && e.target.closest("[data-amm]");

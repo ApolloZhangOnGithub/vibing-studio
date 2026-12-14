@@ -108,6 +108,7 @@
     // 大会话几千块：整个复制（再缩小）又慢又占内存——滚动的那一块里只复制看得见的那一段（上下各多一屏）：
     //   整块都在外面的不往里走；前面省掉的换成一样高的空块（滚动位置照原样对得上），后面的不要；整块都在里面的照旧整个复制
     var scrolls = [], swaps = [];
+    var laidOut = src.isConnected && src.clientWidth > 0;
     var rec = function (s, d) { if (s.scrollTop || s.scrollLeft) scrolls.push([d, s.scrollTop, s.scrollLeft, s.scrollTop > 0 && s.scrollTop + s.clientHeight >= s.scrollHeight - 2]); };
     var walk = function (s, lo, hi, inside) {
       if (inside && s.nodeType === 1 && !s.matches("canvas,textarea,select,input,video,iframe,embed,object,audio") && !s.querySelector("canvas,textarea,select,input,video,iframe,embed,object,audio")) return s.cloneNode(true);
@@ -137,7 +138,7 @@
         }
         return d;
       }
-      if (!src.isConnected && s.childElementCount > 80) { // 不在页面上（量不了）：一长串的只要最后几十块（一般看的就是最后面）
+      if (!laidOut && s.childElementCount > 80) { // 不在页面上（量不了）：一长串的只要最后几十块（一般看的就是最后面）
         var el0 = [];
         for (i = kids.length - 1; i >= 0 && el0.length < 40; i--) if (kids[i].nodeType === 1) el0.unshift(kids[i]);
         el0.forEach(function (k) { d.appendChild(walk(k, lo, hi, inside)); });
@@ -156,7 +157,7 @@
       if (d.parentNode) d.parentNode.replaceChild(ph, d);
     });
     c.classList.remove("active", "tpoff");
-    c.querySelectorAll(".gv-far").forEach(block => block.classList.remove("gv-far"));
+    c.querySelectorAll(".gv-far, .cvfar").forEach(block => block.classList.remove("gv-far", "cvfar"));
     c.removeAttribute("id");
     c.querySelectorAll("[id]").forEach(function (e) { e.removeAttribute("id"); });
     c.setAttribute("inert", "");
@@ -202,10 +203,14 @@
   }
   document.addEventListener("pointerover", function (event) {
     const tab = event.target.closest?.(".tab");
+    if (event.buttons || event.pointerType === "touch") return dismissTabPreview();
+    showTabPreview(tab);
+  });
+  function showTabPreview(tab) {
     if (tab === hoverTab) return;
     dismissTabPreview();
-    if (event.buttons || event.pointerType === "touch" || !tab?._p || cur) return;
-    if (tab._p.program?.page === "web" && (!tab._p.program.arg || tab._p.program.arg === "about:blank")) return;
+    if (!tab?._p || cur) return;
+    if (!tab._p.tabPinned && tab._p.program?.page === "web" && (!tab._p.program.arg || tab._p.program.arg === "about:blank")) return;
     hoverTab = tab;
     const P = tab._p, pane = P.el, group = pane.parentElement;
     const rect = tab.getBoundingClientRect();
@@ -215,24 +220,40 @@
     const available = Math.min(innerWidth - 8, Math.max(320, Math.min(560, innerWidth * 0.4)));
     const baseScale = Math.min(1, available / width, Math.min(340, innerHeight * 0.42) / height) * Math.SQRT1_2;
 
-    if (P.tabPinned) {
-      hoverName = document.createElement("div");
-      hoverName.className = "tov-hover-name";
-      hoverName.textContent = titleOf(P);
-      hoverName.style.visibility = "hidden";
-      document.body.append(hoverName);
-    }
     const above = rect.top >= area.bottom - 2;
-    const captionHeight = hoverName?.offsetHeight || 0;
-    const space = (above ? rect.top : innerHeight - rect.bottom) - captionHeight;
-    const scale = Math.min(baseScale, Math.max(0, space) / height);
-    const left = Math.max(0, Math.min(rect.left, innerWidth - width * scale));
+    const title = titleOf(P) || P.program?.arg;
+    if (title) {
+      const caption = hoverName = document.createElement("div");
+      caption.className = "tov-hover-name";
+      caption.style.visibility = "hidden";
+      const label = document.createElement("span");
+      label.textContent = title;
+      caption.append(label);
+      document.body.append(caption);
+    }
+    const space = Math.max(0, above ? rect.top : innerHeight - rect.bottom);
+    // A long caption can extend past the thumbnail without changing its scale.
+    // At the right edge move them left together to keep their leading edges aligned.
+    const captionHeight = hoverName?.getBoundingClientRect().height || 0;
+    const scale = Math.min(baseScale, Math.max(0, space - captionHeight) / height);
+    if (hoverName) {
+      // The thumbnail scales the terminal gutter. The caption itself stays full size.
+      const status = P.foot?.querySelector(".working-spinner") || P.foot?.querySelector(".composer-status");
+      const inset = status?.getClientRects().length
+        ? status.getBoundingClientRect().left - pane.getBoundingClientRect().left : 0;
+      hoverName.style.paddingLeft = Math.max(0, (inset > 0 ? inset : P.padL || 10) * scale) + "px";
+    }
+    const caption = hoverName?.getBoundingClientRect();
+    if (!scale) { dismissTabPreview(); return; }
+    const left = Math.max(0, Math.min(rect.left, innerWidth - Math.max(width * scale, caption?.width || 0)));
     const top = above ? rect.top - height * scale - captionHeight : rect.bottom;
     function attachCaption(preview) {
       if (!hoverName) return;
       preview.classList.add("tov-captioned");
       const bounds = preview.getBoundingClientRect();
-      Object.assign(hoverName.style, {left: bounds.left + "px", top: bounds.bottom + "px", width: bounds.width + "px", visibility: "visible"});
+      hoverName.style.setProperty("--tov-preview-height", bounds.height + "px");
+      hoverName.style.setProperty("--tov-preview-width", bounds.width + "px");
+      Object.assign(hoverName.style, {left: bounds.left + "px", top: bounds.bottom + "px", minWidth: bounds.width + "px", visibility: "visible"});
     }
     const fileBody = nativeFileBody(P);
     if (!fileBody && pane.classList.contains("tpoff") && P.program?.page !== "web") {
@@ -319,7 +340,7 @@
       return;
     }
     fallback();
-  });
+  }
   document.addEventListener("pointerout", function (event) {
     if (hoverTab && !hoverTab.contains(event.relatedTarget)) dismissTabPreview();
   });
@@ -333,15 +354,20 @@
 
   function Overview(tw, opts) {
     var O = { tw: tw, closing: false }, M = model(tw), app = (opts && opts.app) || null;
-    var gui = root.classList.contains("st-gui");
+    var groupsOnly = !!opts?.groupsOnly;
+    if (groupsOnly) M.panes = () => M.groups().map(g => g.active).filter(Boolean);
+    var english = window.TSU_I18N?.lang?.() === "en";
     var host = tw.el.querySelector(":scope > .body") || tw.el;
-    var areaEl = tw.el.querySelector(".st-row0") || tw.el.querySelector(".tlab") || tw.panesEl;
+    var gui = root.classList.contains("st-gui");
+    var areaEl = (groupsOnly && M.groupOf(M.active())?.el) || tw.el.querySelector(".st-row0") || tw.el.querySelector(".tlab") || tw.panesEl;
     var ov = document.createElement("div");
     ov.className = "tov ov-wrap " + (gui ? "tov-gui" : "tov-tui"); // ov-wrap：webview.js 看到它盖着就先把原生的网页藏起来
+    if (groupsOnly) ov.classList.add("tov-groups");
     ov.tabIndex = -1;
     ov.innerHTML = '<div class="tov-bg"></div><div class="tov-top"><label class="tov-search">' + ICON.search + '<input class="tov-q" type="text" placeholder="搜索标签页" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off"></label><div class="tov-strip" hidden></div></div><div class="tov-grid"></div><div class="tov-empty" hidden></div>';
     var qi = ov.querySelector(".tov-q"), strip = ov.querySelector(".tov-strip"), grid = ov.querySelector(".tov-grid"), topEl = ov.querySelector(".tov-top"), empty = ov.querySelector(".tov-empty");
-    O.qi = qi;
+    if (groupsOnly) topEl.remove();
+    O.qi = groupsOnly ? null : qi;
     var place = function () { var r = areaEl.getBoundingClientRect(); ov.style.left = r.left + "px"; ov.style.top = r.top + "px"; ov.style.width = r.width + "px"; ov.style.height = r.height + "px"; };
     place();
 
@@ -357,22 +383,61 @@
     // 一个标签页「本来」多大、在哪（它那个编辑组里放内容的那块；没有编辑组就是整个编辑区）——调度中心按这个比例、这个方位排
     function natural(P) {
       var pr = tw.panesEl.getBoundingClientRect(), g = M.groupOf(P), el = g && (g.body || g.el), r = el && el.isConnected ? el.getBoundingClientRect() : null;
+      if (groupsOnly) r = opts.groupRects?.get(g) || r;
       var w = r && r.width > 60 ? r.width : O.W, h = r && r.height > 60 ? r.height : O.H;
       return { w: Math.max(240, Math.round(w)), h: Math.max(160, Math.round(h)), cx: r ? r.left + r.width / 2 - pr.left : pr.width / 2, cy: r ? r.top + r.height / 2 - pr.top : pr.height / 2 };
     }
     var base = getComputedStyle(tw.panesEl);
     var cards = new Map(), vis = [], sel = null, filter = null, q = "", geo = null, stage = null, queue = [], staged = false;
+    // Keep background groups measurable at their split dimensions while copying
+    // the visible transcript. A display:none group has no scroll viewport.
+    if (groupsOnly) {
+      for (const group of M.groups()) {
+        const rect = opts.groupRects?.get(group) || areaEl.getBoundingClientRect();
+        group.el.style.setProperty("--tov-group-width", rect.width + "px");
+        group.el.style.setProperty("--tov-group-height", rect.height + "px");
+      }
+    }
     host.appendChild(ov);
+    if (groupsOnly) document.dispatchEvent(new Event("studio-focus-group"));
 
     // ---- 一格 ----
     function makeCard(P) {
       var c = { P: P, at: 0, nat: natural(P) }, el = document.createElement("div");
       el.className = "tov-card";
-      el.innerHTML = '<div class="tov-shot"><div class="tov-view"></div><i class="tov-dot" hidden></i></div><i class="tov-x" title="关闭标签页">×</i><div class="tov-cap"><span class="tov-pill"></span></div><div class="tov-u"></div>';
+      el.innerHTML = '<div class="tov-shot"><div class="tov-view"></div><i class="tov-dot" hidden></i></div><i class="tov-x" title="关闭标签页">×</i><div class="tov-cap"><span class="tov-pill"></span><span class="tov-current"></span></div><div class="tov-u"></div>';
       c.el = el; c.shot = el.querySelector(".tov-shot"); c.view = el.querySelector(".tov-view");
       var v = c.view.style;
       v.fontFamily = base.fontFamily; v.fontSize = base.fontSize; v.lineHeight = base.lineHeight; v.color = base.color;
+      if (groupsOnly) {
+        el.querySelector(".tov-x").remove();
+        el.querySelector(".tov-u").remove();
+        c.frame = document.createElement("div");
+        c.frame.className = "tov-group-frame";
+        c.view.replaceWith(c.frame);
+        c.frame.appendChild(c.view);
+        const group = M.groupOf(P);
+        const syncTabs = () => {
+          const bar = group.tabsEl.cloneNode(true);
+          bar.inert = true;
+          bar.querySelectorAll("[id]").forEach(node => node.removeAttribute("id"));
+          if (c.bar) c.bar.replaceWith(bar); else c.frame.prepend(bar);
+          c.bar = bar;
+          bar.scrollLeft = group.tabsEl.scrollLeft;
+        };
+        syncTabs();
+        c.tabsObserver = new MutationObserver(syncTabs);
+        c.tabsObserver.observe(group.tabsEl, {childList:true, subtree:true, characterData:true, attributes:true});
+      }
       el.card = c;
+      el.querySelector(".tov-current").textContent = groupsOnly
+        ? (english ? "Current group" : "当前分组") : (english ? "Current" : "当前");
+      el.addEventListener("pointerenter", function (e) {
+        if (e.pointerType !== "touch" && !O.drag && !O.closing && !c.hidden) setSel(P);
+      });
+      el.addEventListener("pointerleave", function (e) {
+        if (e.pointerType !== "touch" && !O.drag && !O.closing && sel === P && vis.includes(M.active())) setSel(M.active());
+      });
       caption(c);
       // 不在页面上的（要先放到屏幕外的台子上画）：这里先不复制——没排版的整页复制又慢又不准，轮到它时（pump）上台、只复制看得见的那段
       var last = LAST.get(P), same = last && (!last.w || (Math.abs(last.w - c.nat.w) < 3 && Math.abs(last.h - c.nat.h) < 3));
@@ -385,6 +450,7 @@
     // 名字：图标 + 名字（同标签页上的），分屏时后面带组号；地址在下面（指着、选中时出来）
     function caption(c) {
       var P = c.P, pill = c.el.querySelector(".tov-pill"), fake = document.createElement("div");
+      if (groupsOnly) { pill.textContent = titleOf(P); pill.title = pill.textContent; return; }
       fake.innerHTML = "<span></span>";
       fake.firstChild.textContent = titleOf(P);
       if (window.TSU_BROWSER && TSU_BROWSER.fav) try { TSU_BROWSER.fav(fake, P); } catch (e) { /* 没有图标 */ }
@@ -392,7 +458,7 @@
       var wk = false; try { wk = !!window.TSU_BROWSER?.tabActive(P); } catch (e) { wk = false; }
       c.el.classList.toggle("busy", wk); // 图标的颜色同标签页：在跑是它的颜色（Claude 的橙），闲着灰的
       var gs = M.groups(), gi = gs.length > 1 ? gs.indexOf(M.groupOf(P)) : -1;
-      if (gi >= 0) pill.insertAdjacentHTML("beforeend", '<b class="tov-gi">' + (gi + 1) + "</b>");
+      if (gi >= 0) pill.insertAdjacentHTML("beforeend", '<span class="tov-gi">' + (gi + 1) + "</span>");
       c.el.querySelector(".tov-u").textContent = addrOf(P);
     }
     // 屏幕外（编辑区大小）的台子：不在屏幕上的标签页放上去画（上次画的可能是旧的、或者从没画过）；概览开着时一直放着——
@@ -510,7 +576,7 @@
       return ps;
     }
     function geometry(ps, A) {
-      var CAP = 44, GX = 34, GY = 26, items = ps.map(function (P, i) { var n = cards.get(P).nat; return { P: P, i: i, w: n.w, h: n.h, cx: n.cx, cy: n.cy }; });
+      var CAP = groupsOnly ? 44 : 60, GX = 34, GY = 26, items = ps.map(function (P, i) { var n = cards.get(P).nat; return { P: P, i: i, w: n.w, h: n.h, cx: n.cx, cy: n.cy }; });
       var rows = function (sc) {
         var out = [], row = null;
         items.slice().sort(function (a, b) { return a.cy - b.cy || a.cx - b.cx || a.i - b.i; }).forEach(function (it) {
@@ -539,17 +605,18 @@
       var s = c.el.style;
       s.left = x + "px"; s.top = y + "px"; s.width = w + "px";
       c.shot.style.height = h + "px";
-      c.view.style.width = c.nat.w + "px"; c.view.style.height = c.nat.h + "px";
-      c.view.style.transform = "scale(" + (w / c.nat.w) + ")";
+      var frame = c.frame || c.view;
+      frame.style.width = c.nat.w + "px"; frame.style.height = c.nat.h + "px";
+      frame.style.transform = "scale(" + (w / c.nat.w) + ")";
     }
     function layout() {
-      var orr = ov.getBoundingClientRect(), tb = topEl.getBoundingClientRect().bottom - orr.top;
+      var orr = ov.getBoundingClientRect(), tb = groupsOnly ? 0 : topEl.getBoundingClientRect().bottom - orr.top;
       geo = geometry(vis, { x: 44, y: tb + 26, w: Math.max(200, orr.width - 88), h: Math.max(160, orr.height - tb - 26 - 30) });
       vis.forEach(function (P, i) { var s = geo.slots[i]; setCard(cards.get(P), s.x, s.y, s.w, s.h); });
     }
     function sync() {
       var all = M.panes();
-      cards.forEach(function (c, P) { if (all.indexOf(P) < 0 || P.closed) { if (c.obs) c.obs.disconnect(); c.el.remove(); cards.delete(P); } });
+      cards.forEach(function (c, P) { if (all.indexOf(P) < 0 || P.closed) { if (c.obs) c.obs.disconnect(); c.tabsObserver?.disconnect(); c.el.remove(); cards.delete(P); } });
       vis = list();
       vis.forEach(function (P) { if (!cards.get(P)) { var c = makeCard(P); if (ov.classList.contains("ready")) { c.el.classList.add("enter"); requestAnimationFrame(function () { requestAnimationFrame(function () { c.el.classList.remove("enter"); }); }); } queue.push(c); } else caption(cards.get(P)); });
       cards.forEach(function (c, P) { c.hidden = vis.indexOf(P) < 0; c.el.classList.toggle("gone", c.hidden); });
@@ -558,7 +625,7 @@
       layout();
       mark();
       empty.hidden = !!vis.length;
-      empty.textContent = q ? "未找到标签页" : "没有打开的标签页";
+      empty.textContent = groupsOnly ? (english ? "No matching tab groups" : "未找到标签组") : q ? "未找到标签页" : "没有打开的标签页";
       if (queue.length && !O.pumpT) O.pumpT = setTimeout(pump, 0);
     }
     function mark() { var a = M.active(); cards.forEach(function (c, P) { c.el.classList.toggle("sel", P === sel); c.el.classList.toggle("cur", P === a); }); }
@@ -594,6 +661,7 @@
     O.setApp = function (k) { app = k || null; sync(); };
     O.appNow = function () { return app; };
     function paintStrip() {
+      if (groupsOnly) return;
       var gs = M.groups(), wins = others(), items = [];
       paintApps();
       if (gs.length < 2 && !wins.length) { strip.hidden = true; strip.textContent = ""; O.chips = []; return; }
@@ -640,7 +708,7 @@
       if (best) setSel(best);
     };
     O.escape = function () { if (O.drag) return O.drag.cancel(); if (qi.value) { qi.value = ""; q = ""; sync(); return; } O.close(null); };
-    O.closeSel = function () { if (sel) closeTab(sel); };
+    O.closeSel = function () { if (!groupsOnly && sel) closeTab(sel); };
     function closeTab(P) {
       var go = function () {
         var i = vis.indexOf(P);
@@ -658,12 +726,14 @@
       if (O.closing) return;
       O.closing = true;
       clearInterval(O.tick); clearTimeout(O.pumpT);
-      cards.forEach(function (c) { if (c.obs) c.obs.disconnect(); });
+      cards.forEach(function (c) { if (c.obs) c.obs.disconnect(); c.tabsObserver?.disconnect(); });
       document.removeEventListener("pointerdown", outside, true);
       window.removeEventListener("resize", onResize);
       var target = P || M.active();
-      if (P && P !== M.active()) { try { M.show(P); } catch (e) { /* 已经没了 */ } }
-      var c = target && cards.get(target), tr = target && target.el && target.el.isConnected ? target.el.getBoundingClientRect() : null;
+      if (P?.tabPinned && !groupsOnly) P.readPinnedReply();
+      if (P && P !== M.active()) { try { if (groupsOnly) opts.onPick(P); else M.show(P); } catch (e) { /* 已经没了 */ } }
+      var c = target && cards.get(target), targetEl = groupsOnly && target ? M.groupOf(target)?.el : target?.el;
+      var tr = targetEl?.isConnected ? targetEl.getBoundingClientRect() : null;
       if (!instant && !reduce() && c && !c.hidden && tr && tr.width) {
         var orr = ov.getBoundingClientRect();
         c.el.classList.add("pick", "zoom");
@@ -677,6 +747,13 @@
         finished = true;
         cards.forEach(function (c, P) { var v = c.view && c.view.firstChild; if (v && !P.closed) keepLast(P, v, null, c.nat); });
         ov.remove();
+        if (groupsOnly) {
+          for (const group of M.groups()) {
+            group.el.style.removeProperty("--tov-group-width");
+            group.el.style.removeProperty("--tov-group-height");
+          }
+          document.dispatchEvent(new Event("studio-focus-group"));
+        }
         if (stage) { while (stage.firstChild) stage.removeChild(stage.firstChild); stage.remove(); }
         if (staged && tw.ws && tw.ws.layout) try { tw.ws.layout(); } catch (e) { /* 布局出错不挡关概览 */ } // 放上过台子的：回到它那一组里（藏着），不留在页面外
         if (cur === O) cur = null;
@@ -686,7 +763,7 @@
     // 点到概览外面（标题栏、地址栏）：收起，点的那一下照常；点概览按钮本身交给它（它会收起）
     function outside(e) {
       if (ov.contains(e.target) || !e.target.closest) return;
-      if (e.target.closest('[data-l="overview"], .ts-tb, .st-menu, .st-palette, .xp-ql')) return;
+      if (e.target.closest('[data-t="switch-group"], [data-l="overview"], .ts-tb, .st-menu, .st-palette, .xp-ql')) return;
       O.close(null, true);
     }
     // 转屏、改窗口大小：先按新的格子排开；停下来后每一格按现在的大小重新量、重新复制（面板自己先按新大小排好——它们 16ms 后重排）。
@@ -718,10 +795,14 @@
     // 点空白处：回到原来那个
     ov.addEventListener("pointerdown", function (e) { if (e.button !== 0 || e.target.closest(".tov-card, .tov-search, .tov-sp, .tov-apps")) return; e.preventDefault(); O.close(null); }); // 顶上那排「全部 · Claude Code · 网页…」也不算空白处（以前一按就收起，筛选按钮像是坏的）
     qi.addEventListener("input", function () { q = qi.value.trim().toLowerCase(); sync(); });
-    grid.addEventListener("pointerover", function (e) { var el = e.target.closest(".tov-card"); if (el && el.card && !el.card.hidden && !O.drag) setSel(el.card.P); });
 
     // ---- 按住一格拖：换顺序（拖到顶上的「编辑组」上 = 挪进那一组）；没拖动就是点开 ----
+    if (groupsOnly) grid.addEventListener("click", function (e) {
+      var c = e.target.closest(".tov-card")?.card;
+      if (c && !c.hidden) O.close(c.P);
+    });
     grid.addEventListener("pointerdown", function (e) {
+      if (groupsOnly) return;
       var el = e.target.closest(".tov-card"), c = el && el.card;
       if (!c || c.hidden || e.button !== 0) return;
       e.preventDefault();
@@ -770,7 +851,7 @@
 
     // ---- 开：排好，当前那个从编辑区里原来的位置缩进它那一格 ----
     sync();
-    var a0 = M.active(), c0 = a0 && cards.get(a0), pr0 = a0 && a0.el.isConnected ? a0.el.getBoundingClientRect() : null;
+    var a0 = M.active(), c0 = a0 && cards.get(a0), sourceEl = groupsOnly && a0 ? M.groupOf(a0)?.el : a0?.el, pr0 = sourceEl?.getBoundingClientRect();
     cards.forEach(function (c) { if (c !== c0) c.el.classList.add("enter"); });
     if (c0 && pr0 && pr0.width && !reduce()) {
       var orr0 = ov.getBoundingClientRect();
@@ -784,7 +865,7 @@
       cards.forEach(function (c) { c.el.classList.remove("enter"); });
       if (c0) { c0.el.style.transform = ""; setTimeout(function () { c0.el.classList.remove("zoom"); }, 330); }
     });
-    qi.focus({ preventScroll: true });
+    (groupsOnly ? ov : qi).focus({ preventScroll: true });
     // 开着时：变了的（在跑的 agent、有新内容的）隔一会儿重新复制一份；网页隔几秒重截
     O.tick = setInterval(function () {
       if (O.closing || O.drag) return;
@@ -796,7 +877,7 @@
         else if (c.dirty && now - c.at > 700 && P.el.isConnected) fill(c, stageable(P));
         dot(c);
       });
-      if (gone || M.panes().length !== cards.size) sync();
+      if (gone || (groupsOnly && M.panes().some(p => !cards.has(p))) || M.panes().length !== cards.size) sync();
     }, 500);
     return O;
   }
@@ -852,14 +933,14 @@
       return;
     }
     if (meta && /^Digit[1-9]$/.test(e.code)) { eat(); return O.pickN(+e.code.slice(5)); }
-    if (meta && e.code === "KeyF") { eat(); O.qi.focus(); O.qi.select(); return; }
+    if (meta && e.code === "KeyF") { eat(); O.qi?.focus(); O.qi?.select(); return; }
     if (e.metaKey || e.ctrlKey) {
       if (k === "Meta" || k === "Control" || k === "Shift" || k === "Alt") return;
       if (inQ && meta && /^Key[ACVXZ]$/.test(e.code)) return; // 搜索框里的编辑
       O.close(null, true); // 别的快捷键：概览先收起，快捷键照常
       return;
     }
-    if (!inQ && k.length === 1) O.qi.focus(); // 直接打字：进搜索框
+    if (!inQ && k.length === 1) O.qi?.focus(); // 直接打字：进搜索框
   }, true);
 
   // ---- 原来的那份（browser.js 的 .ts-overview：⇧⌘\ 在它那里、菜单栏里的「标签页概览」、它自己的按钮）：一出现就拿掉，换成这里的 ----
@@ -894,5 +975,5 @@
     for (var gi = 1; gi <= 9; gi++) en["编辑组 " + gi] = "Group " + gi;
     TSU_I18N.add(en);
   }
-  window.TSU_OVERVIEW = { toggle: toggle, appExpose: appExpose, kinds: KINDS, kindOf: kindOf, isOpen: function () { return !!(cur && !cur.closing); } };
+  window.TSU_OVERVIEW = { showTabPreview, dismissTabPreview, toggle: toggle, appExpose: appExpose, kinds: KINDS, kindOf: kindOf, isOpen: function () { return !!(cur && !cur.closing); } };
 })();

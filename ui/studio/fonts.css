@@ -34,7 +34,11 @@ html.termapp.st-os-vscode :is(.xterm, .st-term, .td-det pre) { font-family: var(
 .ts-list.ts-dom .ts-ddis .ts-chev { width: 12px; height: 12px; vertical-align: 0; }
 .ts-list.ts-dom .ts-dic { flex: none; width: 16px; height: 16px; margin: 0 6px 0 1px; display: flex; align-items: center; justify-content: center; line-height: 1; font-size: 0.95em; color: var(--st-dim); }
 .ts-list.ts-dom .ts-dic svg { width: 15px; height: 15px; }
+.ts-list.ts-dom .ts-dic .cc-logo-svg { color: #d97757; }
+html.light .ts-list.ts-dom .ts-dic .cc-logo-svg { color: #c96442; }
+.ts-list.ts-dom .ts-dic .cx-logo-svg:not(.pi-logo-svg) { color: var(--st-hi, var(--st-fg)); }
 .ts-list.ts-dom .ts-dn { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; }
+.ts-list.ts-dom .ts-it .ts-dn { white-space: nowrap; }
 .ts-list.ts-dom .ts-dt { flex: none; margin-left: 8px; color: var(--st-dim); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .ts-list.ts-dom .ts-act.ts-btn2 { flex: none; width: 20px; height: 20px; justify-content: center; padding: 0; margin-left: 2px; border-radius: 4px; }
 .ts-list.ts-dom .ts-act.ts-btn2 .ts-ic { width: 14px; height: 14px; vertical-align: 0; }
@@ -54,6 +58,28 @@ html.termapp.st-os-vscode :is(.xterm, .st-term, .td-det pre) { font-family: var(
 .ts-list.ts-dom .ts-origin-pin { left: 19px; width: 16px; height: 16px; align-items: center; justify-content: center; }
 .ts-list.ts-dom .ts-origin-pin :is(svg, img) { width: 15px; height: 15px; }
 .ts-list.ts-dom .ts-status-slot { margin-left: 1px; }
+.ts-list.ts-dom .ts-status-slot.ts-pinned-slot { color: var(--st-dim); }
+.ts-list.ts-dom .ts-status-slot.ts-pinned-slot[class*="pin-"]:not(.pin-ts-readonly-dot) { color: var(--pin-fill, var(--st-dim)); }
+.ts-list.ts-dom .ts-status-slot.ts-pinned-slot[class*="pin-"]:not(.pin-ts-readonly-dot) .pin-head { fill: var(--pin-fill, none); stroke: none; }
+.ts-list.ts-dom .ts-status-slot.ts-pinned-slot.pin-tab-finished-dot { --pin-fill: #388cff; }
+.ts-list.ts-dom .ts-status-slot.ts-pinned-slot.pin-tab-working-dot { --pin-fill: #d77757; }
+.ts-list.ts-dom .ts-status-slot.ts-pinned-slot.pin-tab-needs-dot { --pin-fill: #6eaaff; }
+.ts-list.ts-dom .ts-status-slot.ts-pinned-slot.pin-tab-schedule-dot { --pin-fill: #e6ad19; }
+.ts-list.ts-dom .ts-status-slot.ts-pinned-slot.pin-tab-studio-err-dot { --pin-fill: var(--st-err-studio-dot, #df4545); }
+.ts-list.ts-dom .ts-status-slot.ts-pinned-slot.pin-tab-reconnect-dot { --pin-fill: var(--st-err-agent-dot, #df4545); }
+.ts-list.ts-dom .ts-status-slot.ts-pinned-slot.pin-tab-compact-dot { --pin-fill: #b1b9f9; }
+html.light .ts-list.ts-dom .ts-status-slot.ts-pinned-slot.pin-tab-compact-dot { --pin-fill: #5769f7; }
+.ts-list.ts-dom .ts-status-slot.ts-pinned-slot.pin-tab-fresh-dot { --pin-fill: #c7c7c7; }
+.ts-list.ts-dom .ts-status-slot.ts-pinned-slot.pin-tab-idle-dot { --pin-fill: #39a65b; }
+.ts-list.ts-dom .ts-status-slot.ts-pinned-slot.pin-ts-inactive-dot { --pin-fill: #747474; }
+.ts-list.ts-dom .ts-status-slot.ts-pinned-slot.pin-ts-readonly-dot { --pin-fill: none; }
+.ts-list.ts-dom .ts-status-slot.ts-pinned-slot.pin-tmux-idle-dot { --pin-fill: var(--st-fg, currentColor); }
+.ts-list.ts-dom .ts-status-slot.ts-pinned-slot.pin-tmux-idle-dot svg { opacity: 0.7; }
+.ts-list.ts-dom .ts-row[data-ic="pin"] .ts-dic svg,
+.ts-list.ts-dom .ts-status-slot.ts-pinned-slot svg { width: 14px; height: 14px; }
+.ts-list.ts-dom .ts-conn-slot { margin: 0 5px 0 1px; }
+.ts-list.ts-dom .ts-status-right { margin-left: auto; margin-right: 2px; flex: none; }
+.ts-list.ts-dom .ts-status-right + .ts-dt:empty { display: none; }
 .ts-list.ts-dom .ts-origin-pin { left: 2px; }
 /* The first directory icon starts in the connector title column. */
 .ts-list.ts-dom .ts-row[data-dir] .ts-ddis + .ts-dic { margin-left: 5px; }

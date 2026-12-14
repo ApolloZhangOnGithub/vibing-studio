@@ -74,25 +74,34 @@
     const unescape = text => text.replace(/&amp;|&quot;|&lt;|&gt;/g, entity => ({"&amp;":"&","&quot;":'"',"&lt;":"<","&gt;":">"})[entity]);
     function anchor(label, target, embed, title) {
       const href = unescape(target);
+      if (href === "#vs-pending") {
+        links.push('<span class="st-link-pending">' + (label || "") + "</span>");
+        return "\u0001" + (links.length - 1) + "\u0001";
+      }
+      const pending = /^(?:https?:\/\/__vs_pending__\b|file:\/\/\/__vs_pending__\b)/i.test(href);
       const url = /^https?:\/\//i.test(href) ? href : window.STUDIO?.replyImageHref(href, options?.cwd || "/");
       if (!url) return label;
       if (embed && options?.mode === "hidden") return "";
       if (embed && options?.mode === "agent") {
-        const key = TSU_IMG.replyKey(url);
+        const path = /^#vs-file:/i.test(new URL(url).hash) ? decodeURIComponent(new URL(url).hash.slice(9)) : "";
+        const fallback = path && options.replyImages?.get(path) || null;
+        const key = TSU_IMG.replyKey(url, fallback);
         const captionText = text => unescape(text.replace(/\u0000(\d+)\u0000/g, (_, i) => codes[+i] || ""));
         const caption = TSU_MD.replyImageCaption(captionText(title || ""), captionText(label), url);
         links.push(TSU_MD.replyImageHtml(key, ++options.imageNumber, true, options.imageShow) + (caption ? " " + esc(caption) : ""));
         return "\u0001" + (links.length - 1) + "\u0001";
       }
       const glyph = window.TSU_MD?.linkIcon(url);
-      links.push('<a href="' + esc(url) + '" target="_blank" rel="noopener">' + (glyph || "") + '<u class="st-link-label">' + (label || (embed ? "Image" : target)) + '</u>' + '</a>');
+      const attrs = pending ? ' class="st-link-pending" tabindex="-1" aria-disabled="true"' : ' target="_blank" rel="noopener"';
+      links.push('<a href="' + esc(url) + '"' + attrs + '>' + (glyph || "") + '<u class="st-link-label">' + (label || (embed ? "Image" : target)) + '</u>' + '</a>');
       return "\u0001" + (links.length - 1) + "\u0001";
     }
     s = s.replace(/(!?)\[([^\]]*)\]\((?:&lt;([^\n]*?)&gt;|((?:[^()\n]|\([^()\n]*\))+?))(?:[ \t]+(?:&quot;([^\n]*?)&quot;|'([^'\n]*)'|\(([^()\n]*)\)))?\)/g,
       (_, bang, label, angle, path, quoted, single, parenthesized) => anchor(label, angle || path || "", !!bang, quoted || single || parenthesized))
       .replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, (_, lead, url) => lead + anchor(url, url))
       .replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>").replace(/__([^_]+)__/g, "<b>$1</b>")
-      .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, "$1<i>$2</i>").replace(/~~([^~]+)~~/g, "<s>$1</s>");
+      .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, "$1<i>$2</i>").replace(/~~([^~]+)~~/g, "<s>$1</s>")
+      .replace(/&lt;br\s*\/?&gt;/gi, "<br>");
     s = s.replace(/\u0001(\d+)\u0001/g, (_, i) => links[+i] || "");
     return s.replace(/\u0000(\d+)\u0000/g, function (m, i) { return "<code>" + codes[+i] + "</code>"; });
   }
@@ -122,7 +131,46 @@
       if (/^\s*>/.test(l)) { flush(); var q = []; while (i < lines.length && /^\s*>/.test(lines[i])) q.push(lines[i++].replace(/^\s*>\s?/, "")); out.push("<blockquote>" + md(q.join("\n"),options) + "</blockquote>"); continue; }
       if (/^\s*\|.*\|\s*$/.test(l) && i + 1 < lines.length && /^\s*\|?\s*:?-{2,}/.test(lines[i + 1])) {
         flush();
-        var cells = function (r) { return r.trim().replace(/^\||\|$/g, "").split("|").map(function (c) { return c.trim(); }); };
+        var cells = function (r) {
+          var s = r.trim();
+          if (s.startsWith("|")) s = s.slice(1);
+          if (s.endsWith("|") && !/(^|[^\\])(?:\\\\)*\\\|$/.test(s)) s = s.slice(0, -1);
+          var list = [], cur = "", k = 0;
+          while (k < s.length) {
+            var ch = s[k];
+            if (ch === "\\" && k + 1 < s.length) {
+              cur += s[k + 1] === "|" ? "|" : ch + s[k + 1];
+              k += 2;
+              continue;
+            }
+            if (ch === "`") {
+              var j = k;
+              while (j < s.length && s[j] === "`") j++;
+              var ticks = j - k, close = -1, p = j;
+              while (p < s.length) {
+                if (s[p] === "`") {
+                  var q = p;
+                  while (q < s.length && s[q] === "`") q++;
+                  if (q - p === ticks) { close = p; break; }
+                  p = q;
+                } else p++;
+              }
+              if (close >= 0) {
+                cur += s.slice(k, j) + s.slice(j, close).replace(/\\\|/g, "|") + s.slice(close, close + ticks);
+                k = close + ticks;
+                continue;
+              }
+              cur += s.slice(k, j);
+              k = j;
+              continue;
+            }
+            if (ch === "|") { list.push(cur.trim()); cur = ""; k++; continue; }
+            cur += ch;
+            k++;
+          }
+          list.push(cur.trim());
+          return list;
+        };
         var head = cells(l), rows = [];
         i += 2;
         while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) rows.push(cells(lines[i++]));
@@ -164,6 +212,7 @@
     if (n === "Bash") return a.description ? clip(a.description, 90) : "运行 " + clip(a.command, 70);
     if (n === "Code" && a.language === "javascript") return scriptTitle(a, false);
     if (n === "Read") return "读取 " + (base(a.file_path) || a.imageLabel || "");
+    if (p.codexEdits?.length && p.status === "done") return p.summary;
     if (n === "Edit" || n === "MultiEdit") return "编辑 " + base(a.file_path);
     if (n === "Write") return "写入 " + base(a.file_path);
     if (n === "Glob") return "查找文件 " + clip(a.pattern, 60);
@@ -278,12 +327,23 @@
       else if (!running(p) && p.status !== "interrupted") out += '<div class="gv-ch">' + esc(p.error || (EN() ? "No output" : "无输出")) + "</div>";
       return out;
     }
+    if (p.codexEdits?.length && p.status === "done") {
+      const limit = lvl === "all" ? 4000 : n;
+      return p.codexEdits.map(edit => {
+        const path = edit.path !== edit.destination ? edit.path + " → " + edit.destination : edit.destination;
+        const changes = edit.add || edit.del ? " (+" + edit.add + " -" + edit.del + ")" : "";
+        return '<div class="gv-ch gv-edit">' + esc(TSU_CODEX_CHANGES.verb(edit) + " " + path + changes) +
+          '</div><div class="gv-diff">' + diffHtml(edit.diff.slice(0, limit)) + "</div>";
+      }).join("") + more(Math.max(...p.codexEdits.map(e => e.diff.length)));
+    }
     if (p.name === "Bash") {
       // 命令本身也会很长（一大段 heredoc、一行几百个字）：卡片里最多露 5 行的高度（小预览 3 行，按折行后看得见的行算，CSS 限高），
       //   放不下的底下淡出去、一个「展开完整命令」（画完量一下真放不下才露出来，fitCmds）；「全部」才整段（几乎没人一行一行看）
       var full = String(a.command || ""), clipCommand = lvl !== "all";
-      out += '<div class="gv-ch">Bash</div><pre class="gv-cmd' + (clipCommand ? " gv-clip" + (short ? " gv-clip3" : "") : "") + '"><code><span class="gv-ps">$ </span>' + codeHtml(full.length > 20000 ? full.slice(0, 20000) + " …" : full, "shell") + "</code></pre>" +
+      out += '<div class="gv-ch">Bash</div><pre class="gv-cmd' + (clipCommand ? " gv-clip" + (short ? " gv-clip3" : "") : "") + '"><code><span class="gv-ps">$ </span>' + (full.length > 20000 ? esc(clipCommand ? full.slice(0, 20000) + " …" : full) : codeHtml(full, "shell")) + "</code></pre>" +
         (clipCommand && k ? '<button type="button" class="gv-more gv-morebtn gv-cmdmore" data-more="' + esc(k) + '" hidden>' + (EN() ? "Show full command" : "展开完整命令") + "</button>" : "");
+      const inputs = (p.recordedInputs?.length || 0) >= (p.terminalInputs?.length || 0) ? p.recordedInputs : p.terminalInputs;
+      if (inputs?.length) out += '<div class="gv-ch">' + (EN() ? "Terminal input" : "终端输入") + '</div><pre class="gv-out">' + esc(inputs.join("")) + '</pre>';
       if (isErr(p) && !lines.length) out += '<pre class="gv-out err">' + esc(p.error || "") + "</pre>";
       else if (lines.length) out += '<pre class="gv-out' + (isErr(p) ? " err" : "") + '">' + esc(lines.slice(0, n).join("\n")) + "</pre>" + more(lines.length);
       return out;
@@ -298,6 +358,11 @@
         (state ? '<div class="gv-ch">' + esc(String(state)) + '</div>' : '') +
         (child.prompt ? '<div class="gv-md">' + (short ? esc(clip(child.prompt.replace(/\s+/g, " "), 100)) : md(child.prompt)) + '</div>' : '') + '</div>';
     }).join("");
+    if (p.name === "AskUserQuestion" && p.answers && typeof p.answers === "object") {
+      return Object.entries(p.answers).map(function (kv) {
+        return '<div class="gv-step">· ' + esc(kv[0]) + ' → <b>' + esc(String(kv[1])) + '</b></div>';
+      }).join("");
+    }
     if (p.agyAction === "search_web" && (p.out || p.agyError)) {
       var result = String(p.agyError || p.out).split("\n");
       return '<div class="gv-md">' + md(result.slice(0, n).join("\n")) + "</div>" + more(result.length);
@@ -312,6 +377,7 @@
 
   function GuiView(P, agentId) {
     var V = this, rt = A.runtime(agentId), agent = rt.agent, cfg = A.cfg;
+    V.rt = rt;
     V.tabLightReady = () => rt.tabLightReady !== false;
     V.gui = true; V.agentId = agentId; V.claude = !!agent.claude;
     // 显示什么、怎么显示：同终端界面的设置（live.js 带着菜单里指着时的预览）——工具每类一个档位：full 完整 / preview 预览 / call 只看调用 / hidden 隐藏
@@ -322,11 +388,17 @@
     // 对话的详细程度（同 Claude App 对话记录的「普通 / 思考 / 详细」；用户 2026-10-28）：简洁——每一问只露出最后的回答，中间的话、工具调用收成一行；
     //   标准——现在这样，一段话一组工具交替着；最详细——所有的都展开。默认标准（设置 › 对话、对话 ··· 里改）
     var detailMode = function () { var d = window.STUDIO && STUDIO.get ? STUDIO.get("guiDetail") : ""; return d === "brief" || d === "full" ? d : "standard"; };
-    const replyMd = text => md(text, {imageNumber:0,imageShow:cfg.imageShow,mode:TSU_MD.replyImageMode(vm("images")), cwd:rt.info?.cwd || rt.session()?.cwd || rt.cwd?.() || "/"});
+    const replyMd = (text, turn, streaming) => {
+      const src = streaming && window.TSU_MD?.stabilizeStreamingLinks ? TSU_MD.stabilizeStreamingLinks(text) : text;
+      const cwd = rt.info?.cwd || rt.session()?.cwd || rt.cwd?.() || "/";
+      const replyImages = String(src || "").includes("![") ? TSU_IMG.turnImages?.(turn, rt.session?.().turns, cwd) : null;
+      return md(src, {imageNumber:0,imageShow:cfg.imageShow,mode:TSU_MD.replyImageMode(vm("images")), cwd, replyImages});
+    };
     V.title = function () { return agent.name; }; // 在跑不在名字后面挂 ✳：标签页图标那一格换成转圈（V.working，见 drawTabs）
     // 同名的 Claude Code 会话：标签页、窗口标题上名字后面淡淡地带短 id（同终端界面，见 live.js titleInto）
     V.titleTag = function () { return /^cc:/.test(agentId) && window.TSU_CLAUDE && TSU_CLAUDE.dupTag ? TSU_CLAUDE.dupTag(agentId.slice(3), agent.name) : ""; };
     V.working = function () { return !!rt.stream || (rt.state && rt.state() === "working"); };
+    V.needsYou = () => TT().sessionNeedsInput(rt);
     V.reconnectLabel = () => rt.reconnectLabel?.() || "";
     V.errorLabel = () => rt.interruptedLabel?.() || "";
     V.waitingLabel = function () {
@@ -400,7 +472,7 @@
       if (SU && SU.menu) SU.menu(function () { return [
         { label: "运行状态行", icon: MI.workline || MI.status, checked: wOn, run: set("workLine", wOn ? "hidden" : "full") },
         { label: "状态信息", icon: MI.info || MI.eye, checked: iOn, run: set("footInfo", !iOn) },
-      ]; }, { el: fmoreG, side: "below-end" });
+      ].concat(agent.connector === "codex" ? [TT().serviceTierItem()] : []); }, { el: fmoreG, side: "below-end" });
     });
 
     // ---- 一问 → 一块 ----
@@ -415,7 +487,8 @@
         for (var j = ti - 1; j >= 0 && !prev; j--) prev = TT.turnTime(ts0[j]);
         if (t0 && (!prev || TT.dayKey(prev) !== TT.dayKey(t0))) h = '<div class="gv-day">' + esc(TT.dayLabel(t0)) + "</div>";
       }
-      if (out0 && TT.turnHasError(t) && TT.allowsMessage(P,TT.errorKind(agentId,t)) && vm("sysErrors") !== "hidden") out0 += TT.ignoreAction(agentId,t);
+      if (out0 && (t.usageWarning || TT.turnHasError(t)) && TT.allowsMessage(P,TT.errorKind(agentId,t)) && vm("sysErrors") !== "hidden") out0 += TT.ignoreAction(agentId,t);
+      if (out0?.includes("#vs-file:")) out0 = TSU_MD.turnFileLinks(out0, agentId, rt.session(), t);
       return h + out0;
     }
     // 时间戳：一块的右上角（你的话：气泡左边）一个小的灰时间，悬停看完整的日期时间；隐藏时什么都不加
@@ -423,7 +496,7 @@
     function tsw(t, html) { var e = html ? tsEl(t) : ""; return e ? '<div class="gv-tsb">' + e + html + "</div>" : html; }
     function promptImages(prompt) {
           var inl = ((A && A.cfg && A.cfg.imageShow) || "hover") === "inline";
-          return prompt.images && prompt.images.length ? (inl ? '<div class="gv-imgs">' + prompt.images.map(function (im) { return '<img src="' + TSU_IMG.of(im) + '" alt="">'; }).join("") + "</div>" : '<div class="gv-imgrefs">' + prompt.images.map(function (im, i) { return TSU_IMG.refHtml(TSU_IMG.key(im),im.no || i+1,false); }).join(" ") + "</div>") : "";
+          return prompt.images && prompt.images.length ? (inl ? '<div class="gv-imgs">' + prompt.images.map(function (im) { return '<img ' + TSU_IMG.inlineAttrs(im) + ' alt="">'; }).join("") + "</div>" : '<div class="gv-imgrefs">' + prompt.images.map(function (im, i) { return TSU_IMG.refHtml(TSU_IMG.key(im),im.no || i+1,false); }).join(" ") + "</div>") : "";
     }
     function turnHtml0(t, ti) {
       var h = "";
@@ -435,14 +508,14 @@
         const key = rec.src.message || "ask";
         if (!TT().allowsMessage(P,reply && key.startsWith("reply-") && t.parts?.[Number(key.slice(6))]?.questions ? "question" : reply ? "reply" : "user")) return "";
         const prompt = key === "ask" ? t : t.leadingPrompts?.[Number(key.slice(7))];
-        return '<div class="' + (reply ? "gv-ai" : "gv-user") + '" data-message="' + esc(key) + '"><div class="' + (reply ? "gv-md" : "gv-bubble") + '">' + (reply ? replyMd(rec.text) : (prompt ? promptImages(prompt) : "") + esc(prompt?.ask ?? rec.text)) + '</div></div>';
+        return '<div class="' + (reply ? "gv-ai" : "gv-user") + '" data-message="' + esc(key) + '"><div class="' + (reply ? "gv-md" : "gv-bubble") + '">' + (reply ? replyMd(rec.text, t) : (prompt ? promptImages(prompt) : "") + formatUserAsk(prompt?.ask ?? rec.text)) + '</div></div>';
       }).join("");
       const textFilter = locatedSpawn && t.parts?.includes(locatedSpawn) ? null : P.textFilter;
       // 连接器那边压缩了上下文（Claude Code、Codex）：一条分隔线，点开是它写的摘要——不是用户的气泡
       if (P.messageKinds && TT().systemRecord(t) && !TT().allowsMessage(P,t.err ? TT().errorKind(agentId,t) : "system")) return "";
       if (textFilter && ((t.compact && textFilter !== "body") || t.recap !== undefined || t.cmd !== undefined || t.bash !== undefined || t.system || (t.note && t.ask === undefined))) return "";
       if (t.compact) { // 压缩了上下文：一条分隔线（点开是摘要）；中英文照界面语言
-        var ck = ti + ":c", co = !!open[ck], en1 = !!(window.TSU_I18N && TSU_I18N.lang && TSU_I18N.lang() === "en"), kt = t.compact.pre ? esc(String(Math.round(t.compact.pre / 1000))) + "k tokens" : "", kp = t.compact.post ? esc(String(Math.round(t.compact.post / 100) / 10)) + "k" : "";
+        var ck = ti + ":c", co = !!open[ck], en1 = !!(window.TSU_I18N && TSU_I18N.lang && TSU_I18N.lang() === "en"), fmtT = window.TSU_FMT_TOK || (n => String(n)), kt = t.compact.pre ? esc(fmtT(t.compact.pre)) + " tokens" : "", kp = t.compact.post ? esc(fmtT(t.compact.post)) : "";
         var ctl = en1 ? "Compacted" + (kt ? " · " + kt + " summarized" + (kp ? " to " + kp : "") : "") : "已压缩" + (kt ? " · " + kt + (kp ? " 压缩到 " + kp : "") : ""); // 同 TUI：压缩前、压缩后各多少
         return '<div class="gv-compact' + (co ? " open" : "") + '" data-k="' + ck + '"><button class="gv-sum"><span class="gv-st">' + ctl + "</span><i></i></button>" + (co && t.compact.summary ? '<div class="gv-det gv-md">' + md(t.compact.summary) + "</div>" : "") + "</div>";
       }
@@ -469,10 +542,14 @@
       if (!t.promptMoved) prompts = prompts.concat(t);
       for (const [index, prompt] of prompts.entries()) {
         var ask = String(prompt.ask || "");
+        if (agent.connector === "agy" && prompt.wireAsk && prompt.images?.length) {
+          prompt.images.forEach((im, i) => { ask = ask.replace("[Image #" + (im.no || i + 1) + "]", ""); });
+          ask = ask.trim();
+        }
         if (TT().allowsMessage(P,"user") && (P.textFilter || on("prompts")) && (ask.trim() || (prompt.images && prompt.images.length))) {
           // 图片：悬停预览（默认，[Image #N] 指着看、点了放大）/ 直接显示（缩略图）——设置 › 对话 › 图片
           var imh = promptImages(prompt);
-          h += '<div class="gv-user" data-message="' + (prompt === t ? "ask" : "prompt-" + index) + '">' + tsEl(prompt.submittedAt || prompt.at) + '<div class="gv-bubble' + (prompt.pendingDelivery ? ' vs-queue-row' : '') + '">' + (prompt.pendingDelivery ? TT().queueIcon() : "") + imh + esc(ask).replace(/\n/g, "<br>") + "</div></div>";
+          h += '<div class="gv-user" data-message="' + (prompt === t ? "ask" : "prompt-" + index) + '">' + tsEl(prompt.submittedAt || prompt.at) + '<div class="gv-bubble' + (prompt.pendingDelivery ? ' vs-queue-row' : '') + '">' + (prompt.pendingDelivery ? TT().queueIcon() : "") + imh + formatUserAsk(ask) + "</div></div>";
         }
       }
       const interrupted = TT().isInterruptedTurn(t);
@@ -482,8 +559,10 @@
         const label = t.error;
         return tsw(t.stats?.at || t.last, '<div class="gv-note">' + esc(label) + '</div>');
       }
+      var live = TT().isCurrentToolTurn(t, rt);
+      const {parts, turnErrorInParts} = TT().turnDisplayParts(t, live, rt);
       if (textFilter) {
-        h += TT().filteredParts(t, textFilter, rt, P).map(function (part) {
+        h += TT().filteredParts(t, textFilter, rt, P, parts).map(function (part) {
           if (part.questions) return TT().questionHtml(part,t.parts.indexOf(part),agentId);
           if (part.kind === "toolHistory") {
               const earlier = part.items, key = ti + ":" + part.start + ":tool-history";
@@ -499,8 +578,9 @@
             const index = t.parts.indexOf(part);
             return '<div class="gv-ai latest-tool"><div class="dense-latest-gui' + (open[ti + ":t" + index] ? " expanded" : "") + '">' + toolOne(part, ti + ":t" + index, "preview", false, true) + "</div></div>";
           }
-          var i = t.parts?.indexOf(part) ?? -1;
-          return '<div class="gv-ai"><div class="gv-md" data-message="reply-' + Math.max(0, i) + '" data-reply="' + i + '">' + replyMd(part.text) + '</div></div>';
+          var i = parts.indexOf(part);
+          var partStreaming = !!(part.streaming || part.acpLive || (live && !part.whole && part === t.parts?.at(-1)));
+          return '<div class="gv-ai"><div class="gv-md" data-message="reply-' + Math.max(0, i) + '" data-reply="' + i + '">' + replyMd(part.text, t, partStreaming) + '</div></div>';
         }).join("");
         return h + (interrupted ? turnStop() : t.error && TT().allowsMessage(P,TT().errorKind(agentId,t)) && vm("sysErrors") !== "hidden" ? sysErr(t.error, ti + ":err", vm("sysErrors") || "full", true) : "");
       }
@@ -511,7 +591,7 @@
         var k0 = ti + ":th", o0 = k0 in open ? open[k0] : tm === "expanded" || dl === "full";
         ai += '<div class="gv-think' + (o0 ? " open" : "") + '" data-k="' + k0 + '"><button class="gv-sum">' + (t.thought ? "思考了 " + t.thought + " 秒" : "思考") + "<i></i></button>" + (o0 && t.thinking ? '<div class="gv-det gv-thought">' + md(window.TSU_TRANSLATE?.thought(t.thinking, agentId, !!rt.stream && rt.stream.turn === t, cfg.translateShow === "only").body || t.thinking) + "</div>" : "") + "</div>";
       }
-      var parts = t.parts || [{ kind: "text", text: t.answer || "" }], group = [], merge = vm("mergeReads") !== false, live = TT().isCurrentToolTurn(t, rt), lastTool = -1;
+      var group = [], merge = vm("mergeReads") !== false, lastTool = -1;
       const overrides = vm("toolModes") || {};
       parts.forEach(function (p, i) { if (p.kind === "tool") lastTool = i; });
       // 最新的：最后一问（有工具调用的那一问里最后的那一次）——它所在的那一组展开、它露出结果的前几行
@@ -540,6 +620,7 @@
           const activity = agentActivity(p), separate = activity && overrides[p.name];
           if (group.length && (agentActivity(group[0]) !== activity || (activity && (p.thinkBefore?.length || separate)))) flushG();
           if (m === "hidden" && !running(p) && p !== locatedSpawn) { if (activity) flushG(); return; }
+          if (p.name === "AskUserQuestion" && running(p)) return;
           if (p.status === "interrupted") {
             flushG();
             ai += tsw(p.t0, toolOne(p, ti + ":t" + i, m));
@@ -557,13 +638,15 @@
         flushG();
         if (p.kind === "agyThinking" || p.kind === "thinking") {
           var key = ti + ":th" + i, expanded = tm === "expanded" || open[key] === true;
-          var label = Number.isFinite(p.seconds) ? "Thought for " + Number(p.seconds.toFixed(1)) + "s" : "Thought";
+          var sec = Number.isFinite(p.seconds) ? Number(p.seconds.toFixed(1)) : 0;
+          var label = sec > 0 ? "Thought for " + sec + "s" : "Thought";
           if (expanded && p.text) {
             var body = window.TSU_TRANSLATE?.thought(p.text, agentId, p.streaming, cfg.translateShow === "only");
-            var translated = body?.ready && tm === "expanded", original = translated && open[key];
+            var sourceTrim = p.text.trim(), bodyTrim = String(body?.body || "").trim();
+            var translated = !!(body?.ready > 0 && bodyTrim && bodyTrim !== sourceTrim) && tm === "expanded", original = translated && open[key];
             ai += '<div class="gv-thought' + (translated ? " gv-tr" + (original ? " on" : "") : "") + '"' +
               (translated ? ' data-tr="' + key + '"' : tm === "expanded" ? "" : ' data-k="' + key + '"') + '>' +
-              replyMd(original ? p.text : body?.body || p.text) + '</div>';
+              replyMd(original ? p.text : body?.body || p.text, t, !!p.streaming) + '</div>';
           } else ai += '<div class="gv-think" data-k="' + key + '"><button class="gv-sum">' + label + '</button></div>';
           return;
         }
@@ -572,17 +655,25 @@
           ai += reportsHtml((p.notices || []).filter(function (n) { return n.kind === "agent"; }), ti + ":r" + i, p.at || t.at);
           return;
         }
+        if (p.kind === "agyError") {
+          var emInline = vm("sysErrors") || "full";
+          if (TT().allowsMessage(P, "error") && emInline !== "hidden") {
+            ai += tsw(p.at || lastEnd, sysErr(p.text, ti + ":err" + i, emInline, true));
+          }
+          return;
+        }
         // Claude Code 自己的提示（API 出错、到了会话上限）：一行淡的提示，不当回答；重试的同一句并成一行写次数
         if (p.kind === "apinote") { ai += '<div class="gv-note gv-apinote' + (p.err ? " err" : "") + '">' + esc(String(p.text || "").replace(/\s*\n\s*/g, " · ")) + (p.n > 1 ? ' <span class="gv-apin">×' + p.n + "</span>" : "") + "</div>"; return; }
         if (p.questions) { ai += TT().questionHtml(p,i,agentId); return; }
         if (p.kind !== "text" || !String(p.text || "").trim()) return;
         // 回复翻译（translate.js 的 reply）：说完了的一段有译文就换上（还在流的那段照原文）。没有「原文 / 译文」按钮：
         //   译文那一块指上去淡淡一层高亮，点一下换成原文（浅色底）；原文那块里任何地方点一下换回译文（划选文字、点链接不算）
+        var textStreaming = !!(p.streaming || p.acpLive || (live && i === parts.length - 1 && !p.whole));
         var agyFinal = agentId.startsWith("agy:") && i > lastTool && (!live || p.whole);
-        var trk = ti + ":tr" + i, ptx = String(p.text), trd = !(live && i === parts.length - 1 && !p.whole) && window.TSU_TRANSLATE && TSU_TRANSLATE.reply ? TSU_TRANSLATE.reply(ptx, agentId) : null, showO = !!(trd && open[trk]);
+        var trk = ti + ":tr" + i, ptx = String(p.text), trd = !textStreaming && window.TSU_TRANSLATE && TSU_TRANSLATE.reply ? TSU_TRANSLATE.reply(ptx, agentId) : null, showO = !!(trd && open[trk]);
         if (trd && !showO) ptx = trd;
-        else if (!trd && !(live && i === parts.length - 1 && !p.whole) && window.TSU_TRANSLATE && TSU_TRANSLATE.replyPending && (function () { try { return ((typeof A.cfg === "function" ? A.cfg() : A.cfg) || {}).translateShow === "only"; } catch (e) { return false; } })() && TSU_TRANSLATE.replyPending(ptx)) { ai += '<div class="gv-md gv-trwait">…</div>'; return; } // 只显示译文：还没翻好的段落先是一个淡的 …
-        var mdT = function (x) { var h0 = replyMd(x); return trd ? '<div class="gv-tr' + (showO ? " on" : "") + '" data-tr="' + trk + '">' + h0 + "</div>" : h0; };
+        else if (!trd && !textStreaming && window.TSU_TRANSLATE && TSU_TRANSLATE.replyPending && (function () { try { return ((typeof A.cfg === "function" ? A.cfg() : A.cfg) || {}).translateShow === "only"; } catch (e) { return false; } })() && TSU_TRANSLATE.replyPending(ptx)) { ai += '<div class="gv-md gv-trwait">…</div>'; return; } // 只显示译文：还没翻好的段落先是一个淡的 …
+        var mdT = function (x) { var h0 = replyMd(x, t, textStreaming); return trd ? '<div class="gv-tr' + (showO ? " on" : "") + '" data-tr="' + trk + '">' + h0 + "</div>" : h0; };
         // 最后一次调用工具之后的话是最终回复；夹在工具调用之间的是过程说明（完整 / 一行：灰的第一句，点开看全 / 隐藏；在跑的这一问，最后那段也先算过程说明）
         var tAt = p.at || (!live && i > lastTool && t.stats && t.stats.at) || lastEnd;
         if ((!live || agyFinal) && i > lastTool) { if (on("answers")) { if (dl === "brief") finalA += tsw(tAt, '<div class="gv-md" data-message="reply-' + i + '">' + mdT(ptx) + "</div>"); else ai += tsw(tAt, '<div class="gv-md" data-message="reply-' + i + '">' + mdT(ptx) + "</div>"); } return; }
@@ -608,7 +699,7 @@
       if (interrupted) h += turnStop();
       if (TT().allowsMessage(P,"error") && em !== "hidden") {
         var tErr = (t.stats && t.stats.at) || lastEnd; // 出错的时间：这一问结束的时候
-        if (!interrupted && t.error && TT().allowsMessage(P,TT().errorKind(agentId,t))) h += tsw(tErr, sysErr(t.error, ti + ":err", em, !/^(Interrupted|Stopped)\b/.test(t.error)));
+        if (!turnErrorInParts && !interrupted && t.error && TT().allowsMessage(P,TT().errorKind(agentId,t))) h += tsw(tErr, sysErr(t.error, ti + ":err", em, !/^(Interrupted|Stopped)\b/.test(t.error)));
         if (t.note && t.ask !== undefined) h += tsw(tErr, sysErr(t.note, ti + ":note", em, false));
       }
       return h;
@@ -753,12 +844,16 @@
       var turn = el.closest(".gv-turn")?._t, index = Number(el.dataset.reply);
       if (!turn) return;
       var part = turn.parts?.[index], source = part?.text || turn.answer;
-      if (!source || (TT().isCurrentToolTurn(turn, rt) && part === turn.parts?.at(-1) && !part?.whole)) return;
+      if (!source || part?.streaming || part?.acpLive || (TT().isCurrentToolTurn(turn, rt) && part === turn.parts?.at(-1) && !part?.whole)) return;
       var translated = window.TSU_TRANSLATE?.reply(source, agentId);
       var pending = !translated && cfg.translateShow === "only" && window.TSU_TRANSLATE?.replyPending(source);
       var original = !!open[el.dataset.tr];
       var value = original ? source : translated || (pending ? "…" : source);
-      if (el._display !== value) { el.innerHTML = replyMd(value); el._display = value; }
+      if (el._display !== value) {
+        const html = replyMd(value, turn);
+        el.innerHTML = TSU_MD.turnFileLinks(html, agentId, rt.session(), turn, el.dataset.message);
+        el._display = value;
+      }
       el.classList.toggle("gv-tr", !!translated);
       el.classList.toggle("on", original && !!translated);
     }
@@ -941,7 +1036,8 @@
       if (!lt) return "";
       var st = lt.stats, ms = st.ms ?? (st.secs == null ? NaN : st.secs * 1000);
       if (!Number.isFinite(ms) || ms < 0) return "";
-      var tx = (st.verb || "Worked") + " for " + A.fmt.ccDur(ms);
+      var durText = A.fmt.ccDur(ms);
+      var tx = (st.verb || "Worked") + (durText && durText !== "0s" ? " for " + durText : "");
       var at = st.at ? new Date(st.at) : null;
       if (at && !isNaN(at.getTime())) tx += " · done " + at.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
       return '<div class="gv-spin gv-donel"><span class="gv-dim">' + esc(tx) + "</span></div>";
@@ -1018,7 +1114,8 @@
       }
       var STOPB = ""; // 不再画「■ 停止」（用户不要：跑着的时候没事不打断；要停用 Esc、对话 ···）。以前还和强度滑条的刻度撞了类名，跑到输入框下面压着 +
       liveEl.hidden = !s || wl === "hidden";
-      if (!s && wl !== "hidden" && (V.claude || appLogo())) {
+      const draining = rt.daemonDraining?.();
+      if (!draining && !s && wl !== "hidden" && (V.claude || appLogo())) {
         var task = waiting && (rt.tasks || []).concat(rt.schedules || []).find(t => t.status === "running" && (waiting === "Waiting" ? t.cron || t.once : t.kind === "shell"));
         var since = waiting === "Waiting for background terminal" ? rt.backgroundWaitSince?.() : task && (Number(task.t0) || Date.parse(task.createdAt));
         var timeout = waiting === "Waiting for background terminal" && rt.backgroundWaitTimeout?.();
@@ -1026,9 +1123,19 @@
       var reconnect = V.reconnectLabel() || V.errorLabel();
       const question = rt.question?.();
       inlineQuestion(question);
-      if (question || rt.inputWait?.()) {
+      if (draining) {
         liveEl.hidden = false;
-        var request = '<div class="gv-spin gv-wait">' + esc(question ? "Waiting for your answer" : rt.inputWait()) + (question || P.el.querySelector(".cx-review") ? "" : ' <button type="button" class="cx-open-request">' + esc(question ? "回答" : rt.inputActionLabel()) + '</button>') + '</div>';
+        const action = rt.canRestartDaemon() ? '<button type="button" class="cx-open-request cx-restart-daemon">' + esc(TSU_I18N.t("重启服务…")) + '</button>' : "";
+        const notice = '<div class="gv-spin gv-wait"><span>' + esc(reconnect) + '</span>' + action + '</div>';
+        if (liveEl.dataset.h !== notice) {
+          liveEl.dataset.h = notice;
+          liveEl.innerHTML = notice;
+          const restart = liveEl.querySelector(".cx-restart-daemon");
+          if (restart) restart.onclick = () => rt.restartDaemon();
+        }
+      } else if (question || rt.inputWait?.()) {
+        liveEl.hidden = false;
+        var request = '<div class="gv-spin gv-needs">' + esc(question ? "Waiting for your answer" : rt.inputWait()) + (question || P.el.querySelector(".cx-review") ? "" : ' <button type="button" class="cx-open-request">' + esc(question ? "回答" : rt.inputActionLabel()) + '</button>') + '</div>';
         if (liveEl.dataset.h !== request) {
           liveEl.dataset.h = request; liveEl.innerHTML = request;
           const requestButton = liveEl.querySelector("button");
@@ -1040,13 +1147,18 @@
         if (liveEl.dataset.h !== notice) { liveEl.dataset.h = notice; liveEl.innerHTML = notice; }
       }
       var elapsedFrom = s?.specialStatus === "Waiting for background terminal" ? s.phaseAt : s?.t0;
+      var stuck = !question && !rt.inputWait?.() && !reconnect && s && !s.wait && !s.specialStatus && !rt.compacting
+        ? TT().workingStuckInfo?.(rt, true, false) : (TT().workingStuckInfo?.(rt, false, false), null);
+      var stuckHtml = stuck ? ' · <span class="' + (stuck.warn ? 'gv-wait' : '') + '">' + esc(stuck.label) + "</span>" : "";
       var lg = s ? appLogo() : "", ic0 = lg ? '<i class="gv-logo">' + lg + "</i>" : "<i>·</i>";
-      if (!question && !rt.inputWait?.() && !reconnect && s && wl === "brief") { var hb = '<div class="gv-spin brief' + (waiting ? ' gv-wait' : '') + '">' + ic0 + '<span class="gv-dim">' + (s.wait ? "等待重试 · " : "") + (elapsedFrom ? A.fmt.ccDur(Math.max(0, Date.now() - elapsedFrom)) : "") + "</span>" + STOPB + "</div>"; if (liveEl.dataset.h !== hb) { liveEl.dataset.h = hb; liveEl.innerHTML = hb; } spinGo(); }
+      if (!question && !rt.inputWait?.() && !reconnect && s && wl === "brief") { var hb = '<div class="gv-spin brief' + (waiting ? ' gv-wait' : '') + '">' + ic0 + '<span class="gv-dim">' + (s.wait ? "等待重试 · " : "") + (elapsedFrom ? A.fmt.ccDur(Math.max(0, Date.now() - elapsedFrom)) : "") + stuckHtml + "</span>" + STOPB + "</div>"; if (liveEl.dataset.h !== hb) { liveEl.dataset.h = hb; liveEl.innerHTML = hb; } spinGo(); }
       else if (!question && !rt.inputWait?.() && !reconnect && s && wl !== "hidden") {
         var act = (rt.todo ? rt.todo() : []).filter(function (x) { return x.status === "in_progress" && x.activeForm; })[0];
         // 同终端界面（Claude Code）：在做的任务的 activeForm，没有就是这一问随机的那个词（Concocting… Swirling…）；等模型、思考中写在后面淡的那段
-        var label = s.wait ? "等待重试" : s.specialStatus ? s.specialStatus : act ? trG(act.activeForm) : s.verb || "Working", phase = s.wait || s.specialStatus ? "" : !s.firstAt ? "等待模型" : s.thinking ? "思考中" : "";
-        var h = '<div class="gv-spin' + (waiting ? ' gv-wait' : '') + '">' + ic0 + '<span class="gv-cut">' + esc(label) + '…</span><span class="gv-dim">' + (elapsedFrom ? A.fmt.ccDur(Math.max(0, Date.now() - elapsedFrom)) : "") + (s.outTokens ? " · ↓ " + (s.outTokens >= 1000 ? (s.outTokens / 1000).toFixed(1) + "k" : s.outTokens) + " tokens" : "") + "</span>" + (phase ? '<span class="gv-dim gv-phase' + (!s.firstAt ? ' gv-wait' : '') + '">' + esc(phase) + "</span>" : "") + STOPB + "</div>";
+        var title = rt.progressTitle?.();
+        var label = s.wait ? "等待重试" : s.specialStatus ? s.specialStatus : title ? trG(title) : act ? trG(act.activeForm) : s.verb || "Working", phase = s.wait || s.specialStatus ? "" : !s.firstAt ? "等待模型" : s.thinking ? "思考中" : "";
+        if (!s.wait && !s.specialStatus && rt.commandActivity) phase = rt.commandActivity() || phase;
+        var h = '<div class="gv-spin' + (waiting ? ' gv-wait' : '') + '">' + ic0 + '<span class="gv-cut">' + esc(label) + '…</span><span class="gv-dim">' + (elapsedFrom ? A.fmt.ccDur(Math.max(0, Date.now() - elapsedFrom)) : "") + stuckHtml + (s.outTokens ? " · ↓ " + (window.TSU_FMT_TOK ? TSU_FMT_TOK(s.outTokens) : s.outTokens) + " tokens" : "") + "</span>" + (phase ? '<span class="gv-dim gv-phase' + (!s.firstAt ? ' gv-wait' : '') + '">' + esc(phase) + "</span>" : "") + STOPB + "</div>";
         if (liveEl.dataset.h !== h) { liveEl.dataset.h = h; liveEl.innerHTML = h; }
         spinGo();
       }
@@ -1072,7 +1184,7 @@
         const attrs = TSU_CLIPS.pendingAttrs(q,pq,agentId);
         if (P.savedKinds.length && !TSU_CLIPS.savedRows(agentId,P.savedKinds,{uuid:TSU_CLIPS.queueKey(q,pq)}).length) return "";
         if (q.from) return '<div' + attrs + ' class="gv-pq gv-pqfrom"><span class="gv-dim">@' + esc(q.from) + " · </span>" + esc(clip(q.text, 200)) + "</div>";
-        if (q.err && agent.connector === "codex") {
+        if (q.err && (agent.connector === "codex" || agent.connector === "agy")) {
           var caption = (q.images || []).map((im, i) => "[Image #" + (i + 1) + "]").concat(q.text).join(" ");
           const button = (act, label) => ' <button type="button" data-g="' + act + '" data-li="' + q.li + '" data-at="' + q.at + '">' + label + '</button>';
           const retry = q.unconfirmed ? "" : button("q-retry", EN() ? "Retry" : "重试");
@@ -1080,7 +1192,18 @@
           const dismiss = rt.cancelUnsent && q.local ? button("q-cancel-unsent", q.unconfirmed ? (EN() ? "Dismiss" : "移除记录") : (EN() ? "Cancel send" : "取消发送")) : "";
           return '<div' + attrs + ' class="gv-user gv-pq"><div class="gv-bubble">' + esc(caption) + '</div></div><div class="gv-pqh">' + esc(TT().deliveryStatus(q)) + retry + edit + dismiss + TT().ignoreAction(agentId,q) + '</div>';
         }
-        return '<div' + attrs + ' class="gv-user gv-pq"><div class="gv-bubble vs-queue-row">' + TT().queueIcon(q.delivery) + esc(q.text).replace(/\n/g, "<br>") + "</div></div>";
+        if (q.delivery && !q.err && agent.connector === "agy") {
+          var sentAt = q.at || q.first || 0;
+          var sentSec = sentAt > 0 ? Math.max(0, Math.floor((Date.now() - sentAt) / 1000)) : -1;
+          var sentDur = sentSec < 0 ? "" : sentSec < 60 ? " " + sentSec + "s" : sentSec < 3600 ? " " + Math.floor(sentSec / 60) + "m " + (sentSec % 60) + "s" : " " + Math.floor(sentSec / 3600) + "h " + Math.floor((sentSec % 3600) / 60) + "m";
+          var isQueued = !!(q.seenInTerminal || q.fromScreen);
+          var qLbl = isQueued ? (EN() ? "Queued for agent…" : "已排队，等待 Agent…") : (EN() ? "Sending to agent…" : "正在发送给 Agent…");
+          return '<div' + attrs + ' class="gv-user gv-pq"><div class="gv-bubble vs-queue-row">' + TT().queueIcon(q.delivery) + formatUserAsk(q.text) + '</div></div><div class="gv-pqh"><span class="gv-dim">' + esc(qLbl + sentDur) + "</span></div>";
+        }
+        const receipt = q.delivery === "accepted" ? '<div class="gv-pqh"><span class="gv-dim">' + esc(TT().acceptedSteerLabel(q)) + "</span></div>" : "";
+        const captionText = agent.connector === "codex" && q.images?.length
+          ? q.images.map((im, i) => "[Image #" + (i + 1) + "]").concat(q.text).join(" ") : q.text;
+        return '<div' + attrs + ' class="gv-user gv-pq"><div class="gv-bubble vs-queue-row">' + (q.delivery === "received" ? "" : TT().queueIcon(q.delivery)) + formatUserAsk(captionText) + "</div></div>" + receipt;
       }).join("") + (pq.every(q => q.err || q.delivery) ? "" : '<div class="gv-pqh"><span class="gv-dim">排队中 · ctrl+x ctrl+s ' + (canNow ? '</span><button type="button" class="gv-qlink" data-g="q-now" title="中断当前回合，将排队的消息合并后立即发送">' + (EN() ? "send now" : "立即发送") + "</button>" : "立即发送</span>") + // 「立即发送」这几个字就能点（用户：比另外一个按钮顺手）
  (canEdit ? '<button type="button" class="gv-qb" data-g="q-edit" title="移回输入框编辑 (↑)">编辑</button>' : "") + "</div>")
         : pm ? '<div class="gv-pqh"><span class="gv-dim">' + esc(pm + " 条消息等它下一步读到") + "</span></div>" : "";
@@ -1121,6 +1244,7 @@
       var modeEl = inCol(".gv-mode");
       if (modeEl.textContent !== mode) modeEl.textContent = mode; modeEl.hidden = !mode || info !== "on" || !enabled("mode");
       set("model", esc(modelLabel), !!modelLabel);
+      if (rt.footerEffort) effort = rt.footerEffort(enabled("serviceTier"));
       set("effort", V.claude ? esc(effort) : "推理 " + esc(EFF[agent.effort || "high"] || agent.effort), V.claude ? !!effort : true);
       var pct = c && c.pct ? Math.min(100, c.pct) : 0, ring = inCol(".gv-ringv"), R = 2 * Math.PI * 7;
       ring.style.strokeDasharray = (R * pct / 100).toFixed(1) + " " + R.toFixed(1);
@@ -1239,6 +1363,10 @@
       var request = ++choiceRequest;
       if (k === "quota") return TT().showAgentQuota(P, rt, b);
       if (k === "context") return window.TSU_CTX ? TSU_CTX.open(rt, b, {}) : ctxPop(b);
+      if (k === "effort" && rt.prepareEffort) {
+        closePop();
+        return TT().showEffortTier(P, rt, b);
+      }
       if (V.claude && (k === "model" || k === "effort")) {
         try {
           await rt.prepareChoices?.();
@@ -1273,8 +1401,15 @@
       ta.style.height = h;
       if (pin) toBottom("follow");
     }
+    function formatUserAsk(text) {
+      var C = window.TSU_CITE;
+      if (!C) return esc(text).replace(/\n/g, "<br>");
+      var c = C.collapse(text);
+      var html = esc(c.text).replace(/\n/g, "<br>");
+      return c.cites.length ? C.linkHtml(html, c.cites) : html;
+    }
     // GUI uses thumbnails. Keep the position of each actual attachment in the shared text.
-    var previousText = "", savedDraft, savedImages = [];
+    var previousText = "", savedDraft, savedImages = [], cites = [];
     function draftText() {
       var text = ta.value, old = previousText;
       var lastAnchor = old === text ? 0 : attach.reduce((last, im) => Math.max(last, im.offset || 0), 0);
@@ -1289,21 +1424,26 @@
         }
       }
       previousText = text;
-      if (!attach.length) return text;
-      if (attach.some(im => !im.no)) {
-        var used = new Set(attach.map(im => im.no)), next = 1;
-        for (var match of text.matchAll(/\[Image #(\d+)\]/g)) used.add(+match[1]);
-        for (var im of attach) {
-          if (!im.no) { while (used.has(next)) next++; im.no = next++; }
+      var base = text;
+      if (attach.length) {
+        if (attach.some(im => !im.no)) {
+          var used = new Set(attach.map(im => im.no)), next = 1;
+          for (var match of text.matchAll(/\[Image #(\d+)\]/g)) used.add(+match[1]);
+          for (var im of attach) {
+            if (!im.no) { while (used.has(next)) next++; im.no = next++; }
+          }
         }
+        var result = "", pos = 0;
+        for (var im of attach.slice().sort((a, b) => (a.offset || 0) - (b.offset || 0))) {
+          var at = im.offset || 0;
+          result += text.slice(pos, at) + "[Image #" + im.no + "]" + (im.space ?? " ");
+          pos = at;
+        }
+        base = result + text.slice(pos);
       }
-      var result = "", pos = 0;
-      for (var im of attach.slice().sort((a, b) => (a.offset || 0) - (b.offset || 0))) {
-        var at = im.offset || 0;
-        result += text.slice(pos, at) + "[Image #" + im.no + "]" + (im.space ?? " ");
-        pos = at;
-      }
-      return result + text.slice(pos);
+      if (!cites.length || !window.TSU_CITE) return base;
+      var prefix = cites.map(c => window.TSU_CITE.formatWire(c.no, c.raw)).join("\n\n");
+      return base.trim() ? prefix + "\n\n" + base : prefix;
     }
     function draftSave() {
       if (!drafts) return;
@@ -1316,6 +1456,12 @@
       var d = T?.expandedDraft?.(agentId) ?? drafts?.(agentId) ?? "", l = window.TSU_DRAFTIMG?.get(agentId) || [];
       if (d === savedDraft && l.length === savedImages.length && l.every((im, i) => im === savedImages[i])) return;
       savedDraft = d; savedImages = l;
+      cites = [];
+      if (window.TSU_CITE && d.indexOf("<citing") >= 0) {
+        var col = window.TSU_CITE.collapse(d);
+        cites = col.cites.map(c => ({ no: c.no, raw: c.text, key: c.key }));
+        d = col.text.replace(/\[Citing #\d+\]\s*/g, "");
+      }
       var byNo = new Map(l.map(im => [im.no, im])), removed = 0;
       attach = [];
       previousText = d.replace(/\[Image #(\d+)\]( ?)/g, function (tag, no, space, pos) {
@@ -1334,16 +1480,26 @@
       if (!P.closed && P.program?.agentId === agentId) P.program.syncDraft?.();
     }
     function atts() {
-      attEl.hidden = !attach.length;
-      sendB.classList.toggle("ready", !!(ta.value.trim() || attach.length));
-      attEl.innerHTML = attach.map(function (im, i) { return '<span class="gv-attimg"><img alt=""><button data-i="' + i + '" title="移除">×</button></span>'; }).join("");
+      attEl.hidden = !attach.length && !cites.length;
+      sendB.classList.toggle("ready", !!(ta.value.trim() || attach.length || cites.length));
+      var imgHtml = attach.map(function (im, i) { return '<span class="gv-attimg"><img alt=""><button data-i="' + i + '" title="移除">×</button></span>'; }).join("");
+      var citeHtml = cites.map(function (c, i) {
+        var key = c.key || (window.TSU_CITE ? window.TSU_CITE.register(c.raw, c.no) : "");
+        return '<span class="gv-attcite"><span class="st-citeref" data-cite="' + key + '" data-name="Citing #' + c.no + '">[Citing #' + c.no + ']</span><button data-ci="' + i + '" title="移除">×</button></span>';
+      }).join("");
+      attEl.innerHTML = imgHtml + citeHtml;
       attEl.querySelectorAll("img").forEach(function (img, i) {
         if (attach[i].decoding) return;
         var key = TSU_IMG.key(attach[i]);
         TSU_IMG.loadUrl(key).then(src => { if (src && attEl.contains(img)) img.src = src; });
       });
     }
-    attEl.addEventListener("click", function (e) { var b = e.target.closest("button[data-i]"); if (b) { attach.splice(+b.dataset.i, 1); atts(); draftSave(); } });
+    attEl.addEventListener("click", function (e) {
+      var b = e.target.closest("button[data-i]");
+      if (b) { attach.splice(+b.dataset.i, 1); atts(); draftSave(); return; }
+      var cb = e.target.closest("button[data-ci]");
+      if (cb) { cites.splice(+cb.dataset.ci, 1); atts(); draftSave(); }
+    });
     function addImage(file, fail) {
       if (!file || !/^image\//.test(file.type)) { if (typeof fail === "function") fail(); return; }
       attach.push(TSU_DRAFTIMG.fromFile(agentId, file, function () {
@@ -1366,6 +1522,15 @@
     V.syncDraft = draftLoad;
     var unwatchDraft = T.watchDraft(agentId, draftLoad);
     V.insertText = function (t) { ta.focus(); document.execCommand("insertText", false, t); };
+    V.addCite = function (rawText) {
+      var body = String(rawText || "").replace(/\r\n?/g, "\n").trimEnd();
+      if (!body || !window.TSU_CITE) return false;
+      var mx = cites.reduce((m, c) => Math.max(m, c.no || 0), 0);
+      var no = mx + 1, key = window.TSU_CITE.register(body, no);
+      cites.push({ no: no, raw: body, key: key });
+      draftSave(); atts(); ta.focus();
+      return true;
+    };
     // 「+」（同 Claude App）：马上出一个小菜单——添加文件或照片…（系统的选文件窗口）、截取屏幕（有屏幕录制权限时，不拍 Vibing Studio 自己）。
     //   以前一点就直接开选文件的窗口：要等它从窗口顶上滑下来，看着像卡住了
     var screenOK = false;
@@ -1475,8 +1640,8 @@
         return;
       }
       if (rt.sendTerminal) {
-        if (!v.trim() && !imgs.length) return;
-        var cmd = !imgs.length && TSU_AGY.localAction(v, rt.headless());
+        if (!v.trim() && !imgs.length && !cites.length) return;
+        var cmd = !imgs.length && !cites.length && TSU_AGY.localAction(v, rt.headless());
         if (cmd) {
           var local = CMDS.find(c => c.name === cmd && ["/model", "/context"].includes(cmd));
           if (cmd === "/model") rt.prepareChoices().then(() => local.run()).catch(e => P.flash(e.message, 3000));
@@ -1504,22 +1669,26 @@
         }
         var prompt = draftText();
         var images = imgs.map(im => ({no: im.no, tag: "[Image #" + im.no + "]", path: im.path, media_type: im.media_type, data: im.data}));
-        ta.value = ""; attach = []; draftSave(); atts(); grow();
+        ta.value = ""; attach = []; cites = []; draftSave(); atts(); grow();
+        P.readPinnedReply();
         rt.sendTerminal(prompt, images).catch(function (err) {
           prependDraft(prompt, imgs);
           if (P.program?.agentId === agentId && !P.closed) P.flash(err.message, 6000);
         });
         toBottom(); return;
       }
+      if (rt.readOnly) { P.flash((rt.hint && rt.hint()) || "此会话只读", 2200); return; }
+      v = cites.length && window.TSU_CITE ? (cites.map(c => window.TSU_CITE.formatWire(c.no, c.raw)).join("\n\n") + (v.trim() ? "\n\n" + v : "")) : v;
       if (rt.agent && rt.agent.connector === "dsh") {
         if (!v.trim() && !imgs.length) return;
+        P.readPinnedReply();
         rt.send(v, imgs).then(T.clearDraftOnDelivery(agentId, P),
           function (err) { if (!P.closed && P.program?.agentId === agentId) P.flash(err.message, 6000); });
         return;
       }
       if (!v.trim() && !imgs.length) { if ((rt.queued || (rt.pending && rt.pending().some(function (q) { return q.local; }))) && rt.sendNow) (rt.sendQueuedNow ? rt.sendQueuedNow() : rt.sendNow("", [])); return; } // 空着回车：排着的马上发（同 Claude Code 的「Enter to send them now」）
       var w = v.trim().split(/\s+/)[0], c = !V.claude && CMDS.filter(function (x) { return x.name === w; })[0];
-      ta.value = ""; attach = []; atts(); grow();
+      ta.value = ""; attach = []; cites = []; atts(); grow();
       if (drafts) drafts(agentId, ""); if (window.TSU_DRAFTIMG) TSU_DRAFTIMG.set(agentId, []); // 发出去了：共享的图也清掉
       if (!V.claude && w === "/admin" && A && A.adminCommand) { A.adminCommand(v.trim().slice(6)).then(function (msg) { if (rt.record) rt.record(v.trim(), msg); toBottom(); }); return; } // 带参数的：直接办，不发给模型
       if (c) return c.run();
@@ -1527,7 +1696,7 @@
       // 连接器自己的斜杠命令（Codex 的 /model、/effort、/new……，pi 的）：交给它的命令处理（同终端界面）；它不认的照常当话发
       if (agent.connector === "codex" && !imgs.length && v.trim() === "/effort") return inCol('[data-c="effort"]').click();
       if (V.claude && rt.command && /^\/[^\s\/]+(\s|$)/.test(v.trim()) && !imgs.length && rt.command(v.trim()) !== false) { toBottom(); return; }
-      rt.send(v, imgs, queue ? {queue:true} : undefined);
+      if (rt.send(v, imgs, queue ? {queue:true} : undefined) !== false) P.readPinnedReply();
       toBottom();
     }
     var gCx = 0; // ctrl+x 按下的时间（等 ctrl+s）
@@ -1551,11 +1720,21 @@
       if (e.key === "Enter" && e.ctrlKey && !ta.value.trim() && !attach.length && hasQ && rt.sendNow) { e.preventDefault(); (rt.sendQueuedNow ? rt.sendQueuedNow() : rt.sendNow("", [])); return; }
       if (e.key === "ArrowUp" && !ta.value && rt.takeQueued && (rt.queued || (rt.localQueued && rt.localQueued()))) { var q0 = rt.takeQueued(); if (q0) { e.preventDefault(); prependDraft(q0.text, q0.images); status(); return; } }
       if (e.key === "Enter" && !e.shiftKey && !(window.TSU_IME ? TSU_IME(e) : e.isComposing || e.keyCode === 229)) { e.preventDefault(); submit(); return; }
-      if (e.key === "Escape") {
+      if ((e.key === "Escape" || e.code === "Escape") && !e.isComposing) {
         if (rt.queued && rt.takeQueued) { e.preventDefault(); var q = rt.takeQueued(); if (q) prependDraft(q.text, q.images); status(); return; }
         if (V.working() && rt.interrupt && rt.interrupt()) { e.preventDefault(); return; }
       }
     });
+    var onDocEsc = function (e) {
+      if ((e.key !== "Escape" && e.code !== "Escape") || e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
+      if (sug || P.closed || P.off || P.program !== V || !host.offsetParent) return;
+      try { var tw0 = window.TSU_TERM && TSU_TERM.front(); if (!tw0 || !tw0.ws || tw0.ws.active !== P) return; } catch (err) { return; }
+      var t = e.target;
+      if (t?.closest?.(".cx-review") || t === ta || (t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)))) return;
+      if (document.querySelector(".st-menu, .st-modal, .st-pal, .sd-bg, .agy-quota-popup, .st-footpop, .st-notif-pop, .st-cc-pop, .gv-pop, .st-setm")) return;
+      if (V.working() && rt.interrupt && rt.interrupt()) e.preventDefault();
+    };
+    document.addEventListener("keydown", onDocEsc);
     sendB.addEventListener("click", function () { submit(); ta.focus(); }); // 在跑的时候也是发送：排在后面（停止在在跑那一行、Esc、对话 ···）
     // 在跑那一行的「停止」；排着那条的「立即发送」「编辑」
     // 排着的那几条现在画在对话最后（.gv-queued 在滚动区里，不在输入框那一列上）：它的「立即发送」「编辑」也要接得到——同一个处理挂在两处
@@ -1605,6 +1784,7 @@
       else if (type === "tick") { status(); if (rt.stream && rt.stream.turn) soon(rt.stream.turn); }
       else if (type === "status" || type === "state" || type === "tasks") { status(); bar(); if (V.claude) hintNow(); if (P.win) { if (P.win.syncTitlesSoon) P.win.syncTitlesSoon(); else P.win.syncTitles(); } }
       else if (type === "config") { bar(); if (V.claude) hintNow(); }
+      else if (type === "notice" && data) P.flash(String(data), 4500);
     });
     var off2 = A.on(function (type) { if (shown && (type === "me" || type === "cfg")) { bar(); if (type === "cfg") renderAll(); } });
 
@@ -1641,6 +1821,7 @@
       off1(); off2();
       document.removeEventListener("vs-clips", onClips);
       document.removeEventListener("tsu-draft-image", onDraftImage);
+      document.removeEventListener("keydown", onDocEsc);
       scrollResize.disconnect(); farIO?.disconnect(); replyIO.disconnect(); nearReplies.clear();
       cancelAnimationFrame(raf); pend.clear();
       clearInterval(tmT); clearInterval(spinT); clearTimeout(colT);

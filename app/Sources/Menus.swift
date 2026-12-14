@@ -27,11 +27,11 @@ private final class ChecklistRow: NSView {
     autoresizingMask = [.width]
     let icon = NSImageView(image: item.image ?? NSImage())
     label.font = NSFont.menuFont(ofSize: 0)
-    let inset: CGFloat = spec["nested"] as? Bool == true ? 12 : 0
+    let nested = spec["nested"] as? Bool == true
     let mid = height / 2
-    check.frame = NSRect(x: 9, y: mid - 7, width: 14, height: 14)
-    icon.frame = NSRect(x: 30 + inset, y: mid - 8, width: 16, height: 16)
-    label.frame = NSRect(x: 54 + inset, y: (height - label.fittingSize.height)/2, width: width - 60 - inset, height: label.fittingSize.height)
+    check.frame = NSRect(x: nested ? 31 : 9, y: mid - 7, width: 14, height: 14)
+    icon.frame = NSRect(x: 30, y: mid - 8, width: 16, height: 16)
+    label.frame = NSRect(x: 54, y: (height - label.fittingSize.height)/2, width: width - 60, height: label.fittingSize.height)
     label.autoresizingMask = [.width]
     selection.autoresizingMask = [.width]
     selection.boxType = .custom
@@ -251,7 +251,7 @@ final class PageMenus: NSObject {
     menu.autoenablesItems = false
     buildPopup(menu, items)
     let font = NSFont.menuFont(ofSize: 0)
-    let width = max(menu.size.width, ceil(zip(menu.items, items).map { item, spec in (item.title as NSString).size(withAttributes: [.font: font]).width + (spec["nested"] as? Bool == true ? 12 : 0) }.max() ?? 0) + 66)
+    let width = max(menu.size.width, ceil(menu.items.map { ($0.title as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0) + 66)
     let count = menu.items.filter { !$0.isSeparatorItem }.count
     let separators = menu.items.count - count
     let rowHeight = max(font.pointSize + 8, floor((menu.size.height - 8 - CGFloat(separators) * 10) / CGFloat(max(1, count))))

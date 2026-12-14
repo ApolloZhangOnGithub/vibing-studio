@@ -18,7 +18,7 @@
   var itemName = function (n) { var m; return !en() ? n : ITEM[n] ? ITEM[n] : (m = /^图片 × (\d+)$/.exec(n)) ? "Images × " + m[1] : n; };
   var lab = function (p) { if (p.label) return p.label; var l = LABEL[p.id]; return l ? tr(l[0], l[1]) : p.label || p.id; };
   // 1234 → 1.2k、912900 → 912.9k、1000000 → 1M
-  var k = function (n) { n = Math.max(0, Math.round(+n || 0)); if (n >= 1e6) return +(n / 1e6).toFixed(n % 1e6 ? 1 : 0) + "M"; if (n >= 1000) return +(n / 1000).toFixed(1) + "k"; return String(n); };
+  var k = function (n) { n = Math.max(0, Math.round(+n || 0)); return window.TSU_FMT_TOK ? TSU_FMT_TOK(n) : String(n); };
   var pc = function (n, w) { if (!w) return "—"; var v = n / w * 100; return (v > 0 && v < 0.1 ? "<0.1" : v.toFixed(1)) + "%"; };
 
   // 按字数估 token（同 agents.js）：中日韩的字一个约 0.9，别的约 3.6 个字符一个；图一张约 1600

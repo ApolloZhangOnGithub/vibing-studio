@@ -20,7 +20,7 @@ for f in "$WEB"/src/*.js; do node --check "$f" || { echo "SYNTAX $f"; exit 1; };
 # 冒烟测试：无界面的浏览器打开刚同步的界面（不开任何窗口、不连本地开发服务器），工作台起不来或页面报错就不部署；输出写在 ~/Library/Caches（不进 iCloud）
 SMOKE="$HOME/Library/Caches/VibingStudio/smoke"; mkdir -p "$SMOKE"
 python3 "$HERE/tools/smoke_headless.py" "$HERE/ui" > "$SMOKE/smoke.out" 2>&1 || { cat "$SMOKE/smoke.out"; exit 1; }
-grep "^smoke:" "$SMOKE/smoke.out"
+grep -Fx "smoke: OK" "$SMOKE/smoke.out" || { cat "$SMOKE/smoke.out"; exit 1; }
 python3 "$HERE/tools/check-sync.py" # 原生和页面里换版本的那几步一样
 if [ "$MODE" = site ]; then
   exec python3 tools/version.py verify --run zsh tools/publish-site.sh

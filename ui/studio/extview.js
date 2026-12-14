@@ -119,13 +119,13 @@
   // ---- 一个扩展的菜单（行上的 ⚙、右键、详情页的 ⚙）----
   function extMenu(tw, x) {
     var on = X.on(x.id);
-    // 连接器：只有停用 / 暂时停用（这次打开 App 期间；重新打开 App 就回来）；关着的是启用。菜单不带图标（带了显得廉价）
+    // 连接器：停用 / 启用（暂时停用、只这次启用先隐藏，保留 ext.js 里的 tmpOff 方便日后恢复）。菜单不带图标（带了显得廉价）
     if (isConn(x)) return on ? [
       { label: t("停用", "Disable"), sym: "", run: function () { C.set(x.id, false); } },
-      { label: t("暂时停用（重新打开 App 后恢复）", "Disable Until Restart"), sym: "", run: function () { if (C.tmpOff) C.tmpOff(x.id, true); } },
+      // { label: t("暂时停用（重新打开 App 后恢复）", "Disable Until Restart"), sym: "", run: function () { if (C.tmpOff) C.tmpOff(x.id, true); } },
     ] : [
       { label: t("启用", "Enable"), sym: "", disabled: !x.core && !local(), run: function () { if (C.tmpOff) C.tmpOff(x.id, false); C.set(x.id, true); } },
-      { label: t("只这次启用（重新打开 App 后停用）", "Enable Until Restart"), sym: "", disabled: !x.core && !local(), run: function () { if (C.tmpOff) C.tmpOff(x.id, "on"); } },
+      // { label: t("只这次启用（重新打开 App 后停用）", "Enable Until Restart"), sym: "", disabled: !x.core && !local(), run: function () { if (C.tmpOff) C.tmpOff(x.id, "on"); } },
     ];
     return [
       on ? { label: t("卸载", "Uninstall"), icon: ICON.trash, sym: "trash", run: function () { X.set(x.id, false); } }

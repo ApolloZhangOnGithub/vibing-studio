@@ -167,14 +167,17 @@ def workflow_children(root):
 
 
 def rows(path):
-    with path.open(encoding="utf-8") as stream:
+    with path.open(encoding="utf-8", errors="replace") as stream:
         for line in stream:
             if line.strip():
                 try:
-                    yield json.loads(line)
-                except json.JSONDecodeError:
-                    if line.endswith("\n"):
-                        raise
+                    row = json.loads(line)
+                except ValueError:
+                    if not line.endswith("\n"):
+                        break
+                    continue
+                if isinstance(row, dict):
+                    yield row
 
 
 def user_text(text):
@@ -194,9 +197,27 @@ def title(path, sid):
     return sid if path.stat().st_size else "新会话"
 
 
-def branch_rows(path, current):
+def _stamp_matches(row_created_at, db_stamp):
+    if not db_stamp:
+        return True
+    row_s = str(row_created_at or "")[:19]
+    if row_s == db_stamp:
+        return True
+    if len(row_s) != 19 or len(db_stamp) != 19:
+        return False
+    try:
+        t1 = datetime.strptime(row_s, "%Y-%m-%dT%H:%M:%S").timestamp()
+        t2 = datetime.strptime(db_stamp, "%Y-%m-%dT%H:%M:%S").timestamp()
+        return abs(t1 - t2) <= 2
+    except ValueError:
+        return False
+
+
+def branch_rows(path, current=None):
     # A rewind reuses indices; the JSONL files keep both versions, sometimes out of order.
     # Keep offsets rather than a second copy of the entire conversation in memory.
+    # Even when SQLite is temporarily locked (current is None), deduplicate and sort by step_index
+    # so history_rows() and heapq.merge() always receive a monotonic stream.
     positions = {}
     with path.open("rb") as stream:
         while True:
@@ -209,19 +230,27 @@ def branch_rows(path, current):
             try:
                 row = json.loads(line)
             except ValueError:
-                if line.endswith(b"\n"):
-                    raise
-                break
-            index = row["step_index"]
-            if index in current and (not current[index] or row.get("created_at", "")[:19] == current[index]):
+                if not line.endswith(b"\n"):
+                    break
+                # Skip torn/interleaved lines written by concurrent agy processes instead of aborting the whole transcript.
+                continue
+            if not isinstance(row, dict):
+                continue
+            index = row.get("step_index")
+            if not isinstance(index, int):
+                continue
+            if current is None or (index in current and _stamp_matches(row.get("created_at"), current[index])):
                 positions[index] = offset
         for index in sorted(positions):
             stream.seek(positions[index])
-            yield json.loads(stream.readline())
+            try:
+                yield json.loads(stream.readline())
+            except ValueError:
+                continue
 
 
 def history_rows(path, current=None):
-    read = rows if current is None else lambda file: branch_rows(file, current)
+    read = lambda file: branch_rows(file, current)
     full_path = path.with_name("transcript_full.jsonl")
     if not full_path.is_file():
         yield from read(path)
@@ -278,15 +307,337 @@ def wire_fields(data):
             raise ValueError("unknown field encoding")
 
 
+def _parse_step_command(idx, metadata, payload):
+    call_id = ""
+    tool_name = ""
+    args = {}
+    created_ms = 0
+    updated_ms = 0
+    try:
+        meta_fields = dict(wire_fields(metadata or b""))
+        for ts_key in (1, 6):
+            stamp = meta_fields.get(ts_key)
+            if isinstance(stamp, bytes):
+                parts = dict(wire_fields(stamp))
+                sec, nanos = parts.get(1), parts.get(2, 0)
+                if isinstance(sec, int) and isinstance(nanos, int) and 0 <= nanos < 1000000000:
+                    ms = sec * 1000 + nanos // 1000000
+                    if ts_key == 1:
+                        created_ms = ms
+                    else:
+                        updated_ms = ms
+        call_blob = meta_fields.get(4)
+        if isinstance(call_blob, bytes):
+            call_fields = dict(wire_fields(call_blob))
+            if isinstance(call_fields.get(1), bytes):
+                call_id = call_fields[1].decode("utf-8", "replace")
+            if isinstance(call_fields.get(2), bytes):
+                tool_name = call_fields[2].decode("utf-8", "replace")
+            if isinstance(call_fields.get(3), bytes):
+                try:
+                    parsed = json.loads(call_fields[3].decode("utf-8", "replace"))
+                    if isinstance(parsed, dict):
+                        args = parsed
+                except ValueError:
+                    pass
+    except (ValueError, IndexError, KeyError, TypeError):
+        pass
+    is_bg = False
+    is_daemon = (args.get("IsDaemon") is True) or (str(args.get("IsDaemon", "")).strip('"').lower() == "true")
+    if payload:
+        try:
+            p_fields = dict(wire_fields(payload))
+            if 148 in p_fields:
+                is_bg = True
+                f148 = p_fields.get(148)
+                if isinstance(f148, bytes):
+                    f148_fields = dict(wire_fields(f148))
+                    if f148_fields.get(6) == 1:
+                        is_daemon = True
+            if not args:
+                tool_blob = p_fields.get(140)
+                if isinstance(tool_blob, bytes):
+                    for k, v in wire_fields(tool_blob):
+                        if k == 1 and isinstance(v, bytes):
+                            kv = dict(wire_fields(v))
+                            ak = kv.get(1)
+                            av = kv.get(2)
+                            if isinstance(ak, bytes) and isinstance(av, bytes):
+                                key_str = ak.decode("utf-8", "replace")
+                                val_str = av.decode("utf-8", "replace")
+                                try:
+                                    val_str = json.loads(val_str)
+                                except ValueError:
+                                    pass
+                                args[key_str] = val_str
+                    if (args.get("IsDaemon") is True) or (str(args.get("IsDaemon", "")).strip('"').lower() == "true"):
+                        is_daemon = True
+        except (ValueError, IndexError, KeyError, TypeError):
+            pass
+    cmd = str(args.get("CommandLine") or args.get("command") or "").strip()
+    summary = str(args.get("toolSummary") or args.get("description") or "").strip()
+    if tool_name == "run_command" or cmd:
+        return {"id": call_id or str(idx), "cmd": cmd, "summary": summary,
+                "t0": updated_ms or created_ms, "created_ms": created_ms, "updated_ms": updated_ms,
+                "background": is_bg, "daemon": is_daemon}
+    return None
+
+
+def _query_running_commands(db):
+    # Use planner turn step (15) only — queued user messages (14) written while a command
+    # runs must not push the watermark past the active step_type=132 command.
+    row = db.execute("SELECT coalesce(max(idx), -1) FROM steps WHERE step_type = 15").fetchone()
+    max_turn_idx = row[0] if row else -1
+    commands = []
+    for idx, metadata, payload in db.execute(
+        "SELECT idx, metadata, step_payload FROM steps WHERE status IN (1, 2, 8) AND +step_type = 132 AND idx > ? ORDER BY idx",
+        (max_turn_idx,),
+    ):
+        rec = _parse_step_command(idx, metadata, payload)
+        if rec and not rec["background"] and not rec["daemon"]:
+            commands.append({"id": rec["id"], "cmd": rec["cmd"], "summary": rec["summary"], "t0": rec["t0"]})
+    if not commands and max_turn_idx > 0:
+        floor = max(-1, max_turn_idx - 20)
+        for idx, metadata, payload in db.execute(
+            "SELECT idx, metadata, step_payload FROM steps WHERE status = 2 AND +step_type = 132 AND idx > ? AND idx <= ? ORDER BY idx",
+            (floor, max_turn_idx),
+        ):
+            rec = _parse_step_command(idx, metadata, payload)
+            if rec and not rec["background"] and not rec["daemon"] and (rec["cmd"] or rec["summary"]):
+                commands.append({"id": rec["id"], "cmd": rec["cmd"], "summary": rec["summary"], "t0": rec["t0"]})
+    return commands
+
+
+def _decode_planner_frame(db, row, done):
+    top = dict(wire_fields(row[3] or b""))
+    payload = top.get(20, b"")
+    planner = dict(wire_fields(payload)) if isinstance(payload, bytes) else {}
+    user_row = db.execute(
+        "SELECT max(idx) FROM steps WHERE step_type=14 AND status NOT IN (4, 5, 6) AND idx<?",
+        (row[0],),
+    ).fetchone()
+    user_step = user_row[0] if user_row and user_row[0] is not None else db.execute(
+        "SELECT max(idx) FROM steps WHERE step_type=14 AND idx<?",
+        (row[0],),
+    ).fetchone()[0]
+    thought_raw = planner.get(3)
+    answer_raw = planner.get(1) or planner.get(8)
+    thought = thought_raw.decode("utf-8", "replace") if isinstance(thought_raw, bytes) else ""
+    answer = answer_raw.decode("utf-8", "replace") if isinstance(answer_raw, bytes) else ""
+    return {"step": row[0], "userStep": user_step, "done": bool(done), "thought": thought, "answer": answer}
+
+
+def _query_planner_frame(db, previous=None, last_seen_idx=None):
+    latest = db.execute("SELECT idx,step_type,status,step_payload FROM steps ORDER BY idx DESC LIMIT 1").fetchone()
+    latest_idx = latest[0] if latest else None
+    if latest and latest[1] == 15 and latest[2] in (1, 2, 8):
+        return _decode_planner_frame(db, latest, False), latest_idx
+    active = db.execute(
+        "SELECT idx,step_type,status,step_payload FROM steps WHERE status IN (1, 2, 8) AND +step_type = 15 ORDER BY idx DESC LIMIT 1"
+    ).fetchone()
+    if active:
+        # Ignore stale/orphaned active planner rows left behind by a prior server crash/restart.
+        newer_boundary = db.execute(
+            "SELECT 1 FROM steps WHERE idx > ? AND "
+            "((step_type = 15 AND status NOT IN (1, 2, 8)) OR (step_type = 14 AND status = 3) OR step_type IN (17, 132)) "
+            "LIMIT 1",
+            (active[0],),
+        ).fetchone()
+        if not newer_boundary:
+            return _decode_planner_frame(db, active, False), latest_idx
+    if latest and latest[1] == 15 and previous is not None and (
+        previous.get("step") == latest[0] or (last_seen_idx is not None and latest[0] > last_seen_idx)
+    ):
+        return _decode_planner_frame(db, latest, True), latest_idx
+    # If the previous live planner step just finished and a tool step was inserted right after it,
+    # emit the completed planner frame (done=True) once so the UI keeps the final thinking text
+    # continuously visible until history catches up instead of flashing clearFrame.
+    if previous and not previous.get("done") and previous.get("step") is not None:
+        prev_row = db.execute(
+            "SELECT idx,step_type,status,step_payload FROM steps WHERE idx = ? AND step_type = 15 LIMIT 1",
+            (previous["step"],),
+        ).fetchone()
+        if prev_row:
+            return _decode_planner_frame(db, prev_row, True), latest_idx
+    return {}, latest_idx
+
+
+def _pb_timestamp_ms(blob, field_no):
+    stamp = next((v for k, v in wire_fields(blob or b"") if k == field_no), None)
+    if isinstance(stamp, bytes):
+        parts = dict(wire_fields(stamp))
+        sec, nanos = parts.get(1), parts.get(2, 0)
+        if isinstance(sec, int) and isinstance(nanos, int) and 0 <= nanos < 1000000000:
+            return sec * 1000 + nanos // 1000000
+    return None
+
+
+def _clean_compact_summary(text):
+    raw = str(text or "").strip()
+    if not raw:
+        return ""
+    m = re.search(r"<summary>\s*([\s\S]*?)\s*</summary>", raw, re.I)
+    if m:
+        return m.group(1).strip()
+    # Strip standard AGY compaction resume preamble when <summary> wrapper is absent.
+    stripped = re.sub(r"^#\s*Resuming from a compaction\s*\n+[^\n]+\n+", "", raw, flags=re.I).strip()
+    return stripped or raw
+
+
+def _query_compacting(db):
+    row = db.execute(
+        "SELECT idx, metadata FROM steps WHERE status IN (1, 2, 8) AND +step_type = 23 ORDER BY idx DESC LIMIT 1"
+    ).fetchone()
+    if not row:
+        return None
+    newer_boundary = db.execute(
+        "SELECT 1 FROM steps WHERE idx > ? AND "
+        "((step_type IN (14, 15, 23) AND status = 3) OR step_type IN (17, 132)) "
+        "LIMIT 1",
+        (row[0],),
+    ).fetchone()
+    if newer_boundary:
+        return None
+    try:
+        since = _pb_timestamp_ms(row[1], 1) or int(time.time() * 1000)
+    except (ValueError, IndexError):
+        since = int(time.time() * 1000)
+    return {"step": row[0], "since": since}
+
+
+def _live_db_state(path, working):
+    if working is False:
+        return [], None, None
+    database = path.parents[4] / "conversations" / (path.parents[2].name + ".db")
+    try:
+        with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=0.5)) as db:
+            cmds = _query_running_commands(db)
+            frame, _ = _query_planner_frame(db)
+            compacting = _query_compacting(db)
+            return cmds, (frame or None), compacting
+    except (sqlite3.Error, ValueError, IndexError):
+        return [], None, None
+
+
+def running_commands(path):
+    if summary_working(path) is False:
+        return []
+    database = path.parents[4] / "conversations" / (path.parents[2].name + ".db")
+    try:
+        with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=0.5)) as db:
+            return _query_running_commands(db)
+    except sqlite3.Error:
+        return []
+
+
+def recent_commands(path, limit=60):
+    database = path.parents[4] / "conversations" / (path.parents[2].name + ".db")
+    commands = []
+    seen = set()
+    try:
+        with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=0.2)) as db:
+            for idx, metadata, payload in db.execute(
+                "SELECT idx, metadata, step_payload FROM steps WHERE status IN (1, 2, 8) AND +step_type = 132 ORDER BY idx DESC"
+            ):
+                seen.add(idx)
+                rec = _parse_step_command(idx, metadata, payload)
+                if rec and rec["cmd"]:
+                    commands.append(rec)
+            for idx, metadata, payload in db.execute(
+                "SELECT idx, metadata, step_payload FROM steps WHERE step_type=132 ORDER BY idx DESC LIMIT ?", (limit,)
+            ):
+                if idx in seen:
+                    continue
+                seen.add(idx)
+                rec = _parse_step_command(idx, metadata, payload)
+                if rec and rec["cmd"]:
+                    commands.append(rec)
+    except sqlite3.Error:
+        pass
+    return commands
+
+
+def _clock_seconds(clock):
+    parts = clock.split(":")
+    if len(parts) != 3 or not all(p.isdigit() for p in parts):
+        return None
+    h, m, s = (int(p) for p in parts)
+    return h * 3600 + m * 60 + s
+
+
+def _clock_distance(ms, target_sec):
+    if not ms or target_sec is None:
+        return None
+    local = datetime.fromtimestamp(ms / 1000)
+    sec = local.hour * 3600 + local.minute * 60 + local.second
+    diff = abs(sec - target_sec)
+    return min(diff, 86400 - diff)
+
+
+def enrich_screen_tasks(path, tasks):
+    shells = [task for task in tasks if task.get("kind") == "shell"]
+    if not shells:
+        return
+    records = recent_commands(path)
+    if not records:
+        return
+    indexed = [(rec, re.sub(r"\s+", " ", rec["cmd"]).strip()) for rec in records]
+    for task in shells:
+        raw_cmd = str(task.get("cmd") or "").strip()
+        if not raw_cmd:
+            continue
+        truncated = bool(re.search(r"(?:\.{3}|…)+$", raw_cmd))
+        prefix = re.sub(r"(?:\.{3}|…)+$", "", raw_cmd).strip()
+        clock = str(task.get("clock") or "")
+        target_sec = _clock_seconds(clock)
+        best = None
+        best_rank = None
+        for order, (rec, norm) in enumerate(indexed):
+            matches = (norm == raw_cmd or (prefix and (norm.startswith(prefix) or rec["cmd"].strip().startswith(prefix))))
+            if not matches:
+                continue
+            dists = [d for d in (_clock_distance(rec["created_ms"], target_sec), _clock_distance(rec["updated_ms"], target_sec)) if d is not None]
+            dist = min(dists) if dists else None
+            if dist is not None and dist == 0:
+                rank = (0, 0, order)
+            elif dist is not None and dist <= 15:
+                rank = (1, dist, order)
+            elif truncated and len(prefix) >= 8:
+                rank = (2, 0, order)
+            elif norm == raw_cmd:
+                rank = (2, 1, order)
+            else:
+                continue
+            if best_rank is None or rank < best_rank:
+                best_rank = rank
+                best = rec
+        if best:
+            task["cmd"] = best["cmd"]
+            if best["summary"]:
+                task["summary"] = best["summary"]
+            task["desc"] = f"[{clock}] {best['cmd']}" if clock else best["cmd"]
+            if best["created_ms"] and not task.get("t0"):
+                task["t0"] = best["created_ms"]
+            if best.get("daemon"):
+                task["daemon"] = True
+
+
+def _user_input_text(payload):
+    body = next((v for k, v in wire_fields(payload or b"") if k == 19), b"")
+    return next((v.decode("utf-8") for k, v in wire_fields(body) if k == 2), "")
+
+
 def step_times(path):
     database = path.parents[4] / "conversations" / (path.parents[2].name + ".db")
     current = None
     times = {}
     durations = {}
+    checkpoints = {}
     errors = []
+    recent_inputs = []
     context_limit = None
     try:
-        with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=0.2)) as db:
+        with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=0.6)) as db:
             db.execute("BEGIN")
             branch = {}
             for idx, metadata in db.execute("SELECT idx, substr(metadata, 1, 48) FROM steps"):
@@ -311,7 +662,14 @@ def step_times(path):
                                        "content": message + (" · Error ID: " + identifier if identifier else "")})
                 except (KeyError, AttributeError, TypeError, ValueError, IndexError):
                     continue
-            for idx, kind, blob, payload in db.execute("SELECT idx, step_type, metadata, step_payload FROM steps WHERE step_type IN (14,15) AND status=3"):
+            # The live database may already contain a prompt while both JSONL
+            # logs still end at the previous reply. Use the same branch snapshot
+            # as the timestamps, without reading old image-bearing prompt blobs.
+            for idx, kind, blob, payload in db.execute(
+                "SELECT idx, step_type, metadata, CASE WHEN step_type=15 OR idx>? THEN step_payload END "
+                "FROM steps WHERE step_type IN (14,15) AND status=3 ORDER BY idx DESC",
+                (max(branch, default=0) - 64,),
+            ):
                 # Field 1 is creation. Field 8 on a completed planner response is its end.
                 wanted = 1 if kind == 14 else 8
                 try:
@@ -321,13 +679,49 @@ def step_times(path):
                         if isinstance(duration, bytes):
                             fields = dict(wire_fields(duration))
                             durations[idx] = fields.get(1, 0) + fields.get(2, 0) / 1e9
-                    stamp = next((v for k, v in wire_fields(blob or b"") if k == wanted), None)
-                    if isinstance(stamp, bytes):
-                        parts = dict(wire_fields(stamp))
-                        sec, nanos = parts.get(1), parts.get(2, 0)
-                        if isinstance(sec, int) and isinstance(nanos, int) and 0 <= nanos < 1000000000:
-                            times[idx] = sec * 1000 + nanos // 1000000
-                except (IndexError, ValueError):
+                    stamp = _pb_timestamp_ms(blob, wanted)
+                    if stamp is not None:
+                        times[idx] = stamp
+                    if kind == 14 and payload and len(recent_inputs) < 8:
+                        text = _user_input_text(payload)
+                        if text.strip():
+                            recent_inputs.append(dict(type="USER_INPUT", step_index=idx, status="DONE",
+                                                      content=text, _from_db=True))
+                except (IndexError, ValueError, TypeError, AttributeError):
+                    continue
+            for idx, st_code, blob, payload in db.execute(
+                "SELECT idx, status, metadata, CASE WHEN status=3 THEN step_payload ELSE NULL END "
+                "FROM steps WHERE step_type=23 AND status IN (3, 5)"
+            ):
+                try:
+                    t_start = _pb_timestamp_ms(blob, 1)
+                    t_end = _pb_timestamp_ms(blob, 8)
+                    info = {}
+                    if t_start is not None:
+                        info["start_ms"] = t_start
+                    if t_end is not None:
+                        info["end_ms"] = t_end
+                        times[idx] = t_end
+                    elif t_start is not None:
+                        times[idx] = t_start
+                    if t_start is not None and t_end is not None and t_end >= t_start:
+                        info["duration_ms"] = t_end - t_start
+                    if payload:
+                        outer = dict(wire_fields(payload))
+                        f30 = outer.get(30)
+                        if isinstance(f30, bytes):
+                            f_from = None
+                            f_to = None
+                            for k, v in wire_fields(f30):
+                                if k == 11 and isinstance(v, int):
+                                    f_from = v
+                                elif k == 12 and isinstance(v, int):
+                                    f_to = v
+                            if f_from is not None and f_to is not None and f_to > f_from:
+                                info["steps"] = f_to - f_from
+                    if info:
+                        checkpoints[idx] = info
+                except (IndexError, ValueError, TypeError):
                     continue
     except sqlite3.Error:
         pass
@@ -343,7 +737,7 @@ def step_times(path):
                     context_limit = field
     except (sqlite3.Error, KeyError, TypeError, ValueError, IndexError):
         pass
-    return times, durations, context_limit, current, errors
+    return times, durations, context_limit, current, errors, checkpoints, recent_inputs
 
 
 def log_revision(path):
@@ -354,12 +748,88 @@ def log_revision(path):
         return None
 
 
+def _recent_db_planners(path, limit=20):
+    """Fetch recent completed PLANNER_RESPONSE steps from SQLite so any reply
+    committed to .db before agy flushes it to transcript.jsonl (including when a
+    subsequent USER_INPUT lands in transcript.jsonl first) is merged in exact
+    step_index order instead of vanishing temporarily."""
+    database = path.parents[4] / "conversations" / (path.parents[2].name + ".db")
+    rows_out = []
+    try:
+        with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=0.5)) as db:
+            recent = db.execute(
+                "SELECT idx, step_payload FROM steps WHERE step_type = 15 AND status = 3 ORDER BY idx DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+            for idx, payload in reversed(recent):
+                # Skip planner steps that immediately invoked a tool (next step is GENERIC, step_type=132).
+                next_step = db.execute(
+                    "SELECT step_type FROM steps WHERE idx > ? ORDER BY idx ASC LIMIT 1",
+                    (idx,),
+                ).fetchone()
+                if next_step and next_step[0] == 132:
+                    continue
+                outer = dict(wire_fields(payload or b""))
+                planner_raw = outer.get(20)
+                if not isinstance(planner_raw, bytes):
+                    continue
+                planner = dict(wire_fields(planner_raw))
+                thought_raw = planner.get(3)
+                answer_raw = planner.get(1) or planner.get(8)
+                thought = thought_raw.decode("utf-8", "replace") if isinstance(thought_raw, bytes) else ""
+                answer = answer_raw.decode("utf-8", "replace") if isinstance(answer_raw, bytes) else ""
+                if not answer and not thought:
+                    continue
+                rows_out.append({
+                    "type": "PLANNER_RESPONSE",
+                    "step_index": idx,
+                    "status": "DONE",
+                    "content": answer,
+                    "thinking": thought,
+                    "tool_calls": [],
+                    "_from_db": True,
+                })
+            # Also synthesize recent completed CHECKPOINT (step_type=23) rows committed to SQLite
+            # before agy flushes them to transcript.jsonl (e.g. immediately after /compact).
+            recent_cp = db.execute(
+                "SELECT idx, metadata, step_payload FROM steps WHERE step_type = 23 AND status IN (3, 5) ORDER BY idx DESC LIMIT 4"
+            ).fetchall()
+            for idx, blob, payload in reversed(recent_cp):
+                outer = dict(wire_fields(payload or b""))
+                f30 = outer.get(30)
+                summary_raw = b""
+                if isinstance(f30, bytes):
+                    for k, v in wire_fields(f30):
+                        if k == 5 and isinstance(v, bytes):
+                            summary_raw = v
+                            break
+                meta_fields = dict(wire_fields(blob or b""))
+                usage_raw = meta_fields.get(9)
+                usage = dict(wire_fields(usage_raw)) if isinstance(usage_raw, bytes) else {}
+                rows_out.append({
+                    "type": "CHECKPOINT",
+                    "step_index": idx,
+                    "status": "DONE",
+                    "content": summary_raw.decode("utf-8", "replace") if summary_raw else "",
+                    "input_tokens": usage.get(2) if isinstance(usage.get(2), int) else None,
+                    "cache_read_tokens": usage.get(5) if isinstance(usage.get(5), int) else 0,
+                    "output_tokens": usage.get(3) if isinstance(usage.get(3), int) else None,
+                    "_from_db": True,
+                })
+            rows_out.sort(key=lambda r: r["step_index"])
+    except (sqlite3.Error, ValueError, IndexError):
+        return []
+    return rows_out
+
+
 def history(path, known_prefix=None, known_turns=None, known_last=None, known_source=None, *, owner_start=None):
-    times, durations, context_limit, current, errors = step_times(path)
+    times, durations, context_limit, current, errors, checkpoints, recent_inputs = step_times(path)
     events = []
     model = ""
     tools = deque()
     background = {}
+    background_step = {}
+    tool_steps = {}
     notification_tasks = {}
     if owner_start is None:
         owner_start = active_since(path.parents[2].name)
@@ -374,49 +844,163 @@ def history(path, known_prefix=None, known_turns=None, known_last=None, known_so
     logs = (path, path.with_name("transcript_full.jsonl"))
     revisions = [log_revision(p) for p in logs]
     working = summary_working(path)
-    inputs = ["planner-steps-v4", errors, current, working, revisions, times, durations, context_limit, owner_start, settings.get("model"), settings.get("mode")]
+    running_cmds, live_frame, compacting = _live_db_state(path, working)
+    inputs = ["planner-steps-v16", errors, current, working, running_cmds, compacting, checkpoints, revisions, times, durations, context_limit, owner_start, settings.get("model"), settings.get("mode")]
     source = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
     if known_source == source:
-        return {"unchanged": True, "source": source}
+        return {"unchanged": True, "source": source, "plannerFrame": live_frame, "compacting": compacting}
     owner_iso = datetime.fromtimestamp(owner_start / 1000, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
     final_at = 0
     context_tokens = None
-    for row in heapq.merge(history_rows(path, current), errors, key=lambda r: r["step_index"]):
+    prev_cp_step = 0
+    pending_compact = None
+    db_planners = _recent_db_planners(path)
+
+    def _stream_rows():
+        seen_logged = set()
+        merged = heapq.merge(
+            history_rows(path, current),
+            errors,
+            reversed(recent_inputs),
+            db_planners,
+            key=lambda r: (r["step_index"], 1 if r.get("_from_db") else 0),
+        )
+        for item in merged:
+            idx = item.get("step_index")
+            if item.get("_from_db"):
+                if idx in seen_logged:
+                    continue
+            elif item.get("type") != "STUDIO_API_ERROR" and isinstance(idx, int):
+                seen_logged.add(idx)
+            yield item
+
+    for row in _stream_rows():
+        kind = row.get("type")
         if isinstance(row.get("input_tokens"), int):
-            context_tokens = row["input_tokens"] + (row.get("cache_read_tokens") or 0)
+            tok_total = row["input_tokens"] + (row.get("cache_read_tokens") or 0)
+            if kind != "CHECKPOINT":
+                context_tokens = tok_total
+                if pending_compact is not None and kind == "PLANNER_RESPONSE" and tok_total > 0:
+                    pending_compact["compact"]["post"] = tok_total
+                    pending_compact = None
+            elif context_tokens is None:
+                context_tokens = tok_total
         if row.get("model"):
             model = row["model"]
-        kind = row.get("type")
         text = row.get("content") or ""
         final_at = 0
         if kind == "PLANNER_RESPONSE" and row.get("status") == "DONE" and text and not row.get("tool_calls"):
             final_at = times.get(row.get("step_index")) or 0
+        elif kind == "CHECKPOINT" and row.get("status") == "DONE":
+            cp_idx = row.get("step_index")
+            cp_meta = checkpoints.get(cp_idx) or {}
+            final_at = cp_meta.get("end_ms") or times.get(cp_idx) or 0
         if kind == "SYSTEM_MESSAGE" and owner_start:
-            sender = re.search(r'\bsender=([^\s]+/task-\d+) ', text)
-            task = background.get(sender[1]) if sender else None
             if re.search(r'sender=system .*?content=\[Notice\] All your subagents and background tasks have been stopped', text):
+                for stale_tool in tools:
+                    if "status" not in stale_tool:
+                        stale_tool["status"] = "failed"
+                tools.clear()
                 for item in background.values():
                     if item["status"] == "running":
                         item.update(status="cancelled", endedAt=row.get("created_at"))
-            if task and task["status"] == "running" and ("finished with result:" in text or "was canceled with result:" in text or task.get("once")):
-                task["status"] = "cancelled" if "was canceled with result:" in text else "done"
-                task["endedAt"] = row.get("created_at")
+            for chunk in re.split(r'(?=\[Message\]\s+timestamp=)', text):
+                sender = re.search(r'\bsender=([^\s]+/task-\d+) ', chunk)
+                task = background.get(sender[1]) if sender else None
+                if task and task["status"] == "running" and ("finished with result:" in chunk or "was canceled with result:" in chunk or task.get("once")):
+                    task["status"] = "cancelled" if "was canceled with result:" in chunk else "done"
+                    task["endedAt"] = row.get("created_at")
         if kind == "SYSTEM_MESSAGE" and row.get("step_index") == 0:
             assignment = re.search(r"<SYSTEM_MESSAGE>\s*\[Message\] timestamp=\S+ sender=[0-9a-fA-F-]{36} priority=\S+ content=(.*?)\s*</SYSTEM_MESSAGE>\s*$", text, re.S)
             if assignment:
                 kind, text = "USER_INPUT", assignment[1]
         if kind == "STUDIO_API_ERROR":
-            events.append(dict(role="system_error", text=text))
-        elif kind == "USER_INPUT":
+            for stale_tool in tools:
+                if "status" not in stale_tool:
+                    stale_tool["status"] = "failed"
             tools.clear()
-            events.append(dict(role="user_message_chunk", step=row.get("step_index"), text=user_text(text), start_ms=times.get(row.get("step_index")), created_at=row.get("created_at")))
+            events.append(dict(role="system_error", text=text))
+        elif kind == "CHECKPOINT":
+            for stale_tool in tools:
+                if "status" not in stale_tool:
+                    stale_tool["status"] = "completed"
+            tools.clear()
+            cp_idx = row.get("step_index")
+            cp_meta = checkpoints.get(cp_idx) or {}
+            pre_tok = (row["input_tokens"] + (row.get("cache_read_tokens") or 0)) if isinstance(row.get("input_tokens"), int) else 0
+            sum_tok = row["output_tokens"] if isinstance(row.get("output_tokens"), int) and row["output_tokens"] > 0 else 0
+            steps_count = cp_meta.get("steps")
+            if steps_count is None and isinstance(cp_idx, int) and cp_idx > prev_cp_step:
+                steps_count = cp_idx - prev_cp_step
+            if isinstance(cp_idx, int):
+                prev_cp_step = cp_idx
+            cp_at = cp_meta.get("end_ms") or cp_meta.get("start_ms") or times.get(cp_idx)
+            if cp_at is None and row.get("created_at"):
+                try:
+                    cp_at = int(datetime.fromisoformat(str(row["created_at"]).replace("Z", "+00:00")).timestamp() * 1000)
+                except ValueError:
+                    cp_at = 0
+            compact_data = {"summary": _clean_compact_summary(text)}
+            if pre_tok > 0:
+                compact_data["pre"] = pre_tok
+            if sum_tok > 0:
+                compact_data["summaryTokens"] = sum_tok
+            if isinstance(steps_count, int) and steps_count > 0:
+                compact_data["steps"] = steps_count
+            if isinstance(cp_meta.get("duration_ms"), int) and cp_meta["duration_ms"] >= 0:
+                compact_data["duration"] = cp_meta["duration_ms"]
+            cp_event = dict(role="compact", step=cp_idx, at=cp_at or 0, compact=compact_data)
+            events.append(cp_event)
+            pending_compact = cp_event
+        elif kind == "USER_INPUT":
+            for stale_tool in tools:
+                if "status" not in stale_tool:
+                    stale_tool["status"] = "completed"
+            tools.clear()
+            event = dict(role="user_message_chunk", step=row.get("step_index"), text=user_text(text),
+                         start_ms=times.get(row.get("step_index")), created_at=row.get("created_at"))
+            images = []
+            for item in row.get("media") or []:
+                if not isinstance(item, dict):
+                    continue
+                mime, uri = item.get("mime_type"), item.get("uri")
+                if not isinstance(mime, str) or not mime.startswith("image/") or not isinstance(uri, str):
+                    continue
+                if uri.startswith("file://"):
+                    url = urlsplit(uri)
+                    if url.netloc not in ("", "localhost"):
+                        continue
+                    uri = unquote(url.path)
+                if uri.startswith("/"):
+                    images.append(dict(path=uri, media_type=mime))
+            if images:
+                event["images"] = images
+            events.append(event)
         elif kind == "PLANNER_RESPONSE":
+            # A subsequent planner response only begins once prior foreground tool calls have finished,
+            # been cancelled, or moved to background; close any unclosed tool rows left by missing GENERIC logs.
+            for stale_tool in tools:
+                if "status" not in stale_tool:
+                    stale_tool["status"] = "completed"
+            tools.clear()
             thinking = row.get("thinking")
             seconds = durations.get(row.get("step_index"))
+            dispatch_ms = times.get(row.get("step_index"))
             if thinking or seconds:
                 events.append(dict(role="thinking", step=row.get("step_index"), text=thinking or "", seconds=seconds))
             if text:
-                events.append(dict(role="agent_message_chunk", step=row.get("step_index"), text=text, end_ms=times.get(row.get("step_index"))))
+                warn_match = not row.get("tool_calls") and re.match(r"^\s*⚠\uFE0F?\s+([\s\S]+?)\s*$", text)
+                warn_body = re.sub(r"\r?\n(?=Error ID: )", " · ", warn_match.group(1).strip()) if warn_match else ""
+                if warn_body and re.match(
+                    r"^(?:[A-Z][A-Z0-9_]{2,}\s*(?:\(code\s+\d+\)|（代码\s*\d+）)\s*[:：]|"
+                    r"(?i:API error\b|Agent execution terminated\b|HTTP\s+[45]\d\d\b|request failed:|"
+                    r"stream (?:reading error|idle timeout)|transport error\b|rpc error:|"
+                    r"context deadline exceeded\b|Error(?:\s+ID)?\s*[:：—]))",
+                    warn_body,
+                ):
+                    events.append(dict(role="system_error", text=warn_body))
+                else:
+                    events.append(dict(role="agent_message_chunk", step=row.get("step_index"), text=text, end_ms=dispatch_ms))
             spawn_group = None
             for call in row.get("tool_calls", []):
                 args = call.get("args") or {}
@@ -429,27 +1013,49 @@ def history(path, known_prefix=None, known_turns=None, known_last=None, known_so
                         label = json.loads(label)
                     except ValueError:
                         pass
-                tool = dict(role="tool", id=str(len(events)), title=str(label), action=action, created_at=row.get("created_at"),
+                tool = dict(role="tool", id=str(len(events)), step=row.get("step_index"), title=str(label), action=action,
+                            created_at=row.get("created_at"), start_ms=dispatch_ms,
                             kind="execute" if action == "run_command" else "tool")
+                tool_steps[tool["id"]] = row.get("step_index")
                 if action == "run_command":
                     timeout = str(args.get("NotificationTimeoutSeconds", "")).strip('"')
                     if timeout.isascii() and timeout.isdigit() and 0 < int(timeout) <= 2**53 - 1:
                         tool["notificationTimeoutSeconds"] = int(timeout)
+                    if (args.get("IsDaemon") is True) or (str(args.get("IsDaemon", "")).strip('"').lower() == "true"):
+                        tool["isDaemon"] = True
                 if action in ("write_file", "edit_file") and isinstance(args.get("Path"), str):
                     tool["file_path"] = args["Path"]
                     if action == "write_file" and isinstance(args.get("Content"), str):
                         tool["lines"] = args["Content"].splitlines()
-                    if action == "edit_file" and all(isinstance(args.get(k), str) for k in ("Target", "Replacement")):
-                        old, new = args["Target"].splitlines(), args["Replacement"].splitlines()
-                        diff = []
-                        for tag, a, b, c, d in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
-                            if tag in ("replace", "delete"):
-                                diff.extend({"t": "-", "l": line} for line in old[a:b])
-                            if tag in ("replace", "insert"):
-                                diff.extend({"t": "+", "l": line} for line in new[c:d])
-                            if tag == "equal":
-                                diff.extend({"t": " ", "l": line} for line in old[a:b])
-                        tool["diff"] = diff
+                    if action == "edit_file":
+                        pairs = []
+                        if all(isinstance(args.get(k), str) for k in ("Target", "Replacement")):
+                            pairs.append((args["Target"], args["Replacement"]))
+                        else:
+                            edits_arg = args.get("Edits")
+                            if isinstance(edits_arg, str):
+                                try:
+                                    edits_arg = json.loads(edits_arg)
+                                except ValueError:
+                                    edits_arg = None
+                            if isinstance(edits_arg, list):
+                                for item in edits_arg:
+                                    if isinstance(item, dict) and all(isinstance(item.get(k), str) for k in ("Target", "Replacement")):
+                                        pairs.append((item["Target"], item["Replacement"]))
+                        if pairs:
+                            diff = []
+                            for pi, (target_s, repl_s) in enumerate(pairs):
+                                if pi:
+                                    diff.append({"t": "…", "l": ""})
+                                old, new = target_s.splitlines(), repl_s.splitlines()
+                                for tag, a, b, c, d in difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes():
+                                    if tag in ("replace", "delete"):
+                                        diff.extend({"t": "-", "l": line} for line in old[a:b])
+                                    if tag in ("replace", "insert"):
+                                        diff.extend({"t": "+", "l": line} for line in new[c:d])
+                                    if tag == "equal":
+                                        diff.extend({"t": " ", "l": line} for line in old[a:b])
+                            tool["diff"] = diff
                 if action == "update_steps":
                     steps = args.get("steps")
                     if isinstance(steps, str):
@@ -502,13 +1108,17 @@ def history(path, known_prefix=None, known_turns=None, known_last=None, known_so
                 if match and tool["action"] in ("run_command", "schedule"):
                     schedule = tool.get("schedule") or {}
                     background[match[1]] = dict(id=match[1], kind="cron" if schedule else "shell",
-                        desc=schedule.get("Prompt") or tool["title"], cmd=tool["title"], status="running",
+                        desc=schedule.get("Prompt") or tool["title"], cmd=tool["title"],
+                        summary=tool.get("commandSummary") or "", status="running",
+                        daemon=bool(tool.get("isDaemon")),
                         notificationTimeoutSeconds=tool.get("notificationTimeoutSeconds"),
                         once=bool(schedule and not schedule.get("CronExpression")),
                         createdAt=row.get("created_at"), duration=schedule.get("DurationSeconds"),
                         cron=schedule.get("CronExpression"), condition=schedule.get("TimerCondition"))
+                    background_step[match[1]] = tool_steps.get(tool["id"])
                 args = tool.get("taskArgs") or {}
-                target = background.get(str(args.get("TaskId", "")).strip('"'))
+                task_line = re.search(r'^Task:\s*(\S+)', text, re.M)
+                target = background.get(task_line[1]) if task_line else background.get(str(args.get("TaskId", "")).strip('"'))
                 states = {"DONE":"done", "COMPLETED":"done", "FAILED":"error", "CANCELLED":"cancelled", "CANCELED":"cancelled"}
                 status = re.search(r'^Status:\s*(DONE|COMPLETED|FAILED|CANCELLED|CANCELED)\b', text, re.M)
                 cancelled = re.search(r'^Task "([^"\n]+)" cancel(?:l)?ed\.$', text, re.M)
@@ -518,15 +1128,41 @@ def history(path, known_prefix=None, known_turns=None, known_last=None, known_so
                     completed = re.search(r'^Completed At: (\S+)', text, re.M)
                     target["endedAt"] = completed[1] if completed else row.get("created_at")
                     target["status"] = "cancelled" if cancelled else states[status[1]]
+                no_bg = bool(re.search(r'^No background tasks are currently running\.', text, re.M))
+                bg_list_m = None if no_bg else re.search(r'^You have \d+ background task\(s\) currently running:\s*\n(\[.*?\])\s*$', text, re.M | re.S)
+                if no_bg or bg_list_m:
+                    active_ids = set()
+                    valid_snapshot = no_bg
+                    if bg_list_m:
+                        try:
+                            parsed_list = json.loads(bg_list_m[1])
+                            if isinstance(parsed_list, list):
+                                active_ids = {entry.get("taskId") for entry in parsed_list if isinstance(entry, dict) and entry.get("taskId")}
+                                valid_snapshot = True
+                        except ValueError:
+                            valid_snapshot = False
+                    if valid_snapshot:
+                        completed = re.search(r'^Completed At: (\S+)', text, re.M)
+                        snap_end = completed[1] if completed else row.get("created_at")
+                        snap_step = tool_steps.get(tool["id"])
+                        for tid, item in background.items():
+                            if item["status"] == "running" and tid not in active_ids and background_step.get(tid) != snap_step:
+                                item["endedAt"] = snap_end
+                                item["status"] = "done"
             tool.update(status="failed" if row.get("error") else "completed", output=text, error=row.get("error"))
             if tool["action"] == "ask_question" and not row.get("error"):
-                answers = re.findall(r"^A\d+: ([\s\S]*?)(?=^A\d+: |\Z)", text, re.M)
-                answers = list(dict.fromkeys(answer.strip() for answer in answers if answer.strip()))
-                if answers:
-                    completed = re.search(r"^Completed At: (\S+)", text, re.M)
-                    events.append(dict(role="user_message_chunk", step=row["step_index"],
-                                       text="\n".join(answers),
-                                       created_at=completed[1] if completed else row.get("created_at")))
+                pairs = re.findall(r"^A(\d+): ([\s\S]*?)(?=^A\d+: |\Z)", text, re.M)
+                qs = tool.get("questions") or []
+                answer_map = {}
+                for num_s, ans in pairs:
+                    ans = ans.strip()
+                    if not ans:
+                        continue
+                    q_idx = int(num_s) - 1
+                    q_text = qs[q_idx].get("question") if 0 <= q_idx < len(qs) and isinstance(qs[q_idx], dict) and qs[q_idx].get("question") else f"Q{num_s}"
+                    answer_map[q_text] = ans
+                if answer_map:
+                    tool["answers"] = answer_map
     # A conditional one-shot can end silently when its watched task finishes.
     for timer in background.values():
         if timer.get("once") and timer["status"] == "running":
@@ -560,11 +1196,14 @@ def history(path, known_prefix=None, known_turns=None, known_last=None, known_so
         event["status"] = "running" if "running" in states else "failed" if "failed" in states else "completed"
     hashes = []
     starts = []
+    prev_role = ""
     for index, event in enumerate(events):
-        if not hashes or event["role"] == "user_message_chunk":
+        role = event["role"]
+        if not hashes or role in ("user_message_chunk", "compact") or prev_role == "compact":
             starts.append(index)
             hashes.append(hashlib.sha256())
         hashes[-1].update(json.dumps(event, ensure_ascii=False).encode())
+        prev_role = role
     digests = [h.hexdigest() for h in hashes]
     prefix = hashlib.sha256("".join(digests[:-1]).encode()).hexdigest()
     count = len(digests) - 1 if known_turns is None else known_turns
@@ -575,8 +1214,8 @@ def history(path, known_prefix=None, known_turns=None, known_last=None, known_so
                          if e.get("action") == "update_steps" and e.get("status") == "completed"
                          and not e.get("error") and isinstance(e.get("steps"), list)), [])
     offset = starts[reused] if reused < len(starts) else len(events)
-    return {"source": source if revisions == [log_revision(p) for p in logs] else None,
-            "foregroundToolWorking": bool(tools and working), "contextLimit": context_limit, "contextTokens": context_tokens, "finalAt": final_at, "background": list(background.values()), "notificationTasks": notification_tasks, "steps": latest_steps, "events": events[offset:], "prefix": prefix,
+    return {"source": source if current is not None and revisions == [log_revision(p) for p in logs] else None,
+            "foregroundToolWorking": bool(tools and working), "runningCommands": running_cmds, "plannerFrame": live_frame, "compacting": compacting, "contextLimit": context_limit, "contextTokens": context_tokens, "finalAt": final_at, "background": list(background.values()), "notificationTasks": notification_tasks, "steps": latest_steps, "events": events[offset:], "prefix": prefix,
             "reuseTurns": reused, "turnHashes": digests, "model": model, "selectedModel": settings.get("model"),
             "mode": settings.get("mode") or "auto"}
 
@@ -626,6 +1265,10 @@ def terminal_sessions(foreground=False, retired_marker=None):
             if len(ids) != 1:
                 continue
         for sid in ids:
+            # A Studio ACP owner and a visible CLI can both hold the session.
+            previous = sessions.get(sid)
+            if previous and not re.fullmatch(r"ttys[0-9]+", fields[0]):
+                continue
             sessions[sid] = (fields[0], pid) if foreground else fields[0]
     return sessions
 
@@ -690,12 +1333,49 @@ def active_since(sid):
     return 0
 
 
+def _weekly_quota_cli():
+    """Prefer the official `agy usage --json` subcommand (agy 1.5.26+) to avoid
+    spawning a full interactive PTY just to read quota buckets."""
+    try:
+        proc = subprocess.run(["agy", "usage", "--json"], capture_output=True, text=True, timeout=15)
+        if proc.returncode != 0 or not proc.stdout.strip():
+            return None
+        payload = json.loads(proc.stdout)
+        groups = (((payload.get("command") or {}).get("data") or {}).get("groups") or [])
+        all_buckets = []
+        primary = None
+        for group in groups:
+            if not isinstance(group, dict):
+                continue
+            for item in group.get("buckets") or []:
+                if not isinstance(item, dict) or not isinstance(item.get("remaining_fraction"), (int, float)):
+                    continue
+                bid = str(item.get("id") or item.get("name") or "")
+                entry = {"name": bid, "remaining": item["remaining_fraction"], "reset": item.get("reset_time")}
+                all_buckets.append(entry)
+                if bid == "gemini-weekly" or (primary is None and item.get("window") == "weekly"):
+                    primary = entry
+        if primary is None:
+            return None
+        return {
+            "remaining": primary["remaining"],
+            "reset": primary.get("reset"),
+            "email": "",
+            "buckets": all_buckets,
+        }
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError):
+        return None
+
+
 def weekly_quota():
-    # Launch an idle CLI with a session-only status line. The collector writes
-    # just the Gemini quota, never the rest of the account/status payload.
+    official = _weekly_quota_cli()
+    if official:
+        return official
+    # Fallback for older agy versions without `agy usage --json`: launch an idle
+    # CLI with a session-only status line collecting quota buckets.
     with tempfile.TemporaryDirectory() as folder:
         sample = Path(folder) / "quota"
-        collector = "import json,sys,pathlib; q=json.load(sys.stdin).get('quota',{}); q and pathlib.Path(sys.argv[1]).write_text(json.dumps(q))"
+        collector = "import json,sys,pathlib; d=json.load(sys.stdin); q=d.get('quota',{}); q and pathlib.Path(sys.argv[1]).write_text(json.dumps({'quota': q, 'email': d.get('email') or ''}))"
         cmd = shlex.join([sys.executable, "-c", collector, str(sample)])
         settings = json.dumps({"statusLine": {"enabled": True, "command": cmd}})
         master, slave = pty.openpty()
@@ -711,10 +1391,13 @@ def weekly_quota():
                         except BlockingIOError:
                             pass
                         if sample.exists() and sample.stat().st_size:
-                            buckets = json.loads(sample.read_text())
-                            q = buckets.get("gemini-weekly", {})
+                            payload = json.loads(sample.read_text())
+                            buckets = payload.get("quota") if isinstance(payload, dict) and isinstance(payload.get("quota"), dict) else payload
+                            email = payload.get("email", "") if isinstance(payload, dict) else ""
+                            q = buckets.get("gemini-weekly", {}) if isinstance(buckets, dict) else {}
                             if isinstance(q.get("remaining_fraction"), (int, float)):
                                 return {"remaining": q["remaining_fraction"], "reset": q.get("reset_time"),
+                                        "email": email,
                                         "buckets": [{"name": name, "remaining": item["remaining_fraction"], "reset": item.get("reset_time")}
                                                     for name, item in buckets.items() if isinstance(item, dict) and isinstance(item.get("remaining_fraction"), (int, float))]}
                         if proc.poll() is not None:
@@ -777,8 +1460,7 @@ def rewind_messages(sid, target=None):
         found = []
         for idx, meta, payload in db.execute(query + (" AND idx=?" if target is not None else " ORDER BY idx DESC"),
                                              (target,) if target is not None else ()):
-            body = next((v for k, v in wire_fields(payload) if k == 19), b"")
-            text = next((v.decode("utf-8") for k, v in wire_fields(body) if k == 2), "")
+            text = _user_input_text(payload)
             stamp = hashlib.sha256(meta or b"").hexdigest()
             found.append(dict(index=idx, key=stamp, text=text if target is not None else text[:160]))
         return found
@@ -795,10 +1477,12 @@ def session_owner(sid):
                 return children[0]
         return None
 
+    external = terminal_sessions(foreground=True).get(sid)
+    if external and not acp_turn_active(sid):
+        return external[1]
     current = pid()
     if current:
         return current
-    external = terminal_sessions(foreground=True).get(sid)
     if external:
         return external[1]
     # Start the normal persistent Studio connection and resume without sending a prompt.
@@ -838,7 +1522,20 @@ def session_rpc(service, method, body):
         with build_opener(ProxyHandler({})).open(request, timeout=30) as response:
             return json.load(response)
     except HTTPError as error:
-        sys.exit(json.loads(error.read()).get("message") or str(error))
+        raw_body = error.read()
+        try:
+            msg = json.loads(raw_body).get("message") or str(error)
+        except ValueError:
+            msg = str(error)
+        if re.search(r"csrf|unauthenticated", str(msg), re.I):
+            hints = {
+                "UpdateConversationAnnotations": "AGY 1.5.26+ 已限制外部重命名接口，请在 AGY 终端内使用 /rename 修改标题",
+                "RevertToCascadeStep": "AGY 1.5.26+ 已限制外部回退接口，请在 AGY 终端内使用 /rewind 回退步骤",
+                "HandleCascadeUserInteraction": "AGY 1.5.26+ 已限制外部提问回答接口，请在 AGY 终端内直接回复",
+                "GetCascadeTrajectory": "AGY 1.5.26+ 已限制外部提问回答接口，请在 AGY 终端内直接回复",
+            }
+            sys.exit(hints.get(method, "AGY 1.5.26+ 已对本地内部接口启用 CSRF 鉴权，暂无法从外部直接调用"))
+        sys.exit(msg)
 
 
 def answer_terminal_question(sid, planner_step, answers):
@@ -936,9 +1633,18 @@ def answer_question(sid, planner_step, answers):
         return {"submitted": True}
     service = session_service(sid)
     trajectory = session_rpc(service, "GetCascadeTrajectory", {"cascadeId": sid})["trajectory"]
-    steps = trajectory["steps"]
-    for index in range(planner_step + 1, len(steps)):
-        step = steps[index]
+    # GetCascadeTrajectory truncates trajectory.steps on long conversations;
+    # fetch the tail starting at planner_step + 1 via GetCascadeTrajectorySteps.
+    tail_steps = None
+    try:
+        tail_steps = session_rpc(
+            service, "GetCascadeTrajectorySteps", {"cascadeId": sid, "stepOffset": planner_step + 1}
+        ).get("steps")
+    except SystemExit:
+        tail_steps = None
+    if tail_steps is None:
+        tail_steps = trajectory.get("steps", [])[planner_step + 1:]
+    for index, step in enumerate(tail_steps, start=planner_step + 1):
         if "plannerResponse" in step or "userInput" in step:
             break
         questions = step.get("askQuestion", {}).get("questions")
@@ -1036,21 +1742,203 @@ def start_owner(sid, marker_path, request):
     sys.exit("无法启动 agy ACP 会话，草稿已保留")
 
 
-def interrupt(sid):
-    result = agy_acp.exchange(activity_file(sid), {"interrupt":True})
-    if result is not None:
-        return result
-    if active_since(sid):
-        with activity_file(sid).open() as marker:
-            fields = marker.read().splitlines()
-        if len(fields) == 2:
-            pid = int(fields[1])
-            command = subprocess.run(["/bin/ps", "-p", str(pid), "-o", "command="],
-                                     capture_output=True, text=True).stdout.strip()
-            if re.match(r"^.*?/agy --conversation " + re.escape(sid) + r" (?:--input-format stream-json )?--output-format stream-json ", command):
-                os.kill(pid, signal.SIGINT)
-                return {"interrupted": True}
-    return send_terminal(sid, "", cancel=True)
+def acp_turn_active(sid):
+    started = active_since(sid)
+    if not started:
+        return False
+    try:
+        owner, turn = map(int, activity_file(sid).with_suffix(".turn").read_text().split())
+        if owner == started:
+            return turn > 0
+    except (OSError, ValueError):
+        pass
+    return True
+
+
+def _active_markers(sid):
+    base = Path.home() / "Library/Application Support/Vibing Studio/agy-runs"
+    candidates = [activity_file(sid), base / sid]
+    if base.is_dir():
+        candidates.extend(sorted(base.glob("*/" + sid)))
+    seen = set()
+    active = []
+    for path in candidates:
+        key = str(path)
+        if key in seen or not path.is_file():
+            continue
+        seen.add(key)
+        try:
+            with path.open() as marker:
+                try:
+                    fcntl.flock(marker, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    active.append((path, marker.read().splitlines()))
+        except OSError:
+            pass
+    return active
+
+
+def _session_agy_owners(sid):
+    presence = Path.home() / ".gemini/antigravity-cli/presence"
+    owners = {}
+    if presence.is_dir():
+        scan = subprocess.run(["/usr/sbin/lsof", "-nP", "-Fpcn", "+d", str(presence)],
+                              capture_output=True, text=True, timeout=8)
+        if scan.returncode in (0, 1) and not scan.stderr.strip():
+            pid = None
+            for line in scan.stdout.splitlines():
+                if line.startswith("p"):
+                    pid = line[1:]
+                elif line == "cagy":
+                    owners[pid] = set()
+                elif pid in owners and line.startswith("n") and line.endswith(".lock"):
+                    owners[pid].add(Path(line[1:]).stem)
+    found = []
+    seen_pids = set()
+    conv_pat = re.compile(r"(?:^|\s)(?:--conversation|--resume|-r)(?:=|\s+)" + re.escape(sid) + r"(?:\s|$)")
+    for pid, lock_ids in owners.items():
+        if sid not in lock_ids:
+            continue
+        info = subprocess.run(["/bin/ps", "-p", pid, "-o", "tty=,pgid=,tpgid=,ucomm=,command="],
+                              capture_output=True, text=True).stdout.strip()
+        parts = info.split(None, 4)
+        if len(parts) < 4 or parts[3] != "agy":
+            continue
+        tty, pgid, tpgid = parts[0], parts[1], parts[2]
+        cmd = parts[4] if len(parts) > 4 else ""
+        seen_pids.add(pid)
+        found.append((pid, tty, pgid == tpgid, lock_ids, bool(conv_pat.search(cmd))))
+    # Also catch background `agy --conversation <sid>` processes before/without a presence lock.
+    ps_all = subprocess.run(["/bin/ps", "-axo", "pid=,tty=,pgid=,tpgid=,ucomm=,command="],
+                            capture_output=True, text=True, timeout=4).stdout
+    for line in ps_all.splitlines():
+        parts = line.split(None, 5)
+        if len(parts) < 6 or parts[4] != "agy":
+            continue
+        pid, tty, pgid, tpgid, _, cmd = parts
+        if pid in seen_pids or not conv_pat.search(cmd):
+            continue
+        seen_pids.add(pid)
+        found.append((pid, tty, pgid == tpgid, {sid}, True))
+    return found
+
+
+def _signal_agy_pid(pid_str, sig):
+    try:
+        pid = int(pid_str)
+    except (TypeError, ValueError):
+        return False
+    if pid <= 1 or pid == os.getpid():
+        return False
+    ucomm = subprocess.run(["/bin/ps", "-p", str(pid), "-o", "ucomm="],
+                           capture_output=True, text=True).stdout.strip()
+    if ucomm != "agy":
+        return False
+    try:
+        os.kill(pid, sig)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        sys.exit("无权限中断该后台 AGY 进程")
+
+
+def _signal_acp_children(marker, sig):
+    owners = subprocess.run(["/usr/sbin/lsof", "-t", str(marker)],
+                            capture_output=True, text=True, timeout=4).stdout.split()
+    hit = False
+    for owner in owners:
+        children = subprocess.run(["/usr/bin/pgrep", "-P", owner, "-x", "agy"],
+                                  capture_output=True, text=True, timeout=4).stdout.split()
+        for child in children:
+            if _signal_agy_pid(child, sig):
+                hit = True
+    return hit
+
+
+def interrupt(sid, force=False):
+    # 1. Active Studio-owned markers (current + any retired generation).
+    markers = _active_markers(sid)
+    for marker, fields in markers:
+        req = {"interrupt": True, "force": True} if force else {"interrupt": True}
+        try:
+            result = agy_acp.exchange(marker, req, timeout=3.0)
+        except SystemExit:
+            result = None
+        if result and result.get("interrupted") and (not force or result.get("forced")):
+            return result
+        if len(fields) == 2 and fields[1].isdigit():
+            cmd = subprocess.run(["/bin/ps", "-p", fields[1], "-o", "command="],
+                                 capture_output=True, text=True).stdout.strip()
+            if re.match(r"^.*?/agy --conversation " + re.escape(sid) + r" (?:--input-format stream-json )?--output-format stream-json ", cmd):
+                if _signal_agy_pid(fields[1], signal.SIGTERM if force else signal.SIGINT):
+                    return {"interrupted": True, "signaled": True, "forced": bool(force)}
+        if fields[1:2] == ["acp"]:
+            sig = signal.SIGINT if (result and result.get("interrupted")) else (signal.SIGTERM if force else signal.SIGINT)
+            if _signal_acp_children(marker, sig):
+                return {"interrupted": True, "signaled": True, "forced": bool(force)}
+
+    # 2. Foreground interactive terminal session (tmux / iTerm2 / Terminal.app Esc).
+    fg = terminal_sessions(foreground=True).get(sid)
+    if fg and re.fullmatch(r"ttys[0-9]+", fg[0]):
+        if force:
+            if _signal_agy_pid(fg[1], signal.SIGINT):
+                return {"interrupted": True, "signaled": True, "forced": True}
+        return send_terminal(sid, "", cancel=True)
+
+    # 3. Non-foreground terminal or external background/headless agy process holding this session.
+    owners = _session_agy_owners(sid)
+    if owners:
+        sig = signal.SIGTERM if force else signal.SIGINT
+        signaled = False
+        shared_only = True
+        for pid, tty, is_fg, lock_ids, explicit_sid in owners:
+            if explicit_sid or lock_ids == {sid}:
+                shared_only = False
+                if _signal_agy_pid(pid, sig):
+                    signaled = True
+        if signaled:
+            return {"interrupted": True, "signaled": True, "background": True, "forced": bool(force)}
+        if shared_only:
+            sys.exit("此会话由外部共享后台进程持有，无法单独中断")
+
+    # 4. No live owner process found anywhere — session is already idle (let UI sync stale state).
+    return {"interrupted": False, "idle": True}
+
+
+def _composer_body(text):
+    lines = str(text or "").rstrip().splitlines()[-80:]
+    rules = [i for i, line in enumerate(lines) if re.fullmatch(r"\s*─{6,}\s*", line)]
+    composer = next(((top, bottom) for top, bottom in reversed(list(zip(rules, rules[1:])))
+                     if any(line.lstrip().startswith((">", "❯")) for line in lines[top + 1:bottom])), None)
+    if composer is None:
+        return ""
+    top, bottom = composer
+    body = []
+    for line in lines[top + 1:bottom]:
+        cleaned = re.sub(r"^\s*[>❯]\s?", "", line, count=1) if not body else line.strip()
+        if cleaned.strip():
+            body.append(cleaned.strip())
+    return " ".join(body).strip()
+
+
+def _composer_stuck(before_screen, after_screen, message):
+    after_body = _composer_body(after_screen)
+    if not after_body:
+        return False
+    before_body = _composer_body(before_screen)
+    if after_body == before_body:
+        return False
+    before_pending = len(parse_terminal_screen(str(before_screen or "").rstrip().splitlines()[-80:]).get("pending") or [])
+    after_pending = len(parse_terminal_screen(str(after_screen or "").rstrip().splitlines()[-80:]).get("pending") or [])
+    if after_pending > before_pending:
+        return False
+    if "[pasted text #" in after_body.lower():
+        return True
+    compact_msg = re.sub(r"\s+", " ", str(message or "")).strip()
+    compact_body = re.sub(r"\s+", " ", after_body).strip()
+    prefix = compact_msg[:min(8, len(compact_msg))]
+    return bool(prefix and prefix in compact_body)
 
 
 def send_terminal(sid, message, cancel=False, slash_command=False):
@@ -1060,11 +1948,26 @@ def send_terminal(sid, message, cancel=False, slash_command=False):
     if not cancel and (not message.strip() or any(ord(c) < 32 and c != "\n" for c in message)):
         sys.exit("消息为空或包含终端控制字符")
     tty, pid = target
+    tmux = shutil.which("tmux")
+    if cancel and tmux:
+        panes = subprocess.run([tmux, "list-panes", "-a", "-F", "#{pane_tty} #{pane_id}"],
+                               capture_output=True, text=True, timeout=2).stdout.splitlines()
+        pane = next((line.split()[1] for line in panes if line.startswith("/dev/" + tty + " ")), None)
+        if pane:
+            if terminal_sessions(foreground=True).get(sid) != target:
+                sys.exit("AGY 已离开目标终端前台")
+            subprocess.run([tmux, "send-keys", "-t", pane, "Escape"], check=True, timeout=5)
+            return {"sent": True, "interrupted": True}
     script = """on checkOwner(targetPID, targetTTY)
 set procInfo to words of (do shell script "/bin/ps -p " & quoted form of targetPID & " -o pgid=,tpgid=,tty=,ucomm=")
 if (count of procInfo) is not 4 then error "AGY 已退出"
 if item 1 of procInfo is not item 2 of procInfo or item 4 of procInfo is not "agy" or ("/dev/" & item 3 of procInfo) is not targetTTY then error "AGY 已离开目标终端前台"
 end checkOwner
+
+on tailText(s)
+if (count of characters of s) > 12000 then return text -12000 thru -1 of s
+return s
+end tailText
 
 on run argv
 set targetTTY to item 1 of argv
@@ -1081,6 +1984,12 @@ if tty of s is targetTTY then
 my checkOwner(targetPID, targetTTY)
 if op is "interrupt" then
 write s text (ASCII character 27) newline no
+else if op is "send" then
+write s text msg newline no
+delay 0.12
+write s text (ASCII character 13) newline no
+else if op is "enter" then
+write s text (ASCII character 13) newline no
 else
 if op is "command" then
 select w
@@ -1098,6 +2007,12 @@ end repeat
 end tell
 end if
 if application id "com.apple.Terminal" is running then
+set prevApp to ""
+if op is "interrupt" then
+try
+tell application "System Events" to set prevApp to bundle identifier of first application process whose frontmost is true
+end try
+end if
 tell application id "com.apple.Terminal"
 repeat with w in windows
 repeat with i from 1 to count tabs of w
@@ -1110,9 +2025,33 @@ activate
 if tty of selected tab of front window is not targetTTY then error "目标终端标签页未选中"
 my checkOwner(targetPID, targetTTY)
 tell application "System Events" to tell application process "Terminal"
+repeat 20 times
+if frontmost then exit repeat
+delay 0.05
+end repeat
 if not frontmost then error "终端未在前台"
 key code 53
 end tell
+if prevApp is not "" and prevApp is not "com.apple.Terminal" then
+delay 0.05
+try
+tell application id prevApp to activate
+end try
+end if
+else if op is "enter" then
+do script "" in tab i of w
+else if op is "send" then
+set beforeScr to ""
+try
+set beforeScr to my tailText(contents of tab i of w)
+end try
+do script msg in tab i of w
+delay 0.25
+set afterScr to ""
+try
+set afterScr to my tailText(contents of tab i of w)
+end try
+return "sent" & (character id 30) & beforeScr & (character id 30) & afterScr
 else
 if op is "command" then
 set selected tab of w to tab i of w
@@ -1132,11 +2071,21 @@ end run"""
     mode = "interrupt" if cancel else "command" if slash_command and "\n" not in message else "send"
     result = subprocess.run(["/usr/bin/osascript", "-", "/dev/" + tty, pid, message, mode],
                             input=script, capture_output=True, text=True, timeout=15)
-    if result.returncode or result.stdout.strip() != "sent":
+    out = result.stdout.rstrip("\r\n")
+    parts = out.split("\x1e", 2)
+    if result.returncode or parts[0].strip() != "sent":
         error = result.stderr.strip()
         if cancel and ("1002" in error or "辅助访问" in error or "发送按键" in error):
             sys.exit("macOS 未允许发送按键，请在已选中的终端标签页按 Esc 中断。")
         sys.exit(re.sub(r"^.*?execution error: ", "", error) or "终端未确认输入")
+    if mode == "send" and len(parts) == 3 and _composer_stuck(parts[1], parts[2], message):
+        # Terminal.app writes bracketed paste and trailing newline in one chunk;
+        # nudge once with a bare Return when the pasted prompt stayed unsubmitted.
+        try:
+            subprocess.run(["/usr/bin/osascript", "-", "/dev/" + tty, pid, "", "enter"],
+                           input=script, capture_output=True, text=True, timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            pass
     return {"sent": True}
 
 
@@ -1145,52 +2094,176 @@ def watch_planner(sid):
     if not path:
         return
     database = path.parents[4] / "conversations" / (sid + ".db")
-    with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db, closing(select.kqueue()) as queue:
-        # Keep the connection open so SQLite retains the WAL while subscribed.
-        db.execute("SELECT idx FROM steps LIMIT 1").fetchone()
-        with open(str(database) + "-wal", "rb") as wal:
-            event = select.kevent(wal, filter=select.KQ_FILTER_VNODE,
-                                  flags=select.KQ_EV_ADD | select.KQ_EV_CLEAR,
-                                  fflags=select.KQ_NOTE_WRITE | select.KQ_NOTE_DELETE | select.KQ_NOTE_RENAME)
-            queue.control([event], 0, 0)
-            previous = None
+    db_path = str(database)
+    wal_path = db_path + "-wal"
+    shm_path = db_path + "-shm"
+    parent_pid = os.getppid()
+
+    def file_key(target):
+        try:
+            st = os.stat(target)
+            return (st.st_dev, st.st_ino)
+        except OSError:
+            return None
+
+    def close_quietly(handle):
+        if handle is not None:
+            try:
+                handle.close()
+            except (OSError, sqlite3.Error):
+                pass
+
+    with closing(select.kqueue()) as queue:
+        stdin_ev = select.kevent(0, filter=select.KQ_FILTER_READ, flags=select.KQ_EV_ADD | select.KQ_EV_CLEAR)
+        try:
+            queue.control([stdin_ev], 0, 0)
+        except OSError:
+            pass
+        db = None
+        db_sig = None
+        wal = None
+        wal_key = None
+
+        def ensure_db():
+            nonlocal db, db_sig
+            # Reopen when .db, -wal, or -shm changes inode (e.g. after an agy background server restart),
+            # otherwise SQLite's mode=ro handle stays pinned to unlinked WAL/SHM descriptors without raising.
+            sig = (file_key(db_path), file_key(wal_path), file_key(shm_path))
+            if db is not None and sig == db_sig:
+                return db
+            close_quietly(db)
+            db = None
+            db_sig = None
+            if sig[0] is None:
+                return None
+            try:
+                db = sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=0.5, isolation_level=None)
+                db_sig = sig
+            except sqlite3.Error:
+                close_quietly(db)
+                db = None
+                db_sig = None
+            return db
+
+        def attach_wal():
+            nonlocal wal, wal_key
+            cur_key = file_key(wal_path)
+            if cur_key is None:
+                if wal is not None:
+                    close_quietly(wal)
+                    wal = None
+                    wal_key = None
+                return
+            if wal is not None and wal_key == cur_key:
+                return
+            close_quietly(wal)
+            wal = None
+            wal_key = None
+            try:
+                wal = open(wal_path, "rb")
+                fst = os.fstat(wal.fileno())
+                wal_key = (fst.st_dev, fst.st_ino)
+                event = select.kevent(wal, filter=select.KQ_FILTER_VNODE,
+                                      flags=select.KQ_EV_ADD | select.KQ_EV_CLEAR,
+                                      fflags=select.KQ_NOTE_WRITE | select.KQ_NOTE_DELETE | select.KQ_NOTE_RENAME)
+                queue.control([event], 0, 0)
+            except OSError:
+                close_quietly(wal)
+                wal = None
+                wal_key = None
+
+        previous = None
+        previous_cmds = None
+        previous_compacting = False  # sentinel distinct from None/dict
+        last_seen_idx = None
+        try:
             while True:
-                row = db.execute("SELECT idx,step_type,status,step_payload FROM steps ORDER BY idx DESC LIMIT 1").fetchone()
-                frame = {}
-                if row and row[1] == 15 and (row[2] != 3 or previous and previous.get("step") == row[0]):
-                    payload = dict(wire_fields(row[3] or b"")).get(20, b"")
-                    planner = dict(wire_fields(payload))
-                    user_step = db.execute("SELECT max(idx) FROM steps WHERE step_type=14 AND idx<?", (row[0],)).fetchone()[0]
-                    frame = {"step": row[0], "userStep": user_step, "done": row[2] == 3, "thought": planner.get(3, b"").decode(),
-                             "answer": planner.get(1, b"").decode()}
-                if frame != previous:
-                    update = dict(frame)
-                    for field in ("thought", "answer"):
-                        if field not in frame:
-                            continue
-                        old = (previous or {}).get(field, "") if previous and previous.get("step") == frame["step"] else ""
-                        if frame[field].startswith(old):
-                            update[field + "Delta"] = update.pop(field)[len(old):]
-                    print(json.dumps(update, ensure_ascii=False), flush=True)
-                    previous = frame
-                change = queue.control(None, 1)[0]
-                if change.fflags & (select.KQ_NOTE_DELETE | select.KQ_NOTE_RENAME):
+                if os.getppid() != parent_pid or os.getppid() == 1:
                     return
+                attach_wal()
+                conn = ensure_db()
+                if conn is None:
+                    frame = previous if previous is not None else {}
+                    cmds = previous_cmds if previous_cmds is not None else []
+                    compacting = None if previous_compacting is False else previous_compacting
+                else:
+                    try:
+                        frame, latest_idx = _query_planner_frame(conn, previous, last_seen_idx)
+                        cmds = _query_running_commands(conn)
+                        compacting = _query_compacting(conn)
+                        if latest_idx is not None:
+                            last_seen_idx = latest_idx
+                    except sqlite3.Error:
+                        close_quietly(db)
+                        db = None
+                        db_sig = None
+                        frame = previous if previous is not None else {}
+                        cmds = previous_cmds if previous_cmds is not None else []
+                        compacting = None if previous_compacting is False else previous_compacting
+                    except (ValueError, IndexError):
+                        frame = previous if previous is not None else {}
+                        cmds = previous_cmds if previous_cmds is not None else []
+                        compacting = None if previous_compacting is False else previous_compacting
+                frame_changed = frame != previous
+                cmds_changed = cmds != previous_cmds
+                compact_changed = compacting != previous_compacting
+                if frame_changed or cmds_changed or compact_changed:
+                    update = {}
+                    if frame_changed:
+                        if frame:
+                            update.update(frame)
+                            for field in ("thought", "answer"):
+                                old = (previous or {}).get(field, "") if previous and previous.get("step") == frame["step"] else ""
+                                if frame[field].startswith(old):
+                                    update[field + "Delta"] = update.pop(field)[len(old):]
+                        else:
+                            update["clearFrame"] = True
+                        previous = frame
+                    if cmds_changed:
+                        update["runningCommands"] = cmds
+                        previous_cmds = cmds
+                    if compact_changed:
+                        update["compacting"] = compacting
+                        previous_compacting = compacting
+                    try:
+                        print(json.dumps(update, ensure_ascii=False), flush=True)
+                    except BrokenPipeError:
+                        return
+                events = queue.control(None, 4, 0.15)
+                for change in events:
+                    if change.filter == select.KQ_FILTER_READ and (change.flags & select.KQ_EV_EOF):
+                        return
+                    if change.filter == select.KQ_FILTER_VNODE and (change.fflags & (select.KQ_NOTE_DELETE | select.KQ_NOTE_RENAME)):
+                        close_quietly(wal)
+                        wal = None
+                        wal_key = None
+                        close_quietly(db)
+                        db = None
+                        db_sig = None
+        finally:
+            close_quietly(wal)
+            close_quietly(db)
 
 
 def screen_status(sid):
     tty = terminal_sessions().get(sid)
     if not tty or not re.fullmatch(r"ttys[0-9]+", tty):
         return {}
+    path = session_transcript(sid)
+    running_cmds = running_commands(path) if path else []
     try:
         screen = terminal_screen(tty)
     except (OSError, subprocess.TimeoutExpired):
         screen = {}
     if "working" in screen:
+        if path and screen.get("tasks"):
+            enrich_screen_tasks(path, screen["tasks"])
+        screen["runningCommands"] = running_cmds
         return screen
-    path = session_transcript(sid)
     working = summary_working(path) if path else None
-    return {"summaryWorking": working} if working is not None else {}
+    if working is not None:
+        return {"summaryWorking": working, "runningCommands": running_cmds}
+    return {"runningCommands": running_cmds} if running_cmds else {}
 
 
 _background_cache = {}
@@ -1203,7 +2276,7 @@ def owner_has_background(transcript, owner_start):
     if revision not in _background_cache:
         tasks = history(transcript, owner_start=owner_start)["background"]
         _background_cache.clear()
-        _background_cache[revision] = any(task["status"] == "running" for task in tasks)
+        _background_cache[revision] = any(task["status"] == "running" and not task.get("daemon") for task in tasks)
     return _background_cache[revision]
 
 
@@ -1238,34 +2311,104 @@ def terminal_screen(tty):
         lines = capture.stdout.rstrip().splitlines()
         if not lines:
             continue
-        footer = re.search(r"(?:auto|plan|accept-edits)\s*·\s*[^·]+\s*·\s*\S+", lines[-1], re.I)
-        rules = [i for i, line in enumerate(lines) if re.fullmatch(r"\s*─{6,}\s*", line)]
-        if not footer:
-            return {}
-        # The task tray adds another separator below the composer.
-        composer = next(((top, bottom) for top, bottom in reversed(list(zip(rules, rules[1:])))
-                         if any(line.lstrip().startswith((">", "❯")) for line in lines[top + 1:bottom])), None)
-        if composer is None:
-            return {}
-        top, bottom = composer
-        tasks = []
-        for line in lines[bottom + 1:-1]:
-            task = re.search(r"\[(\d{2}:\d{2}:\d{2})\]\s+(.+?)\s+(running|completed|failed|cancelled)\s*$", line, re.I)
-            if task:
-                clock, label, state = task.groups()
-                tasks.append(dict(id=f"{clock}:{label}", kind="cron" if label.lower().startswith("cron (") else "shell", cmd=label,
-                                  clock=clock, desc=label if label.lower().startswith("cron (") else f"[{clock}] {label}", status={"completed": "done", "failed": "error"}.get(state.lower(), state.lower())))
-        before = [line.strip() for line in lines[:top] if line.strip()]
-        recent = before[-8:]
-        spinner = next((line for line in reversed(recent) if re.match(r"^[⠁-⣿]", line)), "")
-        busy = re.search(r"esc to (?:cancel|interrupt|stop)", lines[-1], re.I)
-        if busy or spinner:
-            status = re.sub(r"(?i)\b\d+\s+(?:lines?|turns?)\b", "", spinner)
-            status = re.sub(r"\s*[·•|,]\s*(?=[·•|,)]|$)", "", status).strip()
-        else:
-            status = ""
-        return {"tasks": tasks, "working": bool(busy or spinner), "status": status, "footer": footer.group().strip()}
+        return parse_terminal_screen(lines)
+    tmux = shutil.which("tmux")
+    if tmux:
+        panes = subprocess.run([tmux, "list-panes", "-a", "-F", "#{pane_tty} #{pane_id}"],
+                               capture_output=True, text=True, timeout=2)
+        for row in panes.stdout.splitlines():
+            if row.startswith("/dev/" + tty + " "):
+                capture = subprocess.run([tmux, "capture-pane", "-p", "-J", "-t", row.split()[1]],
+                                         capture_output=True, text=True, timeout=2)
+                lines = capture.stdout.rstrip().splitlines()
+                if lines:
+                    return parse_terminal_screen(lines)
     return {}
+
+
+def parse_terminal_screen(lines):
+    footer_re = re.compile(r"(?:auto|plan|accept-edits)\s*·\s*[^·]+\s*·\s*\S+", re.I)
+    hint_re = re.compile(r"\?\s+for\s+shortcuts|esc to (?:cancel|interrupt|stop)", re.I)
+    # Scan the last few non-empty lines in case a narrow terminal wraps or omits the right-side model footer.
+    footer_idx = None
+    footer = None
+    hint_idx = None
+    seen_nonempty = 0
+    for idx in range(len(lines) - 1, -1, -1):
+        if not lines[idx].strip():
+            continue
+        seen_nonempty += 1
+        m = footer_re.search(lines[idx])
+        if m:
+            footer_idx = idx
+            footer = m
+            break
+        if hint_idx is None and hint_re.search(lines[idx]):
+            hint_idx = idx
+        if seen_nonempty >= 6:
+            break
+    if footer_idx is None:
+        footer_idx = hint_idx
+    if footer_idx is None:
+        return {}
+    rules = [i for i, line in enumerate(lines[:footer_idx]) if re.fullmatch(r"\s*[─━―]{6,}\s*", line)]
+    # The task tray adds another separator below the composer.
+    composer = next(((top, bottom) for top, bottom in reversed(list(zip(rules, rules[1:])))
+                     if any(line.lstrip().startswith((">", "❯")) for line in lines[top + 1:bottom])), None)
+    if composer is None:
+        return {}
+    top, bottom = composer
+    tasks = []
+    status_map = {"run": "running", "com": "done", "fai": "error", "can": "cancelled"}
+    for line in lines[bottom + 1:footer_idx]:
+        task = re.search(
+            r"\[(\d{2}:\d{2}:\d{2})\]\s+(.+?)\s+(running|runnin|runni|runn|completed|complete|complet|comple|compl|comp|failed|faile|fail|cancelled|cancelle|cancell|cancel|canc)\s*$",
+            line, re.I,
+        )
+        if task:
+            clock, label, state = task.groups()
+            norm = status_map.get(state.lower()[:3], state.lower())
+            tasks.append(dict(id=f"{clock}:{label}", kind="cron" if label.lower().startswith("cron (") else "shell", cmd=label,
+                              clock=clock, desc=label if label.lower().startswith("cron (") else f"[{clock}] {label}", status=norm))
+    before = [line.strip() for line in lines[:top] if line.strip()]
+    pending = []
+    queue_start = top
+    sending = re.compile(r"^[⎿└]\s*(?:Sending to agent|Queued)\b", re.I)
+    if before and sending.match(before[-1]):
+        # The CLI prints one delivery label for the entire queue. Keep every
+        # marker, including consecutive submissions with identical text.
+        for i, line in enumerate(lines[:top]):
+            trimmed = line.strip()
+            item = re.match(r"^[▸▹▶▴]\s+(.+)", trimmed)
+            if item:
+                if not pending:
+                    queue_start = i
+                pending.append(item[1])
+            elif not trimmed or sending.match(trimmed):
+                continue
+            elif pending and line[:1].isspace() and not re.match(r"^[⠁-⣿⎿└]", trimmed):
+                pending[-1] += "\n" + trimmed
+            else:
+                pending.clear()
+                queue_start = top
+    recent = [line.strip() for line in lines[:queue_start] if line.strip()][-8:]
+    spinner = next((line for line in reversed(recent) if re.match(r"^[⠁-⣿]", line)), "")
+    tail_lines = lines[bottom + 1:]
+    busy = any(re.search(r"esc to (?:cancel|interrupt|stop)", line, re.I) for line in tail_lines)
+    idle_hint = not busy and any(re.search(r"\?\s+for\s+shortcuts", line, re.I) for line in lines[footer_idx:])
+    interrupted = bool(not busy and before and re.match(
+        r"^[⎿└]\s*Interrupted\s*[·•]\s*What should Antigravity CLI do instead\?$", before[-1]))
+    if interrupted or idle_hint:
+        spinner = ""
+    if busy or spinner:
+        status = re.sub(r"\s+[↓↑]\s*$", "", spinner)
+        status = re.sub(r"(?i)\b\d+\s+(?:lines?|turns?)\b", "", status)
+        status = re.sub(r"\s*[·•|,]\s*(?=[·•|,)]|$)", "", status)
+        status = re.sub(r"\s{2,}", " ", status).strip()
+    else:
+        status = ""
+    return {"tasks": tasks, "working": bool(busy or spinner), "interrupted": interrupted,
+            "status": status, "pending": pending, "footer": footer.group().strip() if footer else ""}
 
 
 def main():
@@ -1279,6 +2422,7 @@ def main():
     parser.add_argument("--acp-owner", type=UUID)
     parser.add_argument("--session", type=UUID)
     parser.add_argument("--interrupt", type=UUID)
+    parser.add_argument("--force", action="store_true")
     parser.add_argument("--known-prefix")
     parser.add_argument("--known-source")
     parser.add_argument("--known-turns", type=int)
@@ -1323,7 +2467,7 @@ def main():
         return [dict(id=key, name=name) for row in output.splitlines() if "\t" in row
                 for key, name in [row.split("\t", 1)]]
     if args.interrupt:
-        return interrupt(str(args.interrupt))
+        return interrupt(str(args.interrupt), force=args.force)
     if args.configure:
         return send_message(str(args.configure), "", args.model, configure=True)
     if args.answer_question:

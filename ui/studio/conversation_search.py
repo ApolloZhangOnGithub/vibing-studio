@@ -1,5 +1,6 @@
 """Stream matches from the conversation files exposed by the active connectors."""
 import hashlib
+import heapq
 import io
 import json
 import os
@@ -44,13 +45,17 @@ def text_blocks(content):
 
 def messages(kind, path, offset=0, limit=None):
     if kind == "agy" and sys.platform != "win32":
-        from agy_sessions import history_rows, user_text
-        for row in history_rows(path):
+        from agy_sessions import history_rows, step_times, user_text
+        _, _, _, current, errors, *_ = step_times(path)
+        for row in heapq.merge(history_rows(path, current), errors, key=lambda r: r.get("step_index", 0)):
             text = row.get("content") or ""
-            if row.get("type") == "USER_INPUT":
+            typ = row.get("type")
+            if typ == "USER_INPUT":
                 yield "user", user_text(text), {}
-            elif row.get("type") == "PLANNER_RESPONSE":
+            elif typ == "PLANNER_RESPONSE":
                 yield "assistant", text, {}
+            elif typ == "STUDIO_API_ERROR":
+                yield "error", text, {}
         return
     with open_log(path) as stream:
         if offset:
@@ -168,6 +173,11 @@ def source_revision(kind, path):
     if merged:
         full = path.with_name("transcript_full.jsonl")
         rev.append(revision(full) if full.is_file() else None)
+        db_file = path.parents[4] / "conversations" / (path.parents[2].name + ".db")
+        wal_file = db_file.with_name(db_file.name + "-wal")
+        rev.append(revision(db_file) if db_file.is_file() else None)
+        rev.append(revision(wal_file) if wal_file.is_file() else None)
+        rev.append("err-v2")
     return rev
 
 

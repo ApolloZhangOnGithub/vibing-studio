@@ -1,7 +1,7 @@
 // System.swift —— 给页面的几样这台 Mac 上的真实情况（macOS 风格的菜单栏、访达用）：
 //   fs.thumb { path, size } → 缩略图（Quick Look 生成：图片、PDF、视频、文稿；App、文件夹是它们自己的图标）的 PNG data URL
 //   system.status → { battery: { level 0–100, charging, plugged } | null, wifi: { on, ssid? } | null, input: 输入法的短名字 }
-//   system.load → { cpu %, gpu %, memUsed, memTotal, diskFree, diskTotal }（状态栏右边那几个；很便宜：不起进程，同活动监视器的算法）
+//   system.load { diskIO?, networkIO? } → 整机负载和按需读取的设备累计字节数
 import AppKit
 import IOKit
 import CoreWLAN
@@ -12,7 +12,7 @@ import UniformTypeIdentifiers
 
 @MainActor
 enum SystemInfo {
-  static let commands = ["fs.thumb", "system.status", "system.load", "fs.apps", "fs.reveal", "fs.openWith", "fs.trash", "fs.tags", "fs.share", "fs.chooseApp", "fs.chooseFolder", "fs.chooseFiles"]
+  static let commands = ["fs.thumb", "system.status", "system.load", "fs.apps", "fs.reveal", "fs.openFolder", "fs.openWith", "fs.trash", "fs.tags", "fs.share", "fs.chooseApp", "fs.chooseFolder", "fs.chooseFiles", "fs.saveMarkdown"]
   private static var thumbs: [String: String] = [:] // path|size|mtime → data URL
   private static var sharing: NSSharingServicePicker?
 
@@ -23,6 +23,61 @@ enum SystemInfo {
     if let text = args["url"] as? String, let url = URL(string: text),
        ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host != nil { return url }
     throw BridgeError.args("Expected a file path or web URL")
+  }
+
+  private static func activateFinder() {
+    NSApp.yieldActivation(toApplicationWithBundleIdentifier: "com.apple.finder")
+    guard let finder = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first else { return }
+    NSApp.yieldActivation(to: finder)
+    finder.activate(from: NSRunningApplication.current, options: [])
+  }
+
+  private static func handOffActivationToFinder() {
+    activateFinder()
+    // Finder reveals asynchronously; if our app is still frontmost right after the click, re-yield once or twice.
+    for delay in [0.08, 0.25] {
+      DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+        if NSApp.isActive { activateFinder() }
+      }
+    }
+  }
+
+  private final class RevealGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<String, Never>?
+    init(_ continuation: CheckedContinuation<String, Never>) { self.continuation = continuation }
+    func finish(_ value: String) {
+      lock.lock()
+      let cont = continuation
+      continuation = nil
+      lock.unlock()
+      cont?.resume(returning: value)
+    }
+  }
+
+  private static func runRevealScript(_ script: URL, file: URL, openFolder: Bool, allowAX: Bool) async -> String {
+    await withCheckedContinuation { continuation in
+      let gate = RevealGate(continuation)
+      let task = Process(), pipe = Pipe()
+      task.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+      task.arguments = [script.path, file.path, allowAX ? "1" : "0", openFolder ? "folder" : "reveal"]
+      task.standardOutput = pipe
+      task.standardError = FileHandle.nullDevice
+      task.terminationHandler = { proc in
+        let output = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+          .trimmingCharacters(in: .whitespacesAndNewlines)
+        gate.finish(proc.terminationStatus == 0 ? output : "unavailable")
+      }
+      do {
+        try task.run()
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 3.0) {
+          if task.isRunning { task.terminate() }
+          gate.finish("timeout")
+        }
+      } catch {
+        gate.finish("unavailable")
+      }
+    }
   }
 
   static func run(_ cmd: String, _ a: [String: Any]) async throws -> Any? {
@@ -69,27 +124,39 @@ enum SystemInfo {
       }
       return out
     case "system.load":
-      return SystemLoad.sample()
-    case "fs.reveal":
+      var load = SystemLoad.sample()
+      let disk = a["diskIO"] as? Bool == true, network = a["networkIO"] as? Bool == true
+      if disk || network {
+        let counters = await Task.detached(priority: .utility) {
+          (disk ? SystemLoad.diskBytes() : nil, network ? SystemLoad.networkBytes() : nil)
+        }.value
+        load["diskIO"] = counters.0
+        load["networkIO"] = counters.1
+      }
+      return load
+    case "fs.reveal", "fs.openFolder":
       guard let path = a["path"] as? String, !path.isEmpty else { throw BridgeError.args("Expected a file path") }
       let file = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
-      guard FileManager.default.fileExists(atPath: file.path) else { throw BridgeError.failed("File not found") }
-      if AXIsProcessTrusted(), let script = Bundle.main.url(forResource: "reveal-in-tab", withExtension: "applescript") {
-        let usedTab: Bool = await withCheckedContinuation { continuation in
-          let task = Process(), pipe = Pipe()
-          task.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-          task.arguments = [script.path, file.path]
-          task.standardOutput = pipe
-          task.standardError = FileHandle.nullDevice
-          task.terminationHandler = { proc in
-            let output = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-            continuation.resume(returning: proc.terminationStatus == 0 && output.trimmingCharacters(in: .whitespacesAndNewlines) == "selected")
-          }
-          do { try task.run() } catch { continuation.resume(returning: false) }
+      let openFolder = cmd == "fs.openFolder"
+      var isDirectory: ObjCBool = false
+      guard FileManager.default.fileExists(atPath: file.path, isDirectory: &isDirectory) else { throw BridgeError.failed("File not found") }
+      if openFolder && !isDirectory.boolValue { throw BridgeError.args("Expected a directory") }
+      // macOS 14+ cooperative activation: yield foreground rights before asking Finder to raise its window.
+      NSApp.yieldActivation(toApplicationWithBundleIdentifier: "com.apple.finder")
+      if let script = Bundle.main.url(forResource: "reveal-in-tab", withExtension: "applescript") {
+        let mode = await runRevealScript(script, file: file, openFolder: openFolder, allowAX: AXIsProcessTrusted())
+        if mode == "tab" || mode == "reused" {
+          handOffActivationToFinder()
+          return ["tab": mode == "tab", "reused": mode == "reused"]
         }
-        if usedTab { return ["tab": true] }
       }
-      NSWorkspace.shared.activateFileViewerSelecting([file])
+      if openFolder {
+        guard let finder = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.finder") else { throw BridgeError.failed("Finder not found") }
+        _ = try await NSWorkspace.shared.open([file], withApplicationAt: finder, configuration: NSWorkspace.OpenConfiguration())
+      } else {
+        NSWorkspace.shared.activateFileViewerSelecting([file])
+      }
+      handOffActivationToFinder()
       return ["tab": false]
     case "fs.apps":
       // 能打开这个文件的 App（「打开方式」）：默认的在前；[{ name, path, default }]
@@ -131,6 +198,19 @@ enum SystemInfo {
       sharing = picker // 开着的时候要有人拿着
       picker.show(relativeTo: NSRect(x: x, y: v.isFlipped ? y : v.bounds.height - y, width: 1, height: 1), of: v, preferredEdge: .maxY)
       return nil
+    case "fs.saveMarkdown":
+      guard let text = a["text"] as? String else { throw BridgeError.args("fs.saveMarkdown { text, name? }") }
+      let panel = NSSavePanel()
+      panel.canCreateDirectories = true
+      panel.nameFieldStringValue = ((a["name"] as? String ?? "Message.md") as NSString).lastPathComponent
+      if let markdown = UTType(filenameExtension: "md") { panel.allowedContentTypes = [markdown] }
+      let result: NSApplication.ModalResponse
+      if let win = NSApp.keyWindow { result = await panel.beginSheetModal(for: win) } else { result = panel.runModal() }
+      guard result == .OK, let url = panel.url else { return NSNull() }
+      try await Task.detached(priority: .userInitiated) {
+        try Data(text.utf8).write(to: url, options: .atomic)
+      }.value
+      return url.path
     case "fs.chooseFolder":
       // 选一个文件夹（新会话在哪干活、打开文件夹……）：系统的「打开」面板，只能选文件夹；从给的地方开始；取消了是 null（用户 2026-10-28：不要让人打路径）
       let panel = NSOpenPanel()
@@ -237,6 +317,62 @@ enum SystemLoad {
     if let g = gpu() { out["gpu"] = g }
     return out
   }
+  // Return individual counters. Each window keeps its own sample interval,
+  // and attaching a new device must not add its lifetime traffic to a tick.
+  nonisolated static func diskBytes() -> [String: [UInt64]]? {
+    var iterator: io_iterator_t = 0
+    guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOBlockStorageDriver"), &iterator) == KERN_SUCCESS else { return nil }
+    defer { IOObjectRelease(iterator) }
+    var result: [String: [UInt64]] = [:]
+    while true {
+      let driver = IOIteratorNext(iterator)
+      guard driver != 0 else { break }
+      defer { IOObjectRelease(driver) }
+      // A mounted disk image also has a driver. Its backing disk already counts the I/O.
+      var parent: io_registry_entry_t = 0
+      if IORegistryEntryGetParentEntry(driver, kIOServicePlane, &parent) == KERN_SUCCESS {
+        defer { IOObjectRelease(parent) }
+        let props = IORegistryEntryCreateCFProperty(parent, "Protocol Characteristics" as CFString, nil, 0)?.takeRetainedValue() as? [String: Any]
+        if props?["Physical Interconnect"] as? String == "Virtual Interface" { continue }
+      }
+      var id: UInt64 = 0
+      guard IORegistryEntryGetRegistryEntryID(driver, &id) == KERN_SUCCESS,
+            let stats = IORegistryEntryCreateCFProperty(driver, "Statistics" as CFString, nil, 0)?.takeRetainedValue() as? [String: NSNumber],
+            let read = stats["Bytes (Read)"], let written = stats["Bytes (Write)"] else { continue }
+      result[String(id)] = [read.uint64Value, written.uint64Value]
+    }
+    return result.isEmpty ? nil : result
+  }
+
+  nonisolated static func networkBytes() -> [String: [UInt64]]? {
+    // Prefer the wider NET_RT_IFLIST2 counters. Wi-Fi and Ethernet already
+    // include VPN traffic, so don't add the tunnel or loopback a second time.
+    var mib = [CTL_NET, PF_ROUTE, 0, 0, NET_RT_IFLIST2, 0]
+    var length = 0
+    let count = u_int(mib.count)
+    guard sysctl(&mib, count, nil, &length, nil, 0) == 0, length > 0 else { return nil }
+    var data = Data(count: length)
+    guard data.withUnsafeMutableBytes({ sysctl(&mib, count, $0.baseAddress, &length, nil, 0) }) == 0 else { return nil }
+    return data.withUnsafeBytes { buffer in
+      var result: [String: [UInt64]] = [:]
+      var offset = 0
+      while offset + 4 <= length {
+        let size = Int(buffer.loadUnaligned(fromByteOffset: offset, as: UInt16.self))
+        guard size >= 4, offset + size <= length else { return nil }
+        defer { offset += size }
+        guard buffer[offset + 3] == RTM_IFINFO2, size >= MemoryLayout<if_msghdr2>.size else { continue }
+        let info = buffer.loadUnaligned(fromByteOffset: offset, as: if_msghdr2.self)
+        guard info.ifm_flags & IFF_UP != 0, info.ifm_flags & IFF_LOOPBACK == 0 else { continue }
+        var name = [CChar](repeating: 0, count: Int(IF_NAMESIZE))
+        guard if_indextoname(UInt32(info.ifm_index), &name) != nil else { continue }
+        let device = String(cString: name)
+        guard device.hasPrefix("en") || device.hasPrefix("pdp_ip") else { continue }
+        result[device] = [info.ifm_data.ifi_obytes, info.ifm_data.ifi_ibytes]
+      }
+      return result
+    }
+  }
+
   private static func gpu() -> Int? {
     var it: io_iterator_t = 0
     guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOAccelerator"), &it) == KERN_SUCCESS else { return nil }

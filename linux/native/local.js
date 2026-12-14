@@ -263,8 +263,24 @@ class Local {
         const d = typeof a.b64 === "string" ? Buffer.from(a.b64, "base64") : Buffer.from(String(a.text || ""), "utf8");
         fs.mkdirSync(path.dirname(p), { recursive: true });
         const tmp = path.join(path.dirname(p), "." + path.basename(p) + ".vs-" + process.pid + "-" + Date.now()); // 先写到旁边再换过去（写一半断电不会剩半个文件）
-        fs.writeFileSync(tmp, d);
-        fs.renameSync(tmp, p);
+        let mode;
+        if (!WINDOWS) {
+          try { mode = fs.statSync(p).mode & 0o777; }
+          catch (e) { if (e.code !== "ENOENT") throw e; }
+        }
+        // Create the replacement with no broader access than the original.
+        // Restore permissions masked by umask, but never copy special bits.
+        const fd = fs.openSync(tmp, "wx", mode);
+        try {
+          try {
+            fs.writeFileSync(fd, d);
+            if (mode !== undefined) fs.fchmodSync(fd, mode);
+          } finally { fs.closeSync(fd); }
+          fs.renameSync(tmp, p);
+        } catch (e) {
+          try { fs.unlinkSync(tmp); } catch (_) {}
+          throw e;
+        }
         return { bytes: d.length };
       }
       case "fs.stat": {

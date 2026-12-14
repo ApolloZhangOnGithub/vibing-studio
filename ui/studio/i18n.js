@@ -15,6 +15,37 @@
   // ======== 词典：中文原文 → 英文（整段一模一样才换；前后的空白、「· 」照留）========
   var WORDS = new Map();
   function words(o) { Object.keys(o).forEach(function (k) { WORDS.set(k, o[k]); }); }
+  words({
+    "标签运行指示动画": "Animated tab activity",
+    "会话运行时，在标题前显示点阵动画。关闭后在标题右侧显示圆点。": "Show animated dots before the title while a session runs. Turn off to show a single dot after the title.",
+    "本机 Codex 暂停接收请求，正在等待任务结束": "Local Codex paused new requests until running tasks finish",
+    "本机 Codex 暂停接收请求": "Local Codex paused new requests",
+    "本地 Codex 服务正在重启": "Restarting local Codex daemon",
+    "本机 Codex 仍在等待任务结束，暂时无法接收请求。可稍后重试，或在「设置 › 连接器 › Codex」重启服务。重启会中断后台任务。": "Local Codex is waiting for running tasks to finish and cannot accept requests yet. Retry later or restart the service in Settings › Connectors › Codex. Restarting interrupts background tasks.",
+    "无法启动 Codex 服务": "Could not start the Codex daemon",
+    "重启 Codex 服务？": "Restart the Codex daemon?",
+    "这会中断此设备上所有 Codex 会话中正在运行的后台任务。": "This will interrupt running background tasks in all Codex sessions on this device.",
+    "重启服务": "Restart", "重启服务…": "Restart…", "本地 Codex 服务": "Local Codex daemon",
+    "Codex 服务已重启": "Codex daemon restarted", "无法重启 Codex 服务": "Could not restart the Codex daemon",
+    "Codex 服务自动更新": "Automatic Codex daemon updates",
+    "Computer Use 应用访问": "Computer Use app access",
+    "自动授权": "Auto-allow", "超时自动授权": "After timeout", "不授权": "Ask each time",
+    "自动授权后通知": "Notify after automatic approval",
+    "Computer Use 获得授权后，通知中会显示应用名称。": "After Computer Use gets access, the notification includes the app name.",
+    "自动授权适用于 Studio 中已打开的 Codex 会话，允许 Computer Use 访问本机所有应用。选择「不授权」可逐次手动确认。": "Automatic approval lets Computer Use access any local app in Codex tabs open in Studio. Choose Ask each time to review each request.",
+    "等待时间（秒）": "Timeout (seconds)",
+    "默认 60 秒。倒计时结束前可以手动允许或取消。": "Defaults to 60 seconds. You can allow or cancel before the countdown ends.",
+    "无法保存应用访问设置。": "Could not save app access settings.",
+    "正在自动授权…": "Approving app access…",
+    "未能自动授权，请手动确认。": "Automatic approval failed. Review this request manually.",
+    "将在 {seconds} 秒后自动授权": "Automatic approval in {seconds}s",
+    "由 Codex 自动检查并安装服务更新。更改后重启 Codex 服务生效。": "Let Codex check for and install daemon updates. Restart the daemon to apply changes.",
+    "重启会中断正在运行的后台任务。": "Restarting interrupts running background tasks.",
+    "自动更新设置已保存，重启 Codex 服务后生效。": "Auto-update setting saved. Restart the Codex daemon to apply it.",
+    "无法读取 Codex 服务设置，请检查设置文件。": "Could not read Codex daemon settings. Check the settings file.",
+    "无法保存 Codex 服务设置，请检查设置文件。": "Could not save Codex daemon settings. Check the settings file.",
+    "正在保存…": "Saving…", "正在重启…": "Restarting…", "重新读取": "Reload"
+  });
   words({"新会话默认密度":"Default density for new conversations","1 · 最终回复":"1 · Final reply","2 · 正文":"2 · Conversation","3 · 完整视图":"3 · Full view","打开尚未设置密度的 Agent 会话时使用，随账户同步。":"Applies when an agent conversation has no saved density. Syncs with your account."});
   // ---- 通用 ----
   words({
@@ -69,7 +100,7 @@
     "面包屑": "Breadcrumbs", "缩略图": "Minimap", "输入框": "Composer", "隐藏辅助侧栏": "Hide Secondary Side Bar", "隐藏状态栏": "Hide Status Bar",
     "地址栏": "Address Bar", "布局控件": "Layout Controls", "新建标签页": "New Tab", "标签页概览": "Tab Overview", "（无任务）": "(No tasks)",
     "关闭面板 (⌘J)": "Close Panel (⌘J)", "关闭预览": "Close Preview", "无内容": "No content", "模型 · Effort": "Model · Effort",
-    "重新载入以使用新版本": "Reload to use the new version", "新版本": "New Version", "打开最近的文件": "Open Recent Files", "打开最近的Agent": "Open Recent Agents", "有新版本": "Update Available", "后台任务": "Background Tasks", "子 Agent": "Subagents", "主 Agent": "Main Agent",
+    "重新载入以使用新版本": "Reload to use the new version", "新版本": "New Version", "打开最近的文件": "Open Recent Files", "打开最近的Agent": "Open Recent Agents", "有新版本": "Update Available", "步骤": "Steps", "步骤清单": "Steps", "前台进程": "Foreground Processes", "后台进程": "Background Processes", "常驻进程": "Daemon Processes", "定时计划": "Schedules", "后台任务": "Background Tasks", "子 Agent": "Subagents", "主 Agent": "Main Agent",
     "终止终端（结束此 Shell 进程）": "Kill Terminal (ends this shell)", "无终端": "No terminals", "无后台任务": "No background tasks", "无后台任务。": "No background tasks.",
     "无子 Agent": "No subagents", "任务清单": "Task List", "权限级别": "Access Level", "纯文本": "Plain Text",
   });
@@ -126,6 +157,9 @@
     "Read、Glob、Grep、Bash…": "Read, Glob, Grep, Bash…", "Edit 与 Write 的 Diff": "Diffs from Edit and Write", "搜索与网页抓取": "Search and web fetch",
     "! 命令输出": "! Command Output", "前几行": "First Lines", "状态行": "Status Line", "回顾（※ recap）": "Recaps (※ recap)", "完成行（✻ …）": "Done Line (✻ …)",
     "图片缩略图": "Image Thumbnails",
+    "待处理": "Pending", "待批准": "Approval needed", "待回答": "Reply needed", "前往待处理会话": "Open pending request",
+    "完成或需要回应时": "On completion or when input is needed",
+    "另存为 Markdown…": "Save as Markdown…",
     "Claude Code 界面元素的显示位置": "Where Claude Code UI elements appear", "运行状态、持续时间与推理强度": "Run state, duration, and effort",
     "~/.claude/tasks 中的任务": "Tasks in ~/.claude/tasks", "上下文用量": "Context usage", "主题": "Theme", "深色（色弱）": "Dark (Colorblind)",
     "浅色（色弱）": "Light (Colorblind)", "深色 ANSI": "Dark ANSI", "浅色 ANSI": "Light ANSI", "全屏模式：无闪烁、可滚动": "Fullscreen mode: flicker-free and scrollable",
@@ -157,6 +191,8 @@
   });
   // ---- 图形界面：对话、输入框、下面那排、浮层 ----
   words({
+    "本地发送在投递前中断，请重试": "Sending stopped before dispatch. Please retry.",
+    "发送时连接中断，尚未确认 Codex 是否收到此消息。": "The connection was interrupted before Codex confirmed delivery.",
     "输入 / 使用命令": "Type / for commands", "发送 (↵)": "Send (↵)", "停止 (Esc)": "Stop (Esc)", "添加图片": "Add Image", "移除": "Remove",
     "搜索结果": "Search Results", "已中断": "Interrupted", "正在使用工具": "Using tools", "等待重试": "Waiting to retry", "等待模型": "Waiting for the model",
     "思考中": "Thinking", "排队中": "Queued", "Esc 中断": "Esc to interrupt", "仅自己的文件夹": "Own Folder Only", "推理强度": "Effort",
@@ -272,9 +308,15 @@
     [/^到 (.+) 为止（Claude Code 的 \/stats 算的）$/, "Up to $1 (computed by Claude Code's /stats)"],
     [/^(.+)（在此应用风格下不可用）$/, function (m) { return (WORDS.get(m[1]) || m[1]) + " — Not Available in This Application Style"; }],
     [/^(.+)（暂停开发）$/, function (m) { return (WORDS.get(m[1]) || m[1]) + " (Development Paused)"; }],
-    [/^任务 · (\d+) 完成 · (\d+) 进行中 · (\d+) 待办$/, function (m) { return "Tasks · " + m[1] + " done · " + m[2] + " in progress · " + m[3] + " open"; }],
-    [/^子 Agent · (\d+) 运行中 · (\d+) 已结束 · (\d+) 状态未知$/, "Subagents · $1 running · $2 finished · $3 unknown"],
-    [/^(后台任务|子 Agent)( · (\d+) 运行中)? · (\d+) 已结束$/, function (m) { return (m[1] === "后台任务" ? "Background tasks" : "Subagents") + (m[3] ? " · " + m[3] + " running" : "") + " · " + m[4] + " finished"; }],
+    [/^(步骤|任务) · (\d+) 完成 · (\d+) 进行中 · (\d+) 待办$/, function (m) { return (m[1] === "步骤" ? "Steps" : "Tasks") + " · " + m[2] + " done · " + m[3] + " in progress · " + m[4] + " open"; }],
+    [/^(前台进程|后台进程|常驻进程|定时计划|工作流|子 Agent) · (\d+) 运行中 · (\d+) 已结束 · (\d+) 状态未知$/, function (m) {
+      var names = { "前台进程": "Foreground Processes", "后台进程": "Background Processes", "常驻进程": "Daemon Processes", "定时计划": "Schedules", "工作流": "Workflows", "子 Agent": "Subagents" };
+      return (names[m[1]] || m[1]) + " · " + m[2] + " running · " + m[3] + " finished · " + m[4] + " unknown";
+    }],
+    [/^(前台进程|后台进程|常驻进程|定时计划|工作流|后台任务|子 Agent)( · (\d+) 运行中)? · (\d+) 已结束$/, function (m) {
+      var names = { "前台进程": "Foreground Processes", "后台进程": "Background Processes", "常驻进程": "Daemon Processes", "定时计划": "Schedules", "工作流": "Workflows", "后台任务": "Background tasks", "子 Agent": "Subagents" };
+      return (names[m[1]] || m[1]) + (m[3] ? " · " + m[3] + " running" : "") + " · " + m[4] + " finished";
+    }],
     [/^(\d+) 个已结束$/, function (m) { return m[1] + " finished"; }],
     [/^正在运行 · (\d+)$/, "Running · $1"],
     [/^切换到 (.+) 风格？$/, function (m) { return "Switch to the " + m[1] + " Style?"; }],
@@ -599,8 +641,11 @@
   words({ "没有打开的会话": "No open sessions", "这段时间里没有会话在工作": "No session worked during this period", "请按一下指纹…": "Touch the sensor…", "还没用过": "Never used", "显示简介": "Get Info" });
   PATTERNS.push([/^上次使用 (.+)$/, "Last used $1"]);
   words({ "允许它在这台电脑上开终端、读写文件、继续会话": "Allow it to open terminals, read and write files and continue sessions on this computer", "这台电脑没有允许当前设备": "This computer hasn’t allowed this device",
+    "Codex 回复显示": "Codex reply display", "每写完一行就显示，或等整条消息写完再显示。": "Show each completed line or wait for the entire message.", "逐行显示": "By line", "整条显示": "Whole message",
     "代码块行号": "Code Block Line Numbers", "详细程度": "Detail", "标准": "Standard", "最详细": "Full", "简洁：每一问只露出最后的回答，中间的步骤收成一行；标准：话和工具调用交替着；最详细：全部展开": "Brief: only each turn's final answer, with the steps folded into one row; Standard: text and tool calls interleaved; Full: everything expanded", "服务器": "Server", "添加服务器": "Add Server", "已拷贝": "Copied", "5 小时用量": "5-Hour Usage", "7 天用量": "7-Day Usage", "当前 Agent": "Current Agent", "当前 Agent（状态信息关着时显示）": "Current Agent (shown when Status Info is off)",
     "系统状态": "System Status",
+    "更新后打开更新内容": "Open What’s New After Update", "后台打开": "Background tab", "前台打开": "Open & switch", "不自动打开": "Don’t open",
+    "后台打开：在后台标签页打开更新内容，不打断当前会话；前台打开：自动切到更新内容；不自动打开：更新后不主动弹出": "Background tab: open What’s New in the background without leaving your session; Open & switch: jump to What’s New; Don’t open: never open automatically",
     "其他设备使用这台电脑": "Let Other Devices Use This Computer", "登录时打开 Vibing Studio": "Open Vibing Studio at Login",
     "已结束（没有收到结果）": "Ended (no result received)", "已结束": "Ended" });
   PATTERNS.push([/^这台电脑不给其他设备用「(.+)」$/, "This computer doesn’t let other devices use “$1”"]);
@@ -615,7 +660,7 @@
   words({"账号设置…": "Account Settings…"}); // 对话框的按钮（studio.js 的 ask）；Claude App 风格里提示去掉了快捷键的那一半
   words({"输入框上方": "Above the Input", "Agent 底部抽屉": "Agent Bottom Drawer", "Agent 侧栏": "Agent Side Bar"}); // 任务清单放哪
   words({"这个 agent 现在没有任务清单、后台任务和子 Agent": "This agent has no task list, background tasks or subagents right now", "打开一个 agent，这里是它的任务清单、后台任务和子 Agent": "Open an agent to see its task list, background tasks and subagents here",
-    "这个会话现在没有任务": "No tasks in this session right now", "收起 / 展开": "Collapse / Expand", "还没有输出": "No output yet", "没有输出": "No output", "没有记下输出文件": "No output file was recorded for this task", "没有记下它自己的记录": "No transcript was recorded for this subagent", "找不到这条任务": "Task not found", "中断当前回合，将排队的消息合并后立即发送": "Interrupt this turn and send the queued messages now, as one","状态信息": "Status Info", "排队中": "Queued", "立即发送": "Send Now", "重新载入": "Reload", "App Exposé（仅显示同类标签页）": "App Exposé (Tabs of the Same Kind)", "标签页概览": "Tab Overview", "从这里分叉成新会话": "Fork into New Session", "固定到最上面": "Pin to Top", "取消固定": "Unpin", "归档（从列表里收起）": "Archive", "取消归档": "Unarchive", "在访达中显示会话记录": "Reveal Transcript in Finder", "在访达中显示项目文件夹": "Reveal Project Folder in Finder", "停止这一轮": "Stop Current Turn", "结束后台会话": "End Background Session", "已固定": "Pinned", "已归档": "Archived", "按 ↑ 编辑排队的消息": "Press up to edit queued messages", "排队中 · ctrl+x ctrl+s 立即发送": "Queued · ctrl+x ctrl+s to send now", "移回输入框编辑 (↑)": "Back to the input box (↑)", "打断这一轮，马上发": "Interrupt this turn and send now",
+    "这个会话现在没有任务": "No tasks in this session right now", "收起 / 展开": "Collapse / Expand", "还没有输出": "No output yet", "没有输出": "No output", "没有记下输出文件": "No output file was recorded for this task", "没有记下它自己的记录": "No transcript was recorded for this subagent", "找不到这条任务": "Task not found", "中断当前回合，将排队的消息合并后立即发送": "Interrupt this turn and send the queued messages now, as one","状态信息": "Status Info", "运行模式 (agy)": "Run Mode (agy)", "排队中": "Queued", "立即发送": "Send Now", "重新载入": "Reload", "App Exposé（仅显示同类标签页）": "App Exposé (Tabs of the Same Kind)", "标签页概览": "Tab Overview", "从这里分叉成新会话": "Fork into New Session", "固定到最上面": "Pin to Top", "取消固定": "Unpin", "归档（从列表里收起）": "Archive", "取消归档": "Unarchive", "在访达中显示会话记录": "Reveal Transcript in Finder", "在访达中显示项目文件夹": "Reveal Project Folder in Finder", "停止这一轮": "Stop Current Turn", "结束后台会话": "End Background Session", "已固定": "Pinned", "已归档": "Archived", "按 ↑ 编辑排队的消息": "Press up to edit queued messages", "排队中 · ctrl+x ctrl+s 立即发送": "Queued · ctrl+x ctrl+s to send now", "移回输入框编辑 (↑)": "Back to the input box (↑)", "打断这一轮，马上发": "Interrupt this turn and send now",
     "拿回输入框 (Esc)": "Back to the input (Esc)", "停止 (Esc)": "Stop (Esc)", "发送 (↵) · 答完接着发": "Send (↵) · queued until this turn ends",
     "没有打开的 agent": "No agent open", "打开或新建一个 agent，这里是它的任务清单、后台任务和子 Agent": "Open or create an agent to see its task list, background tasks and subagents here",
     "在辅助侧栏中显示 Agent 的任务清单（Claude Desktop 风格显示在右侧卡片中）；按 ⌃T 临时显示或隐藏": "The agent's task list, on its right (the Agent level of the secondary side bar; in Claude Desktop, the card on the right); ⌃T shows / hides it for now",
@@ -642,6 +687,18 @@
     "剩余电量：": "Remaining charge:", "剩余时间：": "Time remaining:", "充满电需要的时间：": "Time until full:", "使用交流电时间：": "Time on AC:", "使用电池时间：": "Time on battery:", "电池已充满电": "Battery Is Charged", "电池没有在充电": "Battery Is Not Charging", "正在计算…": "Calculating…",
     "最长": "max", "平均": "avg", "思考": "thinking", "输出": "output", "电池": "Battery", "能耗": "Energy", "点一下在两种之间切换": "Click to switch between the two"}); // Agent 活动底下那一条（同活动监视器的字）
   words({"Agent 活动": "Agent Activity", "没有正在运行的后台任务": "No background tasks running", "当前不是 Agent 会话": "Not an agent session", "这个会话没有后台任务": "No background tasks in this session", "后台命令": "Background commands", "等待中": "Waiting"}); // 底部面板的「Agent 活动」、后台任务卡片
+  words({
+    "标签": "Tabs", "通知": "Notifications", "控制中心": "Control Center", "专注模式": "Focus", "API 错误": "API Errors",
+    "额度弹窗趋势图": "Quota Popover Trend Charts",
+    "点击底栏剩余额度时，在详情下方显示过去 1 小时与 24 小时的剩余额度变化曲线": "Show Last 1h and Last 24h remaining-quota trend charts below the breakdown when clicking the footer quota item",
+    "按工作目录显示": "Group by Working Directory", "宽列表（Token 履历）": "Wide List (Token History)",
+    "当前已是最新版本": "You’re Up to Date", "新版本已下载好": "Update Ready to Install",
+    "检查更新失败": "Update Check Failed", "有可用的更新": "Update Available",
+    "网站上有更新的界面": "Newer UI Available",
+    "全部已读": "Mark All Read", "标为已读": "Mark as Read", "标为未读": "Mark as Unread",
+    "收起（后台仍保留）": "Archive (Kept in History)", "恢复显示": "Restore", "全部恢复": "Restore All",
+    "倒序排列": "Reverse Order", "跳到最新一轮": "Jump to Latest Turn", "显示任务与后台详情": "Show Tasks & Background Details"
+  }); // Dev 13 新增界面文案
   words({"要做什么？": "What would you like to do?", "回复…": "Reply…"}); // 图形界面输入框的提示字（gui.js）
   // 「设置 › 侧边栏与卡片」的会话分组（claudeGroupBy）
   words({"会话分组": "Group Sessions", "边栏中会话的分组方式（也可在边栏的筛选菜单中更改）": "How the sidebar groups sessions (also in the sidebar's filter menu)", "按连接器": "By Connector", "按日期": "By Date", "按状态": "By Status", "按文件夹": "By Folder", "不分组": "None"});
@@ -659,6 +716,7 @@
     "已在其他终端中打开 · 只读（在那个终端里继续，或关掉它后在这里接着说）": "Open in another terminal · read-only (continue there, or close it and keep talking here)",
     "这是子 agent 的记录（只读），在这里说不了话。要跟它说，回到主会话里说": "This is a subagent's transcript (read-only). You can't talk to it here — say it in the main session.",
     "子 Agent 的记录为只读": "A subagent's transcript is read-only", "子 Agent 的记录 · 只读": "Subagent transcript · read-only",
+    "其他账号的会话 · 只读": "Another account's session · read-only", "其他账号的会话为只读": "Another account's session is read-only",
     "正开在 Codex 里 · 在这里说的话会排进去（codex queue）": "Open in Codex · what you say here is queued (codex queue)",
     "上一句还在送进去，稍等一下再发": "The previous message is still being delivered; send again in a moment",
     "无法连接后台会话（12 秒内未响应）": "Couldn't attach to the background session (its screen didn't appear within 12 s)", "claude attach 启动失败": "claude attach didn't start",
@@ -793,7 +851,7 @@
   words({ "自动换行": "Wrap", "开（默认）": "On (Default)", "有新内容时自动滚动到底部（向上翻阅时不滚动）": "Scroll to the bottom when new content arrives (not while you're reading above)" });
   words({ "当前": "Current", "当前 · 默认": "Current · Default" });
   words({ "显示翻译过程": "Show Translating", "只显示译文": "Translation Only", "输入框下的模型与上下文": "Model & Context Under Input", "在输入框下方显示模型、上下文用量和权限模式": "The line under the input: model, context used, permission mode" });
-  words({ "暂时停用（重新打开 App 后恢复）": "Disable Until Restart", "只这次启用（重新打开 App 后停用）": "Enable Until Restart" });
+  words({ "暂时停用（重新打开 App 后恢复）": "Disable Until Restart", "只这次启用（重新打开 App 后停用）": "Enable Until Restart", "打开会话": "Open Session", "正在加载会话…": "Loading session…" });
   words({ "检测到的": "Detected", "默认推理强度": "Default Reasoning Effort", "默认权限模式": "Default Permission Mode", "自动记忆": "Auto Memory", "设置文件": "Settings File", "编辑…": "Edit…", "安装位置": "Install Location", "未检测到": "Not detected",
     "在编辑器中打开并修改；Claude Code 会自动重新载入，此处同步更新": "Open it in the editor to change it; Claude Code reloads it and this page follows",
     "本机 Claude Code 的设置（~/.claude/settings.json），此处仅供查看；如需修改，请直接编辑该文件": "Claude Code's own settings on this Mac (~/.claude/settings.json): shown here, edit the file to change them",
@@ -1042,7 +1100,15 @@
     else { // 冻住的（macOS 的 bridge.js）：换它底下的 postMessage（call 每次都经过它）
       var MH = window.webkit && webkit.messageHandlers && webkit.messageHandlers.nados, post0 = MH && MH.postMessage;
       if (post0) {
-        var hook = function (msg) { if (msg && typeof msg === "object" && typeof msg.cmd === "string") { try { msg = { cmd: msg.cmd, args: nativeArgs(msg.cmd, msg.args) }; } catch (e) { console.error(e); } } return post0.call(MH, msg); };
+        var hook = function (msg) {
+          if (msg && typeof msg.cmd === "string") {
+            try {
+              var args = nativeArgs(msg.cmd, msg.args);
+              if (args !== msg.args) msg = Object.assign({}, msg, { args: args });
+            } catch (e) { console.error(e); }
+          }
+          return post0.call(MH, msg);
+        };
         try { MH.postMessage = hook; } catch (e) { /* 不让换 */ }
         if (MH.postMessage !== hook) try { Object.defineProperty(MH, "postMessage", { value: hook, configurable: true, writable: true }); } catch (e) { /* 不让换就算了：菜单栏留中文 */ }
       }

@@ -45,10 +45,42 @@
   // 5 小时、7 天的限额用了多少：Claude Code 不写到本机文件里，只在它自己的输出里报（stream-json 的 rate_limit_event）——
   // 这边起的 claude -p 每次报了就记下来（带时间），状态行、设置 › 用量都用这一份；从没报过就是 n/a
   CC.limits = (function () { try { return JSON.parse(localStorage.getItem("tsu-cc-limits") || "null"); } catch (e) { return null; } })();
+  var ccAcctCache = null;
+  async function claudeAccountMeta() {
+    if (ccAcctCache && Date.now() - ccAcctCache.at < 300000) return ccAcctCache;
+    var meta = { id: "", email: "", orgId: "", org: "", billing: "", at: Date.now() };
+    try {
+      await (LOC.ready || Promise.resolve());
+      var raw = await LOC.read(LOC.info().home + "/.claude.json");
+      var oa = JSON.parse(new TextDecoder().decode(new Uint8Array(raw)))?.oauthAccount || {};
+      meta.id = oa.accountUuid || "";
+      meta.email = oa.emailAddress || "";
+      meta.orgId = oa.organizationUuid || "";
+      meta.org = oa.organizationName || "";
+      meta.billing = oa.billingType || "";
+    } catch (_) {}
+    ccAcctCache = meta;
+    return meta;
+  }
+  function recordClaudeLimits(lim) {
+    if (!lim || !LOC.recordQuota || (lim.five == null && lim.week == null)) return;
+    var toIso = function (v) { var n = Number(v); if (!n) return null; return new Date(n < 1e12 ? n * 1000 : n).toISOString(); };
+    var buckets = [];
+    if (lim.five != null) buckets.push({ name: "5h", usedPercent: lim.five, remaining: Math.min(1, Math.max(0, 1 - lim.five / 100)), reset: toIso(lim.resets5) });
+    if (lim.week != null) buckets.push({ name: "weekly", usedPercent: lim.week, remaining: Math.min(1, Math.max(0, 1 - lim.week / 100)), reset: toIso(lim.resets7) });
+    claudeAccountMeta().then(function (meta) {
+      LOC.recordQuota({
+        connector: "claude",
+        account: { id: meta.id, email: meta.email, orgId: meta.orgId, org: meta.org, billing: meta.billing },
+        quota: { buckets: buckets, src: lim.src || "stream", status: lim.status || "" },
+      });
+    }).catch(function () {});
+  }
   function keepLimits(ri) {
     var w = ri.unifiedWindows || {}, pc = function (x) { return x && typeof x.utilization === "number" ? Math.round(x.utilization <= 1 ? x.utilization * 100 : x.utilization) : null; };
     CC.limits = { five: pc(w.five_hour), week: pc(w.seven_day), resets5: w.five_hour && w.five_hour.resetsAt, resets7: w.seven_day && w.seven_day.resetsAt, status: ri.status || "", at: Date.now() };
     try { localStorage.setItem("tsu-cc-limits", JSON.stringify(CC.limits)); } catch (e) { /* 满了 */ }
+    recordClaudeLimits(CC.limits);
   }
   // 不用查询的一份：Claude Code 的状态行命令每刷新一次，把它拿到的那份 JSON 原样存到 ~/.claude/statusline-last.json（里面有 rate_limits——同它状态行上的 5h / 7d）。
   //   这边隔一会儿读一下这个文件（本机读文件，不发请求），内容变了就用它；限额是整个账号的，哪个会话刷新的都一样
@@ -66,6 +98,7 @@
       var pc = function (x) { return x && typeof x.used_percentage === "number" ? Math.round(x.used_percentage) : null; }, rs = function (x) { return x && x.resets_at ? (x.resets_at < 1e12 ? x.resets_at * 1000 : x.resets_at) : null; };
       CC.limits = { five: pc(rl.five_hour), week: pc(rl.seven_day), resets5: rs(rl.five_hour), resets7: rs(rl.seven_day), status: "", at: Date.now(), src: "statusline" };
       try { localStorage.setItem("tsu-cc-limits", JSON.stringify(CC.limits)); } catch (e) { /* 满了 */ }
+      recordClaudeLimits(CC.limits);
       Object.keys(rts).forEach(function (k) { var r0 = rts[k]; if (r0 && r0.poke) r0.poke(); });
     }).catch(function () { /* 没有这个文件（状态行没配这一句）：用 claude -p 报的那份 */ });
   }
@@ -2424,6 +2457,16 @@
       return m;
     };
     rt.limits = function () { return CC.limits; };
+    rt.quotaConnector = function () { return "claude"; };
+    rt.quotaBuckets = function () {
+      var lim = CC.limits;
+      if (!lim || (lim.five == null && lim.week == null)) return [];
+      var toIso = function (v) { var n = Number(v); if (!n) return null; return new Date(n < 1e12 ? n * 1000 : n).toISOString(); };
+      var out = [];
+      if (lim.five != null) out.push({ name: "5h", remaining: Math.min(1, Math.max(0, 1 - lim.five / 100)), reset: toIso(lim.resets5) });
+      if (lim.week != null) out.push({ name: "weekly", remaining: Math.min(1, Math.max(0, 1 - lim.week / 100)), reset: toIso(lim.resets7) });
+      return out;
+    };
     rt.poke = function () { emit("status"); }; // 限额（状态行文件）变了：状态行重画
     // ← 打开的那一块（同 Claude Code 的 ← 视图）：它的后台会话（~/.claude/jobs/*/state.json，只读）分成「等你回复」「在干活」「已完成」，
     // 最前面是现在这个会话；右边一列是它的状态 / 最后一句

@@ -56,5 +56,5 @@ html.st-macos .cl-page { font-family: var(--mac-font); background: var(--mac-con
 .cl-tui .cl-sec { margin: .5lh 0 0; font: inherit; font-weight: 700; letter-spacing: normal; opacity: 1; }
 .cl-tui ul { list-style-type: "– "; margin: 0; padding-inline-start: 2ch; }
 .cl-tui li { white-space: pre-wrap; overflow-wrap: anywhere; }
-.cl-tui code { font: inherit; color: var(--st-dim); }
+.cl-tui code { font: inherit; color: var(--st-fg); background: color-mix(in srgb, var(--st-fg) 8%, transparent); border: 1px solid color-mix(in srgb, var(--st-fg) 12%, transparent); border-radius: 4px; padding: 0 4px; }
 .cl-tui .cl-list { padding-bottom: 2lh; }

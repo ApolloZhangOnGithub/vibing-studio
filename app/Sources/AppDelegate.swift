@@ -6,6 +6,8 @@ import UserNotifications
 final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate, NSMenuDelegate {
   var web: WebController!
   var extra: [WebController] = [] // 新建的窗口（第二个起）
+  private var standby: WebController? // 预热好的隐藏备用窗口：拖出标签页成独立窗口时直接复用（<10ms）
+  private var standbyStamp: Double = 0
   private var nextWin = 2
   let selfTest = ProcessInfo.processInfo.environment["NADOS_SELFTEST"] == "1"
   let testJS = ProcessInfo.processInfo.environment["NADOS_TESTJS"] != nil // 自动测试：不抢前台、退出不问
@@ -14,6 +16,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
   func applicationDidFinishLaunching(_ notification: Notification) {
     // 打开的是备份里、废纸篓里的那一份（程序坞上的图标跟着旧的走了）：改去打开「应用程序」里那一份（AppUpdate.relocateIfStray）
     if Config.terminal, !selfTest, !testJS, AppUpdate.relocateIfStray() { NSApp.terminate(nil); return }
+    if Config.terminal, !selfTest, !testJS, pendingOpen.isEmpty,
+       ProcessInfo.processInfo.environment["NADOS_HIDDEN"] != "1", AppUpdate.staged > 0 {
+      AppUpdate.relaunch = true
+      if AppUpdate.swapAtQuit() {
+        willTerminateRan = true // No workspace was opened or changed.
+        NSApp.terminate(nil)
+        return
+      }
+      AppUpdate.relaunch = false
+    }
     NSApp.mainMenu = makeMenu()
     PageMenus.installStartupMenus()
     if !selfTest && !testJS { setStatusItem(UserDefaults.standard.object(forKey: "statusItem.on") as? Bool ?? true) } // 默认显示；页面的设置载好后会再同步一次
@@ -28,6 +40,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     if Config.terminal {
       RemoteHost.shared.changed = { [weak self] st in guard let self else { return }; (([self.web] as [WebController?]).compactMap { $0 } + self.extra).forEach { $0.emit("remote.changed", st) } }
       RemoteHost.shared.start()
+      if !selfTest && !testJS && ProcessInfo.processInfo.environment["NADOS_HIDDEN"] != "1" {
+        restoreExtraWindows()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.warmStandby() }
+      }
     }
     // 第一次打开：问一次能不能发系统通知（窗口在后台时桌面里的通知也发到系统的通知中心）
     if !selfTest && !UserDefaults.standard.bool(forKey: "asked.notifications") {
@@ -60,7 +76,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
   }
   // Paimon Terminal：还有程序在跑（claude、npm run dev……）就先问一声再退（同「终端」）；只开着 shell 的直接退
   var forceQuit = false // 「重启以更新」：页面已经问过了，不再弹这个框
+  private var terminating = false
+  private var readyToTerminate = false
+  private var willTerminateRan = false
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+    if readyToTerminate { return .terminateNow }
+    if terminating { return .terminateCancel }
     if forceQuit { return flushThenQuit() }
     guard Config.terminal, !selfTest, !testJS, let names = web?.bridge.local?.running(), !names.isEmpty else { return flushThenQuit() }
     var uniq: [String] = []
@@ -76,25 +97,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     AppUpdate.relaunch = false // 不退了：之后哪次退出不再自己打开
     return .terminateCancel
   }
+  private func finalizeBeforeExit() {
+    guard !willTerminateRan else { return }
+    willTerminateRan = true
+    standby?.window.orderOut(nil)
+    standby = nil
+    if Config.terminal && !selfTest && !testJS { saveOpenWindows() }
+    if Config.terminal && (!testJS || AppUpdate.testing) { AppUpdate.swapAtQuit() }
+  }
   // 退出：「待更新」里有放好的新版就换上（只改了小工具、界面的新版不打扰——哪次退出哪次换；「重启以更新」的换好再打开）
   func applicationWillTerminate(_ notification: Notification) {
-    if Config.terminal && (!testJS || AppUpdate.testing) { AppUpdate.swapAtQuit() }
+    finalizeBeforeExit()
   }
   // 退出前让每个窗口的页面把手上的东西记下来（写了一半的话、正在送的那一句；live.js 的 TSU_FLUSH）——等它们回话，最多 0.6 秒
   private func flushThenQuit() -> NSApplication.TerminateReply {
+    terminating = true
     let views = ([web] as [WebController?]).compactMap { $0 } + extra
     if views.isEmpty { return .terminateNow }
     var left = views.count, done = false
-    let finish = { if !done { done = true; NSApp.reply(toApplicationShouldTerminate: true) } }
+    let finish = { [weak self] in
+      guard !done else { return }
+      done = true
+      DispatchQueue.main.async {
+        self?.readyToTerminate = true
+        NSApp.terminate(nil)
+      }
+    }
     for v in views {
       v.webView.callAsyncJavaScript("await window.TSU_FLUSH?.(); return 1", arguments: [:], in: nil, in: .page) { _ in left -= 1; if left == 0 { finish() } }
     }
-    // AppKit waits for terminateLater in a modal run loop, sometimes inside a main-queue callback.
-    // A second main-queue block cannot run until that callback returns.
+    // Keep the normal event loop running while WebKit saves the drafts.
     let timeout = Timer(timeInterval: 0.6, repeats: false) { _ in finish() }
     RunLoop.main.add(timeout, forMode: .modalPanel)
     RunLoop.main.add(timeout, forMode: .common)
-    return .terminateLater
+    return .terminateCancel
   }
 
   // ---- 系统通知 ----
@@ -176,10 +212,105 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     return main
   }
 
+  private func saveOpenWindows() {
+    let saved: [[String: Any]] = extra
+      .filter { $0.window.isVisible || $0.window.isMiniaturized }
+      .map { c in
+        ["id": c.winId, "mac": c.remoteMac ?? "", "frame": NSStringFromRect(c.window.frame)]
+      }
+    UserDefaults.standard.set(saved, forKey: "reopen.extraWindows")
+  }
+
+  func windowVisibilityChanged() {
+    if Config.terminal && !selfTest && !testJS { saveOpenWindows() }
+  }
+
+  private func flushAndReload(_ c: WebController) {
+    var reloaded = false
+    let go = {
+      guard !reloaded else { return }
+      reloaded = true
+      c.reloadPageNow()
+    }
+    c.webView.callAsyncJavaScript("await window.TSU_FLUSH?.(); return 1", arguments: [:], in: nil, in: .page) { _ in go() }
+    let timeout = Timer(timeInterval: 0.6, repeats: false) { _ in go() }
+    RunLoop.main.add(timeout, forMode: .modalPanel)
+    RunLoop.main.add(timeout, forMode: .common)
+  }
+
+  private func restoreExtraWindows() {
+    guard let saved = UserDefaults.standard.array(forKey: "reopen.extraWindows") as? [[String: Any]], !saved.isEmpty else { return }
+    let base = web?.webView.url ?? Config.startURL
+    for item in saved {
+      guard let id = item["id"] as? Int, id > 1 else { continue }
+      let macStr = item["mac"] as? String ?? ""
+      let mac: String? = macStr.isEmpty ? nil : macStr
+      var comps = URLComponents(url: base, resolvingAgainstBaseURL: false) ?? URLComponents(url: Config.startURL, resolvingAgainstBaseURL: false)!
+      var q = (comps.queryItems ?? []).filter { !["win", "open", "fresh", "standby", "mac", "mname"].contains($0.name) }
+      q.append(URLQueryItem(name: "win", value: String(id)))
+      if let mac { q.append(URLQueryItem(name: "mac", value: mac)) }
+      if let mac, let nm = UserDefaults.standard.string(forKey: "remote.name." + mac), !nm.isEmpty { q.append(URLQueryItem(name: "mname", value: nm)) }
+      comps.queryItems = q
+      let c = WebController(url: comps.url ?? Config.startURL, winId: id, remoteMac: mac)
+      extra.append(c)
+      if id >= nextWin { nextWin = id + 1 }
+      c.load()
+      if let frameStr = item["frame"] as? String {
+        let rect = NSRectFromString(frameStr)
+        if rect.width >= 320 && rect.height >= 240 { c.window.setFrame(rect, display: false) }
+      }
+      c.window.orderFront(nil)
+    }
+  }
+
+  func reloadAllWindows() {
+    // 丢弃旧版本的预热备用窗，等新 UI 载入后重新预热
+    standby?.window.orderOut(nil)
+    standby = nil
+    standbyStamp = 0
+    for c in allControllers() {
+      flushAndReload(c)
+    }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.warmStandby() }
+  }
+
+  private func warmStandby() {
+    guard Config.terminal, !selfTest, !testJS, standby == nil else { return }
+    let id = nextWin
+    nextWin += 1
+    let base = web?.webView.url ?? Config.startURL
+    var comps = URLComponents(url: base, resolvingAgainstBaseURL: false) ?? URLComponents(url: Config.startURL, resolvingAgainstBaseURL: false)!
+    var q = (comps.queryItems ?? []).filter { !["win", "open", "fresh", "standby", "mac", "mname"].contains($0.name) }
+    q.append(URLQueryItem(name: "win", value: String(id)))
+    q.append(URLQueryItem(name: "standby", value: "1"))
+    comps.queryItems = q
+    standbyStamp = LocalUI.stamp()
+    let c = WebController(url: comps.url ?? Config.startURL, winId: id, remoteMac: nil, standby: true)
+    standby = c
+    c.load()
+  }
+
   // 新建一个窗口：同一个页面，带上窗口号（各窗口的布局各记各的）；open 是要放进去的那个标签页（拖出来的），没有就是空的新窗口；
   //   mac：连另一台 Mac 的窗口（页面上 ?mac=：bridge.js 把这台的桥交给 remote.js，它把终端、文件、会话那些转到那台 Mac 去）——布局按那台 Mac 记，下次开它还是那几个标签页
   @discardableResult
   func newWindow(open: String?, topLeft: NSPoint?, mac: String? = nil) -> Int {
+    if mac == nil, !testJS, let warm = standby {
+      let currentStamp = LocalUI.stamp()
+      if warm.standbyReady && currentStamp == standbyStamp {
+        standby = nil
+        extra.append(warm)
+        warm.activateStandby(open: open, topLeft: topLeft, cascadeFrom: NSApp.keyWindow)
+        saveOpenWindows()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in self?.warmStandby() }
+        return warm.winId
+      } else if currentStamp != standbyStamp {
+        // 本地 UI 已更新，丢弃旧版备用窗，避免拖出旧版窗口
+        warm.window.orderOut(nil)
+        standby = nil
+        standbyStamp = 0
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in self?.warmStandby() }
+      }
+    }
     let id = nextWin
     nextWin += 1
     let base = web?.webView.url ?? Config.startURL
@@ -192,6 +323,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     comps.queryItems = q
     let c = WebController(url: comps.url ?? Config.startURL, winId: id, remoteMac: mac)
     extra.append(c)
+    saveOpenWindows()
     c.load()
     if let topLeft { c.window.setFrameTopLeftPoint(topLeft) }
     else if mac == nil || UserDefaults.standard.string(forKey: "NSWindow Frame PaimonRemote-" + (mac ?? "")) == nil, let key = NSApp.keyWindow { c.window.setFrameTopLeftPoint(NSPoint(x: key.frame.minX + 30, y: key.frame.maxY - 30)) } // 连另一台 Mac 的窗口：开过的回到上次的位置
@@ -200,7 +332,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     NSApp.activate()
     return id
   }
-  func closed(_ c: WebController) { extra.removeAll { $0 === c } }
+  func syncDockBadge() {
+    let sessions = allControllers().reduce(into: Set<String>()) { $0.formUnion($1.badgeSessions) }
+    let label = sessions.isEmpty ? nil : String(sessions.count)
+    if NSApp.dockTile.badgeLabel != label { NSApp.dockTile.badgeLabel = label }
+  }
+  func closed(_ c: WebController) {
+    extra.removeAll { $0 === c }
+    if Config.terminal && !selfTest && !testJS { saveOpenWindows() }
+    if !c.badgeSessions.isEmpty { syncDockBadge() }
+  }
   // 用另一台 Mac：它已经开着窗口就叫到前面（一台 Mac 一个窗口，同 VS Code 的远程窗口）；没有就开一个
   func openRemote(mac: String, name: String) -> Int {
     if mac == RemoteHost.shared.device, let web {
@@ -283,7 +424,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     menu.addItem(NSMenuItem(title: "退出 " + Config.appName, action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
   }
   @objc func statusShow(_ sender: Any?) { if let web { web.window.makeKeyAndOrderFront(nil) }; NSApp.activate() }
-  @objc func statusShowWindow(_ sender: NSMenuItem) { if sender.tag < extra.count { extra[sender.tag].window.makeKeyAndOrderFront(nil) }; NSApp.activate() }
+  @objc func statusShowWindow(_ sender: NSMenuItem) { if sender.tag < extra.count { extra[sender.tag].window.makeKeyAndOrderFront(nil); windowVisibilityChanged() }; NSApp.activate() }
   @objc func statusSettings(_ sender: Any?) { statusShow(nil); web?.emit("status.settings", [:]) }
   @objc func newWindowAction(_ sender: Any?) { newWindow(open: nil, topLeft: nil) }
 
@@ -301,6 +442,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     let active = NSApp.keyWindow ?? NSApp.mainWindow
     let target = extra.first { $0.window === active } ?? web!
     if !target.window.isVisible { target.window.makeKeyAndOrderFront(nil) }
-    target.webView.reload()
+    flushAndReload(target)
   }
 }
